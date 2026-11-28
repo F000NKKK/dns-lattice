@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `StreamProvider`/`ByteStream`, with optional bounded sequential idle
   connection reuse. A reused connection with an I/O failure is retried once
   for QUERY messages; pipelining is not yet available in this backend.
+- The optional `async-io` feature provides a runtime-independent socket and
+  timer driver for `DatagramBackend` and `StreamBackend`.
 - `Header` preserves DNSSEC AD and CD bits on the wire. Queries carrying
   either bit bypass the answer cache and request coalescing; local and cached
   answers clear AD. This does not implement DNSSEC response validation. The

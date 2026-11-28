@@ -163,6 +163,8 @@ fallback; the backend owns DNS matching and optional EDNS retry.
 `StreamBackend` supplies framed DNS through the executor-neutral
 `StreamProvider` and `ByteStream` interfaces. An optional bounded idle pool
 reuses completed connections sequentially; pipelining is not implemented.
+The optional `async-io` feature supplies `AsyncIoProvider` for both interfaces;
+its reactor is independent of the executor polling the backend futures.
 
 ## DNS model and matching
 

@@ -218,6 +218,9 @@ caller's id).
 - **Executor-neutral TCP** (unreleased): `StreamBackend` uses a supplied
   `StreamProvider` and can be the fallback for `DatagramBackend`. It supports
   an opt-in bounded idle connection pool; pipelining is not yet implemented.
+- **Executor-neutral socket driver** (unreleased, `async-io`):
+  `AsyncIoProvider` supplies UDP and TCP I/O and deadlines for either backend
+  and can be polled by different executors.
 - **DoT** (`dot`): `DotBackend` / `dot_addr`, over `rustls`/`tokio-rustls`.
 - **DoH** HTTP/1.1 + HTTP/2 (`doh`): `DohBackend` / `doh_addr`, over `hyper`/`hyper-rustls`.
 - **DoH3** HTTP/3 (`doh`): `Doh3Backend` / `doh3_addr`, over `h3`/`quinn`, ALPN `h3`, TLS 1.3.
@@ -237,7 +240,7 @@ and [server](https://github.com/F000NKKK/dns-lattice/blob/main/ARCHITECTURE.md#i
 ## 💻 Platforms
 
 Linux, Windows, and macOS. CI on each runs the workspace format, lint, check, test, and doc
-gates, plus strict per-feature check, test, and rustdoc for `--no-default-features`, `dot`,
+gates, plus strict per-feature check, test, and rustdoc for `--no-default-features`, `async-io`, `dot`,
 `doh`, `doq`, and `--all-features`. Tests use local loopback servers; CI does not contact
 public resolvers. CI also lists package contents and runs a hermetic release-automation
 regression; validation does not publish crates. Every built-in backend and listener does its

@@ -161,6 +161,8 @@ executor интерфейсов `DatagramProvider` и `DatagramSocket`. Прил
 `StreamBackend` выполняет DNS-запросы через независимые от executor интерфейсы
 `StreamProvider` и `ByteStream`. Необязательный ограниченный пул повторно
 использует соединения последовательно; pipelining пока не реализован.
+Необязательная feature `async-io` предоставляет `AsyncIoProvider` для обоих
+интерфейсов; его reactor не привязан к executor, который выполняет futures.
 События резолвера показывают пул как один backend; кеш ограничен группой.
 DNS Lattice не выполняет молчаливый fallback к другой static group после
 ошибки hook или некорректного выбора.
