@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Runtime-independent `DatagramListener` and `StreamListener` contracts,
+  UDP request handling and DNS stream framing, with optional `async-io`
+  UDP/TCP listeners. The application controls task scheduling and shutdown.
+
 - `server::RequestHandler` processes UDP and stream DNS wire messages using
   application-owned I/O and scheduling, without Tokio. The UDP listener shares
   its EDNS-aware truncation logic. Stream framing remains the caller’s responsibility.

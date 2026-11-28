@@ -120,7 +120,7 @@ pub use datagram::{DatagramBackend, DatagramProvider, DatagramSocket};
 mod byte_stream;
 pub use byte_stream::{ByteStream, StreamBackend, StreamProvider};
 #[cfg(feature = "async-io")]
-mod async_io_provider;
+pub(crate) mod async_io_provider;
 #[cfg(feature = "async-io")]
 pub use async_io_provider::AsyncIoProvider;
 #[cfg(feature = "tls-stream")]

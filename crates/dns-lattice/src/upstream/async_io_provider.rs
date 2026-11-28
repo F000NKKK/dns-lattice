@@ -109,7 +109,7 @@ impl DatagramProvider for AsyncIoProvider {
     }
 }
 
-struct Tcp(async_io::Async<TcpStream>);
+pub(crate) struct Tcp(pub(crate) async_io::Async<TcpStream>);
 #[async_trait]
 impl ByteStream for Tcp {
     async fn write_all(&mut self, data: &[u8], timeout: Duration) -> Result<()> {
