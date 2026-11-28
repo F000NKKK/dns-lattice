@@ -1109,6 +1109,19 @@ mod tests {
     use crate::hooks::{RouteDecision, RouteHook, RouteHookError, RouteRequest};
     use crate::upstream::UpstreamBackend;
 
+    #[test]
+    fn local_errors_clear_ad_and_preserve_cd() {
+        let mut query = query_for("example.com", 42);
+        query.header.authenticated_data = true;
+        query.header.checking_disabled = true;
+        for rcode in [Rcode::ServFail, Rcode::FormErr, Rcode::NoError] {
+            let answer = local_response(&query, rcode);
+            assert!(!answer.header.authenticated_data);
+            assert!(answer.header.checking_disabled);
+            assert_eq!(answer.header.rcode, rcode);
+        }
+    }
+
     fn query_for(name: &str, id: u16) -> Message {
         Message {
             header: Header {

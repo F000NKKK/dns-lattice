@@ -1287,9 +1287,10 @@ impl ResolverInner {
 const CACHEABLE_EDNS_OPTIONS: [u16; 4] = [3, 10, 11, 12];
 
 /// Whether `query` may be answered from, stored in, and coalesced through the
-/// cache: exactly one question, opcode `QUERY`, and no EDNS option that can
-/// make the answer client-specific (Client Subnet, or any option other than
-/// [`CACHEABLE_EDNS_OPTIONS`]). A malformed OPT record is not inspected.
+/// cache: exactly one question, opcode `QUERY`, neither AD nor CD, and no
+/// EDNS option that can make the answer client-specific (Client Subnet, or
+/// any option other than [`CACHEABLE_EDNS_OPTIONS`]). A malformed OPT record
+/// is not inspected.
 fn query_uses_cache(query: &Message) -> bool {
     query.questions.len() == 1
         && query.header.opcode == Opcode::Query
@@ -1353,8 +1354,8 @@ fn ttl_records_mut(message: &mut Message) -> impl Iterator<Item = &mut ResourceR
 ///
 /// Cache entries represent reusable answer content, not a prior client's DNS
 /// transaction. The response echoes the current query's message id,
-/// question section and RD bit, clears AA (a cached answer is not
-/// authoritative data), and reduces every non-OPT record TTL by the whole
+/// question section and RD bit, clears AA and AD (cached data is neither
+/// authoritative nor validated locally), and reduces every non-OPT record TTL by the whole
 /// seconds elapsed since the entry was stored, keeping it at least 1. The
 /// QR, RA and RCODE header fields and the order of every record in every
 /// section are kept exactly as stored.
@@ -5266,6 +5267,87 @@ mod tests {
                 .header
                 .authenticated_data
         );
+    }
+
+    #[tokio::test]
+    async fn dnssec_header_flags_reach_upstream_without_cross_cache_reuse() {
+        struct RecordingBackend(Arc<Mutex<Vec<(bool, bool)>>>);
+
+        #[async_trait]
+        impl UpstreamBackend for RecordingBackend {
+            async fn resolve(&self, query: &Message) -> Result<Message> {
+                self.0.lock().unwrap().push((
+                    query.header.authenticated_data,
+                    query.header.checking_disabled,
+                ));
+                let mut answer = a_answer("example.com", 300);
+                answer.header.authenticated_data = true;
+                answer.header.checking_disabled = query.header.checking_disabled;
+                Ok(answer)
+            }
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let resolver = Resolver::builder(
+            SplitDnsPolicy::builder()
+                .default_group(UpstreamGroupId::new("g"))
+                .build(),
+        )
+        .backend(UpstreamGroupId::new("g"), RecordingBackend(seen.clone()))
+        .build();
+
+        for (ad, cd) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut query = query_for("example.com");
+            query.header.authenticated_data = ad;
+            query.header.checking_disabled = cd;
+            let query = Message::decode(&query.encode().unwrap()).unwrap();
+            let first = resolver.resolve(&query).await.unwrap();
+            let second = resolver.resolve(&query).await.unwrap();
+            assert!(first.header.authenticated_data);
+            assert_eq!(second.header.authenticated_data, ad || cd);
+            assert_eq!(first.header.checking_disabled, cd);
+            assert_eq!(second.header.checking_disabled, cd);
+            let decoded = Message::decode(&second.encode().unwrap()).unwrap();
+            assert_eq!(decoded.header.authenticated_data, ad || cd);
+            assert_eq!(decoded.header.checking_disabled, cd);
+        }
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (false, false),
+                (true, false),
+                (true, false),
+                (false, true),
+                (false, true),
+                (true, true),
+                (true, true)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn dnssec_header_requests_do_not_coalesce() {
+        for (ad, cd) in [(true, false), (false, true), (true, true)] {
+            let gated = gated_resolver(
+                CacheConfig::new(),
+                Ok(a_answer("example.com", 300)),
+                false,
+                0,
+            );
+            let queries: Vec<_> = (0..3)
+                .map(|id| {
+                    let mut query = query_with_id("example.com", id);
+                    query.header.authenticated_data = ad;
+                    query.header.checking_disabled = cd;
+                    query
+                })
+                .collect();
+            let results = resolve_together(&gated, &queries, 3).await;
+            assert!(results.iter().all(Result::is_ok));
+            assert_eq!(gated.calls.load(Ordering::SeqCst), 3);
+            assert_eq!(cache_len(&gated.resolver), 0);
+        }
     }
 
     #[test]
