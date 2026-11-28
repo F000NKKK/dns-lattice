@@ -66,6 +66,8 @@ operating-system dependency.
   RRset and signature. `dnssec::cache::authenticated_negative_ttl` combines
   the SOA limits with supplied proof and chain lifetimes; validating those
   inputs and applying local cache policy remain the caller's responsibility.
+  `authenticated_chain_ttl` calculates the minimum lifetime of previously
+  authenticated DS and DNSKEY steps and their signatures.
   A `SignatureVerifier` trait allows
   alternative implementations; the `dnssec-ring` backend verifies RSA/SHA-256,
   RSA/SHA-512, Ed25519 and ECDSA P-256/P-384

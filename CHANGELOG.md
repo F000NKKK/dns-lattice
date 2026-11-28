@@ -39,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   impose shorter limits.
 - `dnssec::cache::authenticated_negative_ttl` combines SOA negative-cache
   limits with caller-supplied authenticated proof and chain lifetimes.
+- `dnssec::cache::authenticated_chain_ttl` bounds an already verified positive
+  chain by the TTL and signature lifetime of every DS and DNSKEY RRset.
 - Positive-answer and NSEC proof helpers accept an empty delegation chain
   when the trusted DNSKEY directly signs data in the anchor zone.
 - NSEC helpers parse type bitmaps and compare canonical name intervals. These
