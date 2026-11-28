@@ -287,6 +287,8 @@
 
 pub mod cache;
 pub mod engine;
+/// Executor-neutral background task and timer interfaces.
+pub mod executor;
 pub mod fakeip;
 /// Shared error and result types.
 ///

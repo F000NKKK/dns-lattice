@@ -14,7 +14,8 @@ individual slices.
 - **Executor independence (active):** remove the Tokio requirement from the
   library's network I/O, scheduling and timers; internal notifications and
   stream channels have begun moving to runtime-independent primitives. The
-  built-in transports and listeners still require Tokio.
+  resolver's background tasks and timers now use an application-supplied
+  executor; built-in transports and listeners still require Tokio.
 - **TLS provider selection (active):** `tls-ring` selects ring without
   AWS-LC when default features are disabled. Cross-platform validation of
   both providers remains in progress.
@@ -22,8 +23,10 @@ individual slices.
   pluggable SHA-256/SHA-384 DS matching, and canonicalization of supported RRsets are
   implemented. Pluggable signature verification with an optional ring
   RSA/SHA-256, RSA/SHA-512, Ed25519 and ECDSA P-256/P-384 backend and validity-period checks is
-  available; other signature algorithms, chains from configured
-  trust anchors, and authenticated denial of existence remain outstanding.
+  available. Low-level helpers verify supplied positive chains, restricted
+  NSEC/NSEC3 denial and some response shapes. Automated record discovery,
+  trust-anchor management, complete answer validation and resolver/cache
+  integration remain outstanding.
   An EDNS DO bit or an upstream AD bit alone is not validation.
 
 The stages below are historical milestones; the published crates are at

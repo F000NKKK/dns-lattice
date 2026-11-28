@@ -27,13 +27,12 @@ use dns_lattice_model::{
     Class, Edns, EdnsOption, Message, Name, Opcode, RData, Rcode, RecordType, ResourceRecord,
     SplitDnsPolicy, UpstreamGroupId,
 };
-use tokio::runtime::Handle;
-use tokio::task::JoinSet;
 
 use crate::cache::TtlPolicy;
 use crate::cache::flight::{Flights, Follower, Join, LeaderGuard, Outcome, Wait};
 use crate::cache::store::{CachedAnswer, KeyBuf, Store};
 use crate::cache::{CacheConfig, CacheStats, FailureCache, Prefetch, ServeStale};
+use crate::executor::{BackgroundExecutor, TaskSet};
 use crate::fakeip::{FakeIpPolicy, FakeIpPool};
 use crate::hooks::{RouteDecision, RouteHook, RouteRequest};
 use crate::observability::{
@@ -112,7 +111,7 @@ impl Clock for FakeClock {
 /// Construct via [`Resolver::builder`], call [`Resolver::resolve`] as many
 /// times as needed, then drop. The resolver itself spawns no threads and no
 /// tasks unless [`CacheConfig::prefetch`] is configured (a cache hit may
-/// start a background refresh on the Tokio runtime it runs in) or
+/// start a background refresh on the configured executor) or
 /// serve-stale has a
 /// [`client_timeout`](crate::cache::ServeStale::client_timeout) (a query on
 /// an expired answer hands its refresh to a background task). A registered
@@ -127,7 +126,7 @@ impl Clock for FakeClock {
 pub struct Resolver {
     inner: Arc<ResolverInner>,
     /// Background refresh tasks; dropping the set aborts them.
-    background: Mutex<JoinSet<()>>,
+    background: Mutex<TaskSet>,
 }
 
 /// The resolver state shared with background refresh tasks.
@@ -138,6 +137,7 @@ struct ResolverInner {
     /// cache key so it holds no string.
     group_index: HashMap<UpstreamGroupId, u32>,
     clock: Box<dyn Clock + Send + Sync>,
+    executor: Option<Arc<dyn BackgroundExecutor>>,
     /// The bounded answer store; `None` when the cache is disabled.
     cache: Option<Store>,
     ttl_policy: TtlPolicy,
@@ -197,6 +197,10 @@ impl Resolver {
             policy,
             backends: HashMap::new(),
             clock: Box::new(SystemClock),
+            #[cfg(test)]
+            executor: crate::executor::tests_support::current(),
+            #[cfg(not(test))]
+            executor: None,
             cache: CacheConfig::new(),
             fake_ip: None,
             route_hook: None,
@@ -295,8 +299,8 @@ impl Resolver {
     ///
     /// Only when [`CacheConfig::prefetch`] is configured, a fresh cache hit on
     /// a popular entry close to its expiry also starts a background refresh
-    /// of that entry on the current Tokio runtime (a hit outside a runtime
-    /// starts none). The hit itself is answered from the cache exactly as
+    /// of that entry on the configured executor (without one no refresh is
+    /// started). The hit itself is answered from the cache exactly as
     /// above; the refresh is aborted if the resolver is dropped. See
     /// [`crate::cache::Prefetch`].
     ///
@@ -416,7 +420,7 @@ impl ResolverInner {
     async fn resolve(
         self: &Arc<Self>,
         query: &Message,
-        background: &Mutex<JoinSet<()>>,
+        background: &Mutex<TaskSet>,
     ) -> Result<Message> {
         let correlation_id = self.next_correlation_id.fetch_add(1, Ordering::Relaxed);
         let question = query.questions.first();
@@ -643,7 +647,9 @@ impl ResolverInner {
                 stale_entry,
             ) {
                 Ok(follower) => {
-                    return match tokio::time::timeout(timeout, follower.wait()).await {
+                    let executor = self.executor.as_deref().expect("refresh requires executor");
+                    return match crate::executor::timeout(executor, timeout, follower.wait()).await
+                    {
                         Ok(Wait::Done(outcome)) => {
                             self.finish_follower(query, outcome, correlation_id, &group)
                         }
@@ -652,7 +658,7 @@ impl ResolverInner {
                         }
                     };
                 }
-                // No runtime or too many refreshes running: wait inline.
+                // No executor or too many refreshes running: wait inline.
                 Err(flight) => guard = Some(flight),
             }
         }
@@ -893,7 +899,7 @@ impl ResolverInner {
 
     /// Waits for the flight's leader. A query that holds a stale answer gives
     /// up after the serve-stale client timeout, when one is configured and a
-    /// Tokio runtime is available to time it.
+    /// configured background executor is available to time it.
     async fn wait_for_flight(
         &self,
         follower: Follower,
@@ -901,14 +907,19 @@ impl ResolverInner {
     ) -> FlightWait {
         let timeout = stale
             .and(self.serve_stale.as_ref())
-            .and_then(ServeStale::client_timeout_value)
-            .filter(|_| Handle::try_current().is_ok());
+            .and_then(ServeStale::client_timeout_value);
         let waited = match timeout {
-            Some(timeout) => match tokio::time::timeout(timeout, follower.wait()).await {
+            Some(timeout) if self.executor.is_some() => match crate::executor::timeout(
+                self.executor.as_deref().expect("checked"),
+                timeout,
+                follower.wait(),
+            )
+            .await
+            {
                 Ok(waited) => waited,
                 Err(_) => return FlightWait::TimedOut,
             },
-            None => follower.wait().await,
+            _ => follower.wait().await,
         };
         match waited {
             Wait::Done(outcome) => FlightWait::Done(outcome),
@@ -918,12 +929,12 @@ impl ResolverInner {
 
     /// Hands the refresh of an expired entry to a background task that leads
     /// `guard`'s flight, and returns a follower of that flight for the caller
-    /// to wait on. Gives the guard back when there is no Tokio runtime or
+    /// to wait on. Gives the guard back when there is no configured executor or
     /// [`MAX_REFRESH_TASKS`] refreshes already run.
     #[allow(clippy::too_many_arguments)]
     fn spawn_stale_refresh(
         self: &Arc<Self>,
-        background: &Mutex<JoinSet<()>>,
+        background: &Mutex<TaskSet>,
         guard: LeaderGuard,
         query: &Message,
         group: &UpstreamGroupId,
@@ -931,11 +942,11 @@ impl ResolverInner {
         hash: u64,
         stale: &Arc<CachedAnswer>,
     ) -> std::result::Result<Follower, LeaderGuard> {
-        let Ok(handle) = Handle::try_current() else {
+        let Some(executor) = self.executor.as_deref() else {
             return Err(guard);
         };
         let mut tasks = lock(background);
-        while tasks.try_join_next().is_some() {}
+        tasks.prune();
         if tasks.len() >= MAX_REFRESH_TASKS {
             return Err(guard);
         }
@@ -948,7 +959,7 @@ impl ResolverInner {
             Some(guard),
             Some(Arc::clone(stale)),
         );
-        tasks.spawn_on(task, &handle);
+        tasks.spawn(executor, Box::pin(task));
         Ok(follower)
     }
 
@@ -1091,14 +1102,14 @@ impl ResolverInner {
 
     /// Starts a background refresh of `cached` when prefetch is due; see
     /// [`Prefetch`] for the conditions. Never fails and never blocks: when any
-    /// condition is not met, or no Tokio runtime is available, nothing
+    /// condition is not met, or no executor is configured, nothing
     /// happens. No sink callback runs here, so holding the task-set lock is
     /// safe.
     #[allow(clippy::too_many_arguments)]
     fn maybe_prefetch(
         self: &Arc<Self>,
         prefetch: &Prefetch,
-        background: &Mutex<JoinSet<()>>,
+        background: &Mutex<TaskSet>,
         query: &Message,
         group: &UpstreamGroupId,
         key: &KeyBuf,
@@ -1120,12 +1131,12 @@ impl ResolverInner {
         {
             return;
         }
-        // Without a runtime there is nowhere to run the refresh.
-        let Ok(handle) = Handle::try_current() else {
+        // Without an executor there is nowhere to run the refresh.
+        let Some(executor) = self.executor.as_deref() else {
             return;
         };
         let mut tasks = lock(background);
-        while tasks.try_join_next().is_some() {}
+        tasks.prune();
         if tasks.len() >= MAX_REFRESH_TASKS {
             return;
         }
@@ -1145,7 +1156,7 @@ impl ResolverInner {
         };
         let task =
             Arc::clone(self).refresh(query.clone(), group.clone(), key.clone(), hash, guard, None);
-        tasks.spawn_on(task, &handle);
+        tasks.spawn(executor, Box::pin(task));
     }
 
     /// Fetches a fresh answer in the background and stores it, as a
@@ -1742,6 +1753,7 @@ pub struct ResolverBuilder {
     policy: SplitDnsPolicy,
     backends: HashMap<UpstreamGroupId, Vec<Box<dyn UpstreamBackend>>>,
     clock: Box<dyn Clock + Send + Sync>,
+    executor: Option<Arc<dyn BackgroundExecutor>>,
     cache: CacheConfig,
     fake_ip: Option<FakeIpResolverConfig>,
     route_hook: Option<Box<dyn RouteHook>>,
@@ -1749,6 +1761,12 @@ pub struct ResolverBuilder {
 }
 
 impl ResolverBuilder {
+    /// Supplies executor-neutral task spawning and timers for background cache work.
+    /// Without an executor, prefetch and the background stale refresh are skipped.
+    pub fn executor(mut self, executor: Arc<dyn BackgroundExecutor>) -> Self {
+        self.executor = Some(executor);
+        self
+    }
     /// Registers an upstream backend used to answer queries routed to
     /// `group`, appended after any backend already registered for that
     /// group. [`Resolver::resolve`] tries a group's backends in this
@@ -1853,6 +1871,7 @@ impl ResolverBuilder {
                 backends: self.backends,
                 group_index,
                 clock: self.clock,
+                executor: self.executor,
                 cache,
                 ttl_policy: self.cache.ttl_policy(),
                 flights: self
@@ -1873,7 +1892,7 @@ impl ResolverBuilder {
                 observability_sink: self.observability_sink,
                 next_correlation_id: AtomicU64::new(1),
             }),
-            background: Mutex::new(JoinSet::new()),
+            background: Mutex::new(TaskSet::default()),
         }
     }
 }
@@ -1885,6 +1904,7 @@ mod tests {
     use dns_lattice_model::{
         Class, DomainPattern, Header, Name, Opcode, Question, Rcode, RecordType,
     };
+    use tokio::runtime::Handle;
 
     /// A minimal test-only fake [`UpstreamBackend`] that always returns a
     /// fixed answer, proving routing wiring without modelling any real
@@ -2473,6 +2493,7 @@ mod tests {
             policy: base.policy,
             backends: base.backends,
             clock: base.clock,
+            executor: base.executor,
             cache: CacheConfig::new(),
             fake_ip: base.fake_ip,
             route_hook: base.route_hook,

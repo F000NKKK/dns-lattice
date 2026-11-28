@@ -313,19 +313,19 @@ a miss, so `hits` can slightly undercount the answers the store served.
 
 Prefetch (`CacheConfig::prefetch`, off by default) and the serve-stale client
 timeout are the only features that spawn. The resolver is a thin handle over a shared inner state (`Arc`) plus a
-`JoinSet` of refresh tasks; the tasks hold the inner state, never the handle,
+set of refresh task handles; the tasks hold the inner state, never the handle,
 so dropping the `Resolver` drops the set and aborts every refresh. Each entry
 counts its fresh hits and carries a one-shot `refreshing` flag. A fresh hit
 that has reached the hit threshold, is within the configured share of the
 entry's lifetime from its expiry, finds fewer than 256 running refreshes and
-a Tokio runtime handle, and wins the flag, registers a flight for the key as
+a configured `BackgroundExecutor`, and wins the flag, registers a flight for the key as
 leader (backing off if another query already leads one) and spawns a task
 that runs the same failover loop and insert as a miss, against the hit's
 group without running the hook again, and publishes to any follower that
 joined. It emits only `CacheEvent::RefreshStarted` and
 `CacheEvent::RefreshCompleted` with a fresh correlation id, never an
 `ObserveEvent`, and honours the purge epoch like any leader. Without a
-runtime nothing happens and nothing panics. The task-set lock is held only
+configured executor nothing happens and nothing panics. The task-set lock is held only
 to reap finished tasks and spawn; no sink callback runs under it.
 
 Serve-stale (`CacheConfig::serve_stale`, off by default) and failure caching
@@ -347,10 +347,10 @@ error or the `SERVFAIL`/`REFUSED` answer and its backoff; it expires after the
 backoff but is retained for the longest backoff so the next failure doubles
 it, a success removes it, and the purge epoch keeps a flush from being
 undone by a call that was already running. With a client timeout the leader
-hands the refresh to a task in the same `JoinSet` as prefetch (the task holds
+hands the refresh to the same task set as prefetch (the task holds
 the inner state, never the handle) and waits on a follower of its own flight
 with a timer; on expiry, or if the task is abandoned, it serves stale while
-the task goes on to store the answer. Without coalescing or a runtime the
+the task goes on to store the answer. Without coalescing or an executor the
 query waits inline.
 
 Every answer the resolver returns — cache hit, Fake IP, or fresh upstream

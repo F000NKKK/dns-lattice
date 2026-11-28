@@ -283,8 +283,9 @@ const MIN_STALE_RECHECK: Duration = Duration::from_secs(1);
 /// With [`client_timeout`](ServeStale::client_timeout) the caller is
 /// answered stale as soon as the timeout passes without a result, while the
 /// refresh keeps running in the background and stores its answer when it
-/// arrives. That needs coalescing on and a Tokio runtime (with its time
-/// driver); without a runtime the query simply waits for the upstream.
+/// arrives. That needs coalescing and a configured
+/// [`BackgroundExecutor`](crate::executor::BackgroundExecutor); without one
+/// the query simply waits for the upstream.
 /// Handing the refresh over spawns a task bound to the
 /// [`crate::engine::Resolver`] — dropping the resolver aborts it — and the
 /// query then emits no upstream events (the task reports
@@ -412,7 +413,7 @@ const DEFAULT_PREFETCH_MIN_HITS: u32 = 2;
 /// - no refresh of this entry has been started yet (each stored entry is
 ///   refreshed at most once, so an unreachable upstream is tried once per
 ///   entry rather than on every hit), the number of refreshes running at the
-///   same time is below 256, and the caller is inside a Tokio runtime.
+///   same time is below 256, and a background executor is configured.
 ///   Otherwise the hit is served normally and nothing is refreshed.
 ///
 /// The refresh sends a copy of the triggering query to the same upstream group
@@ -605,8 +606,8 @@ impl CacheConfig {
     ///
     /// Prefetch, and the opt-in serve-stale client-timeout hand-over
     /// ([`ServeStale::client_timeout`]), are the only cache features that
-    /// spawn tasks: each refresh runs on the Tokio runtime that served the
-    /// triggering query, and is aborted when the
+    /// spawn tasks: each refresh runs on the configured background executor
+    /// and is cancelled when the
     /// [`crate::engine::Resolver`] is dropped. See [`Prefetch`] for the
     /// trigger and its limits.
     #[must_use]

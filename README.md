@@ -530,8 +530,8 @@ query's RD bit and EDNS DO bit (RFC 3225) are part of the identity too.
   an upstream call and a query that arrives meanwhile shares its result, and
   replaces the entry when the answer is cacheable. Each stored entry is
   refreshed at most once, at most 256 refreshes run at a time, and a hit
-  outside a Tokio runtime starts none. Refreshes run on that runtime and are
-  aborted when the `Resolver` is dropped. They emit
+  without a configured `BackgroundExecutor` starts none. Refreshes run on
+  that executor and are cancelled when the `Resolver` is dropped. They emit
   `CacheEvent::RefreshStarted` and `CacheEvent::RefreshCompleted` (with
   `refreshed`) but no `ObserveEvent`. Off by default: without it the
   resolver spawns nothing.
@@ -546,8 +546,8 @@ query's RD bit and EDNS DO bit (RFC 3225) are part of the identity too.
   refresh share it, so a dead upstream sees one call per stale name, not one
   per client. Only `NOERROR`/`NXDOMAIN` answers replace a stored one.
   `ServeStale::client_timeout(Some(d))` answers stale after `d` while the
-  refresh finishes in a background task (needs coalescing and a Tokio
-  runtime; the task is aborted when the `Resolver` is dropped). Events:
+  refresh finishes in a background task (needs coalescing and a configured
+  executor; the task is cancelled when the `Resolver` is dropped). Events:
   `CacheEvent::StaleServed`; counter: `CacheStats::stale_hits`.
 - **Failure caching (opt-in, RFC 9520)**:
   `CacheConfig::failure_cache(Some(FailureCache::new()))` remembers a failed
