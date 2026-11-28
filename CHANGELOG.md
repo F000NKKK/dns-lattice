@@ -50,6 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Nsec3NodataResponseProof` checks a strict empty-answer NODATA response,
   requires signed NSEC3 and SOA evidence in its authority section, and
   calculates a bounded negative TTL. Trust anchors and zone cuts are supplied.
+- `DirectAnchorBackend` validates direct positive answers at a caller-trusted
+  DNSKEY owner, fails closed on unsupported/invalid answers and bypasses the
+  unvalidated resolver cache. It does not implement general DNSSEC resolution.
+  `Error::Dnssec` adds a public enum variant and requires a major release of
+  `dns-lattice-core` for exhaustive matches.
 - `Rrsig::authenticated_ttl` calculates the RFC 4035 cache limit for an
   already authenticated RRset and signature; proof and cache policy may
   impose shorter limits.

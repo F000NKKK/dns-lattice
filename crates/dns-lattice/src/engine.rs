@@ -474,7 +474,9 @@ impl ResolverInner {
         // same hash selects the shard on lookup and on insert.
         let key = (self.cache.is_some() || self.flights.is_some())
             .then(|| query_uses_cache(query))
-            .filter(|uses_cache| *uses_cache)
+            .filter(|uses_cache| {
+                *uses_cache && backends.iter().all(|backend| backend.allows_shared_cache())
+            })
             .and_then(|_| {
                 KeyBuf::new(
                     group_index,

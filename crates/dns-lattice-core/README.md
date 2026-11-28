@@ -34,6 +34,8 @@ system dependency.
 - ✅ **`Error`**: one enum covering every DNS Lattice failure mode (message
   decode/encode, domain pattern parsing, upstream transport, Fake IP pool
   configuration, route-hook validation, and related resolver failures);
+- **Unreleased `main`:** `Error::Dnssec` reports validation failures and is
+  terminal for resolver failover.
 - ✅ **`Result<T>`**: the `Result<T, Error>` alias used across the workspace.
 
 No Cargo features and no dependencies.

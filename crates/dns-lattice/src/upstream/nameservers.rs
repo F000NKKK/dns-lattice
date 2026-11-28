@@ -91,6 +91,11 @@ impl NameServerPool {
 
 #[async_trait]
 impl UpstreamBackend for NameServerPool {
+    fn allows_shared_cache(&self) -> bool {
+        self.servers
+            .iter()
+            .all(|server| server.allows_shared_cache())
+    }
     async fn resolve(&self, query: &Message) -> Result<Message> {
         let count = self.servers.len();
         let start = self.balancer.select(count) % count;

@@ -28,7 +28,8 @@ individual slices.
   available. Low-level helpers verify supplied positive chains, restricted
   NSEC/NSEC3 denial and some response shapes. Automated record discovery,
   trust-anchor management, complete answer validation and resolver/cache
-  integration remain outstanding.
+  integration remain outstanding. `DirectAnchorBackend` validates only direct
+  positive answers at one explicitly trusted key owner and bypasses the shared cache.
   An EDNS DO bit or an upstream AD bit alone is not validation.
 
 The stages below are historical milestones; the published crates are at

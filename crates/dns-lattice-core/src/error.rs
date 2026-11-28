@@ -70,6 +70,8 @@ pub enum Error {
     /// `PartialEq`-sensitive to the underlying TLS library's exact error
     /// type, matching `Transport`'s existing precedent.
     Tls(String),
+    /// A response failed DNSSEC validation or is outside the validator's scope.
+    Dnssec(String),
     /// A caller-supplied dynamic route-selection hook failed. Carries the
     /// hook's human-readable failure message; resolver integration does not
     /// fall back to static routing, retry an upstream, or cache this error.
@@ -126,6 +128,7 @@ impl fmt::Display for Error {
             Error::Timeout => write!(f, "upstream backend timed out"),
             Error::Transport(message) => write!(f, "upstream transport error: {message}"),
             Error::Tls(message) => write!(f, "upstream tls error: {message}"),
+            Error::Dnssec(message) => write!(f, "DNSSEC validation error: {message}"),
             Error::Hook(message) => write!(f, "route hook error: {message}"),
             Error::InvalidFakeIpRange => write!(f, "fake ip range start exceeds its end"),
             Error::FakeIpPoolUnconfigured => {

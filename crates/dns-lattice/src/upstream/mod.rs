@@ -243,6 +243,11 @@ pub(crate) fn validate_response(
 /// [`TcpBackend`].
 #[async_trait]
 pub trait UpstreamBackend: Send + Sync {
+    /// Whether the resolver may reuse answers in its shared unvalidated cache.
+    /// Security-sensitive backends can disable both caching and coalescing.
+    fn allows_shared_cache(&self) -> bool {
+        true
+    }
     /// Resolves `query` against this backend, returning the answer
     /// [`Message`] or an [`Error`] if the backend itself fails (transport
     /// error, timeout, malformed response).
@@ -252,6 +257,8 @@ pub trait UpstreamBackend: Send + Sync {
     /// built-in backend does.
     async fn resolve(&self, query: &Message) -> Result<Message>;
 }
+mod validated;
+pub use validated::{DirectAnchorBackend, SystemUnixClock, UnixClock};
 
 /// Configuration for [`UdpBackend`].
 #[derive(Debug, Clone)]

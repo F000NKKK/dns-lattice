@@ -101,6 +101,9 @@ impl DatagramBackend {
 
 #[async_trait]
 impl UpstreamBackend for DatagramBackend {
+    fn allows_shared_cache(&self) -> bool {
+        self.fallback.allows_shared_cache()
+    }
     async fn resolve(&self, query: &Message) -> Result<Message> {
         let local = self
             .config

@@ -197,6 +197,10 @@ are not validated by this helper.
 `response::verify_direct_positive` additionally checks the response header,
 question, complete direct answer RRset and signature. Authority/additional
 data and complete trust-chain TTL remain outside that response check.
+`DirectAnchorBackend` applies this check to direct positive queries at a
+configured trusted DNSKEY owner, bypasses the shared unvalidated cache and
+fails closed outside its scope. It does not discover or follow a trust chain;
+applications must wrap their entire pool to avoid unvalidated failover.
 NSEC parsing checks uncompressed next names and ordered type bitmaps;
 interval comparison does not by itself prove nonexistence. Signed NSEC RDATA
 retains the next-name case as specified by RFC 6840 section 5.1.

@@ -303,6 +303,11 @@ Unreleased NSEC helpers parse bitmaps and compare canonical name ranges.
 `Nsec3NxdomainProof` checks supplied closest-encloser NXDOMAIN evidence.
 `OptOutDelegationProof` checks opt-out evidence for a caller-established
 delegation. General wildcard and complete response validation remain unimplemented.
+`DirectAnchorBackend` can validate strict direct positive responses at one
+explicitly trusted DNSKEY owner. It fails closed for other response shapes
+and disables the shared resolver cache; it does not discover keys or follow
+delegations. Wrap the entire upstream pool and do not configure unvalidated
+sibling backends when every response must be validated.
 
 **Documentation:** [API reference](https://docs.rs/dns-lattice) •
 [project](https://github.com/F000NKKK/dns-lattice) •
