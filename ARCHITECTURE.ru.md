@@ -163,6 +163,9 @@ executor интерфейсов `DatagramProvider` и `DatagramSocket`. Прил
 использует соединения последовательно; pipelining пока не реализован.
 Необязательная feature `async-io` предоставляет `AsyncIoProvider` для обоих
 интерфейсов; его reactor не привязан к executor, который выполняет futures.
+Прежние Tokio backends и сервер изолированы default feature `tokio-runtime`.
+Новый транспортный путь без default features не содержит Tokio в обычных
+зависимостях; старые пути ещё требуется перенести.
 Feature `tls-stream` добавляет `futures-rustls` поверх переданного futures-I/O
 потока; `TlsStreamProvider` используется со `StreamBackend` для DNS-over-TLS.
 Проверка сертификатов и криптопровайдер задаются конфигурацией rustls;

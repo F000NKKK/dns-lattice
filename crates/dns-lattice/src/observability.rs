@@ -12,7 +12,7 @@
 //! [`PoolEvent`](crate::observability::PoolEvent), through
 //! `record_upstream_pool`. A backend is not built by the resolver, so its sink
 //! is attached with
-//! [`PoolConfig::observability_sink`](crate::upstream::PoolConfig::observability_sink).
+//! `PoolConfig::observability_sink`.
 
 use crate::model::{Class, Name, Rcode, RecordType, UpstreamGroupId};
 
@@ -39,7 +39,7 @@ pub trait ObservabilitySink: Send + Sync {
     ///
     /// A backend has no handle to the resolver's sink, so the sink that
     /// receives these events is the one given to
-    /// [`PoolConfig::observability_sink`](crate::upstream::PoolConfig::observability_sink).
+    /// `PoolConfig::observability_sink`.
     /// The method is called from the backend's own tasks, or from the task of
     /// a query, without any pool lock held; a panic is ignored. It must not
     /// block, because it runs on the Tokio runtime.
@@ -79,10 +79,10 @@ pub enum PoolCloseReason {
 ///
 /// Only connection lifecycle and retries are reported; there is no event per
 /// query (the counters of
-/// [`PoolStats`](crate::upstream::PoolStats) cover those). Events carry the
+/// `PoolStats` cover those). Events carry the
 /// transport and the upstream's address, never error text, a client address or
 /// a query name. A connection that is neither opened nor closed by the pool
-/// (a backend with [`PoolConfig::disabled`](crate::upstream::PoolConfig::disabled))
+/// (a backend with `PoolConfig::disabled`)
 /// produces no events.
 ///
 /// The enum and every variant are `#[non_exhaustive]`: later releases may add

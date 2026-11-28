@@ -1,5 +1,6 @@
-//! Public async upstream DNS backend trait plus baseline UDP and TCP
-//! transport implementations.
+//! Public async upstream DNS backend trait plus transport implementations.
+//! `DatagramBackend` and `StreamBackend` use application-provided I/O; the
+//! older `UdpBackend` and `TcpBackend` require the `tokio-runtime` feature.
 //!
 //! The public, async [`UpstreamBackend`] trait replaces the earlier
 //! crate-private synchronous backend seam. It uses `async_trait` because
@@ -9,13 +10,13 @@
 //! timeout(s)), and one dedicated config struct per transport rather than a
 //! shared enum.
 //!
-//! By default [`UdpBackend`] adds no EDNS0/OPT record of its own and falls
+//! By default `UdpBackend` adds no EDNS0/OPT record of its own and falls
 //! back to a TCP query to the same server whenever a UDP response arrives
 //! with the `TC` (truncated) bit set. It sends the query it is given
 //! unchanged, so a forwarded client query keeps the client's OPT record and
 //! the upstream may answer with more than 512 bytes; the backend receives
 //! any UDP DNS payload up to 65535 bytes.
-//! [`UdpBackend::with_edns_udp_payload_size`] opts in to advertising a UDP
+//! `UdpBackend::with_edns_udp_payload_size` opts in to advertising a UDP
 //! payload size on queries that carry no OPT record, with a one-shot retry
 //! without it when the upstream answers `FORMERR`/`NOTIMP`, and with the OPT
 //! record stripped from the returned answer.
@@ -24,11 +25,11 @@
 //!
 //! Every built-in backend returns a response only if it answers the query:
 //! the `QR` bit is set and the question section matches the query's (name
-//! compared case-insensitively, plus type and class). [`UdpBackend`],
-//! [`TcpBackend`], and the DoT backend also require the message id to match;
+//! compared case-insensitively, plus type and class). `UdpBackend`,
+//! `TcpBackend`, and the DoT backend also require the message id to match;
 //! the DoH and DoQ backends do not compare it, because RFC 8484 and RFC 9250
 //! use id 0 on the wire (the DoQ backend sends its query with id 0); both
-//! return the response with the caller's query id. [`UdpBackend`] drops a
+//! return the response with the caller's query id. `UdpBackend` drops a
 //! datagram that does not decode or does not match, and keeps waiting until
 //! its timeout expires; the stream-based backends return
 //! [`Error::Transport`] for a mismatch or an undecodable answer, which the
@@ -50,34 +51,34 @@
 //!   DNS-over-QUIC (RFC 9250) over `quinn` (TLS 1.3 embedded in QUIC via
 //!   `rustls`). Reuses QUIC connections by default (one bidirectional stream
 //!   per query), with the same length-prefixed framing helper as
-//!   [`TcpBackend`]/`dot::DotBackend`.
+//!   `TcpBackend`/`dot::DotBackend`.
 //!
 //! `doq` remains independent of `doh`, so an application that needs only
 //! DNS-over-QUIC can avoid the HTTP dependencies.
 //!
 //! All three follow the same `Config` + `Backend` +
-//! `#[async_trait] impl UpstreamBackend` pattern as [`UdpBackend`]/
-//! [`TcpBackend`]; TLS/HTTP/QUIC-specific fields (SNI server name, TLS
+//! `#[async_trait] impl UpstreamBackend` pattern as `UdpBackend`/
+//! `TcpBackend`; TLS/HTTP/QUIC-specific fields (SNI server name, TLS
 //! client config, HTTP method) live on the new config structs, not the
 //! trait.
 //!
 //! # Connection reuse
 //!
-//! [`TcpBackend`] and the DoT backend keep a bounded pool of connections to
+//! `TcpBackend` and the DoT backend keep a bounded pool of connections to
 //! their upstream and pipeline the queries of all callers over them; the DoH
 //! backend (HTTP/1.1 and HTTP/2) keeps one HTTP client, multiplexing the
 //! queries over one HTTP/2 connection or spreading them over HTTP/1.1
 //! connections; the DoQ and DoH3 backends keep a bounded pool of QUIC
 //! connections on one shared endpoint and open one stream (one HTTP/3
-//! request) per query. See [`PoolConfig`],
-//! [`PoolStats`] and each backend's `with_pool` and `pool_stats`. Reuse is on
-//! by default and [`PoolConfig::disabled`] turns it off. [`UdpBackend`]
+//! request) per query. See `PoolConfig`,
+//! `PoolStats` and each backend's `with_pool` and `pool_stats`. Reuse is on
+//! by default and `PoolConfig::disabled` turns it off. `UdpBackend`
 //! (including its TCP fallback for truncated answers) still uses a socket or
 //! connection per query.
 //!
 //! # Runtime requirement
 //!
-//! Both [`UdpBackend`] and [`TcpBackend`] perform real socket I/O via
+//! Both `UdpBackend` and `TcpBackend` perform real socket I/O via
 //! `tokio` (`tokio::net`, `tokio::time::timeout`) — callers must invoke
 //! [`UpstreamBackend::resolve`] (and therefore
 //! [`crate::engine::Resolver::resolve`], once a backend of this kind is
@@ -88,7 +89,7 @@
 //! time it needs a connection. Such a
 //! backend must stay on the one runtime for its whole life; a program that
 //! builds a runtime for each call must switch reuse off with
-//! [`PoolConfig::disabled`]. A pool whose runtime has shut down notices that
+//! `PoolConfig::disabled`. A pool whose runtime has shut down notices that
 //! its connections are dead and reconnects on the runtime that calls it next
 //! (a query that finds a connection dead is sent again on a fresh one), so
 //! it degrades to a connection per runtime rather than failing for good.
@@ -98,12 +99,19 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
-use dns_lattice_model::{Edns, Message, Rcode};
+#[cfg(feature = "tokio-runtime")]
+use dns_lattice_model::Edns;
+use dns_lattice_model::{Message, Rcode};
+#[cfg(feature = "tokio-runtime")]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[cfg(feature = "tokio-runtime")]
 use tokio::net::{TcpStream, UdpSocket};
+#[cfg(feature = "tokio-runtime")]
 use tokio::time::{Instant, timeout, timeout_at};
 
+#[cfg(feature = "tokio-runtime")]
 mod pool;
+#[cfg(feature = "tokio-runtime")]
 pub use pool::{PoolConfig, PoolStats};
 mod nameservers;
 pub use nameservers::{NameServerBalancer, NameServerPool, RoundRobin};
@@ -120,7 +128,9 @@ mod tls_stream;
 #[cfg(feature = "tls-stream")]
 pub use tls_stream::{AsyncByteStream, RawStreamProvider, TlsStreamProvider};
 
+#[cfg(feature = "tokio-runtime")]
 mod stream;
+#[cfg(feature = "tokio-runtime")]
 use stream::{StreamOpen, StreamPool};
 
 #[cfg(feature = "dot")]
@@ -156,10 +166,11 @@ pub use doq::{DoqBackend, DoqBackendConfig};
 /// `TC=1`. It is also the floor of the UDP limit for EDNS clients: RFC 6891
 /// §6.2.5 treats an advertised payload size below 512 as 512.
 ///
-/// This is not the [`UdpBackend`] receive limit. The backend forwards a
+/// This is not the `UdpBackend` receive limit. The backend forwards a
 /// query unchanged, including any EDNS0 OPT record the original client
 /// added, so the upstream may legitimately answer with more than 512 bytes;
 /// see [`UDP_RECV_BUFFER_LEN`].
+#[cfg(feature = "tokio-runtime")]
 pub(crate) const UDP_MAX_RESPONSE_LEN: usize = 512;
 
 /// The default EDNS(0) UDP payload size, 1232 bytes (the DNS Flag Day 2020
@@ -171,7 +182,7 @@ pub(crate) const UDP_MAX_RESPONSE_LEN: usize = 512;
 /// EDNS query without one (a cache hit or a Fake IP answer).
 pub(crate) const DEFAULT_EDNS_UDP_PAYLOAD_SIZE: u16 = 1232;
 
-/// Size of the [`UdpBackend`] receive buffer: the largest DNS message a UDP
+/// Size of the `UdpBackend` receive buffer: the largest DNS message a UDP
 /// datagram can carry (the 16-bit UDP length bounds the payload, and a DNS
 /// message is addressable up to 65535 bytes). Receiving into a smaller
 /// buffer would cut an EDNS0-sized answer, which then fails to decode
@@ -247,8 +258,8 @@ pub(crate) fn validate_response(
 ///
 /// Custom transports (e.g. DoT/DoH/DoQ, or any future transport) can
 /// implement this trait directly and register with
-/// [`crate::engine::ResolverBuilder::backend`] alongside [`UdpBackend`]/
-/// [`TcpBackend`].
+/// [`crate::engine::ResolverBuilder::backend`] alongside `UdpBackend`/
+/// `TcpBackend`.
 #[async_trait]
 pub trait UpstreamBackend: Send + Sync {
     /// Whether the resolver may reuse answers in its shared unvalidated cache.
@@ -268,7 +279,7 @@ pub trait UpstreamBackend: Send + Sync {
 mod validated;
 pub use validated::{DirectAnchorBackend, SystemUnixClock, UnixClock};
 
-/// Configuration for [`UdpBackend`].
+/// Configuration for `UdpBackend`.
 #[derive(Debug, Clone)]
 pub struct UdpBackendConfig {
     /// The upstream DNS server's socket address (IPv4 or IPv6).
@@ -292,6 +303,7 @@ pub struct UdpBackendConfig {
 /// A response of any size up to 65535 bytes is accepted, so an answer
 /// larger than 512 bytes to a query that carries an OPT record is returned
 /// intact rather than cut off.
+#[cfg(feature = "tokio-runtime")]
 pub struct UdpBackend {
     config: UdpBackendConfig,
     /// The UDP payload size to advertise in an OPT record added to a query
@@ -299,6 +311,7 @@ pub struct UdpBackend {
     edns_udp_payload_size: Option<u16>,
 }
 
+#[cfg(feature = "tokio-runtime")]
 impl UdpBackend {
     /// Builds a UDP backend from `config`. It adds no OPT record of its own.
     pub fn new(config: UdpBackendConfig) -> Self {
@@ -346,6 +359,7 @@ impl UdpBackend {
 /// id, QR=0, or a different question), is dropped and the wait continues, so
 /// an off-path spoofed reply cannot displace the real one, cannot end the
 /// query early, and cannot extend the wait past the deadline either.
+#[cfg(feature = "tokio-runtime")]
 async fn udp_exchange(
     socket: &UdpSocket,
     sent: &Message,
@@ -375,6 +389,7 @@ fn rejects_edns(response: &Message) -> bool {
 }
 
 #[async_trait]
+#[cfg(feature = "tokio-runtime")]
 impl UpstreamBackend for UdpBackend {
     async fn resolve(&self, query: &Message) -> Result<Message> {
         let bind_addr = self
@@ -441,7 +456,7 @@ impl UpstreamBackend for UdpBackend {
     }
 }
 
-/// Configuration for [`TcpBackend`].
+/// Configuration for `TcpBackend`.
 #[derive(Debug, Clone)]
 pub struct TcpBackendConfig {
     /// The upstream DNS server's socket address (IPv4 or IPv6).
@@ -461,11 +476,11 @@ pub struct TcpBackendConfig {
 /// and sends the queries of all callers over them, several at a time and
 /// without waiting for each answer (RFC 7766 §6.2.1.1 pipelining). The
 /// upstream may answer in any order; every caller gets the answer to its own
-/// question, with its own message id. A [`PoolConfig`] passed to
+/// question, with its own message id. A `PoolConfig` passed to
 /// [`with_pool`](Self::with_pool) sets the bounds (connections, queries per
 /// connection, idle timeout, maximum lifetime), and
 /// [`pool_stats`](Self::pool_stats) reports what the pool did.
-/// [`PoolConfig::disabled`] restores one connection per query.
+/// `PoolConfig::disabled` restores one connection per query.
 ///
 /// A query is sent again, once, on a fresh connection when the pooled
 /// connection it used had already answered a query and then failed at the
@@ -486,15 +501,17 @@ pub struct TcpBackendConfig {
 /// With reuse enabled the backend starts Tokio tasks and keeps sockets open
 /// between queries, so it must be used from one Tokio runtime for its whole
 /// life (a pattern that builds a runtime per call must use
-/// [`PoolConfig::disabled`]); dropping the backend closes its connections
+/// `PoolConfig::disabled`); dropping the backend closes its connections
 /// and ends its tasks. One connection then carries the queries of many
 /// clients, which the upstream can correlate more easily than one
 /// connection per query.
+#[cfg(feature = "tokio-runtime")]
 pub struct TcpBackend {
     config: TcpBackendConfig,
     pool: Option<StreamPool<TcpOpen>>,
 }
 
+#[cfg(feature = "tokio-runtime")]
 impl TcpBackend {
     /// Builds a TCP backend from `config` with connection reuse on
     /// ([`PoolConfig::new`]).
@@ -502,7 +519,7 @@ impl TcpBackend {
         Self { config, pool: None }.with_pool(PoolConfig::new())
     }
 
-    /// Replaces the connection-reuse policy. [`PoolConfig::disabled`] makes
+    /// Replaces the connection-reuse policy. `PoolConfig::disabled` makes
     /// every query use a connection of its own, as before connection reuse
     /// existed.
     #[must_use]
@@ -538,12 +555,14 @@ impl TcpBackend {
     }
 }
 
-/// Opens the plain TCP connections of a [`TcpBackend`] pool.
+/// Opens the plain TCP connections of a `TcpBackend` pool.
+#[cfg(feature = "tokio-runtime")]
 struct TcpOpen {
     server: SocketAddr,
     connect_timeout: Duration,
 }
 
+#[cfg(feature = "tokio-runtime")]
 impl StreamOpen for TcpOpen {
     type Stream = TcpStream;
 
@@ -561,6 +580,7 @@ impl StreamOpen for TcpOpen {
 }
 
 #[async_trait]
+#[cfg(feature = "tokio-runtime")]
 impl UpstreamBackend for TcpBackend {
     async fn resolve(&self, query: &Message) -> Result<Message> {
         match &self.pool {
@@ -587,6 +607,7 @@ fn unspecified_like(addr: SocketAddr) -> SocketAddr {
     }
 }
 
+#[cfg(feature = "tokio-runtime")]
 async fn bind_udp(bind_addr: SocketAddr, budget: Duration) -> Result<UdpSocket> {
     timeout(budget, UdpSocket::bind(bind_addr))
         .await
@@ -594,6 +615,7 @@ async fn bind_udp(bind_addr: SocketAddr, budget: Duration) -> Result<UdpSocket> 
         .map_err(|err| Error::Transport(err.to_string()))
 }
 
+#[cfg(feature = "tokio-runtime")]
 async fn connect_udp(socket: &UdpSocket, server: SocketAddr, budget: Duration) -> Result<()> {
     timeout(budget, socket.connect(server))
         .await
@@ -601,6 +623,7 @@ async fn connect_udp(socket: &UdpSocket, server: SocketAddr, budget: Duration) -
         .map_err(|err| Error::Transport(err.to_string()))
 }
 
+#[cfg(feature = "tokio-runtime")]
 async fn send_udp(socket: &UdpSocket, payload: &[u8], budget: Duration) -> Result<()> {
     timeout(budget, socket.send(payload))
         .await
@@ -609,6 +632,7 @@ async fn send_udp(socket: &UdpSocket, payload: &[u8], budget: Duration) -> Resul
     Ok(())
 }
 
+#[cfg(feature = "tokio-runtime")]
 async fn recv_udp(socket: &UdpSocket, buf: &mut [u8], deadline: Instant) -> Result<usize> {
     timeout_at(deadline, socket.recv(buf))
         .await
@@ -618,8 +642,9 @@ async fn recv_udp(socket: &UdpSocket, buf: &mut [u8], deadline: Instant) -> Resu
 
 /// Sends `query` over a fresh TCP connection to `server` (RFC 1035
 /// §4.2.2's 2-byte length-prefixed framing) and returns the decoded
-/// response. Shared by [`TcpBackend::resolve`] and [`UdpBackend`]'s
+/// response. Shared by [`TcpBackend::resolve`] and `UdpBackend`'s
 /// TC-bit fallback.
+#[cfg(feature = "tokio-runtime")]
 async fn tcp_query(
     server: SocketAddr,
     connect_timeout: Duration,
@@ -649,6 +674,7 @@ async fn tcp_query(
 /// one-shot write-then-read shape stays as the
 /// client-role helper; `crate::server`'s read-many/respond-many TCP loop
 /// calls the two halves directly instead of this function.
+#[cfg(feature = "tokio-runtime")]
 pub(crate) async fn framed_query<S>(
     stream: &mut S,
     budget: Duration,
@@ -672,6 +698,7 @@ where
 /// shared by [`framed_query`] (client-side, one write per call) and
 /// `crate::server`'s TCP listener (one write per response, potentially many
 /// per connection).
+#[cfg(feature = "tokio-runtime")]
 pub(crate) async fn write_framed<S>(
     stream: &mut S,
     budget: Duration,
@@ -709,6 +736,7 @@ where
 /// connection) surfaces as this same error rather than hanging, since
 /// `read_exact` on a cleanly closed stream returns an I/O error mapped to
 /// [`Error::Transport`] rather than `Ok`.
+#[cfg(feature = "tokio-runtime")]
 pub(crate) async fn read_framed<S>(stream: &mut S, budget: Duration) -> Result<Message>
 where
     S: tokio::io::AsyncRead + Unpin,
@@ -718,6 +746,7 @@ where
 
 /// Reads a framed payload without deciding whether it is an inbound query or
 /// an upstream response; those two cases have different error contracts.
+#[cfg(feature = "tokio-runtime")]
 pub(crate) async fn read_framed_bytes<S>(stream: &mut S, budget: Duration) -> Result<Vec<u8>>
 where
     S: tokio::io::AsyncRead + Unpin,
@@ -744,7 +773,7 @@ fn decode_upstream_response(bytes: &[u8]) -> Result<Message> {
         .map_err(|err| Error::Transport(format!("undecodable upstream response: {err}")))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tokio-runtime"))]
 mod tests {
     use super::*;
     use dns_lattice_model::{

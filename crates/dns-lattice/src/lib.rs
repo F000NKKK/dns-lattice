@@ -6,9 +6,11 @@
 //! The usual inbound path is `Server` → `Resolver` → static split-DNS
 //! policy → `UpstreamBackend`. This `no_run` example uses the baseline UDP
 //! transport; it needs a Tokio runtime, an available local listen address,
-//! and a reachable upstream to run.
+//! and a reachable upstream to run. It requires the `tokio-runtime` feature.
 //!
 //! ```no_run
+//! # #[cfg(feature = "tokio-runtime")]
+//! # async fn example() {
 //! use std::{net::SocketAddr, sync::Arc, time::Duration};
 //!
 //! use dns_lattice::{
@@ -40,6 +42,7 @@
 //!     .await?;
 //! server.serve().await?;
 //! # Ok(())
+//! # }
 //! # }
 //! ```
 //!
@@ -144,7 +147,7 @@
 //! The canonical imports are domain-scoped: [`model`] for message, matcher,
 //! and policy types; [`engine`] for query orchestration; [`cache`] for the
 //! bounded answer-cache configuration; [`upstream`] for
-//! outbound transports; [`server`] for inbound listeners; and [`fakeip`] for
+//! outbound transports; `server` for inbound listeners; and [`fakeip`] for
 //! synthetic-address pools, policies, and snapshots. `Error` and `Result` are
 //! shared across those domains. [`engine::ResolverBuilder::fake_ip`] explicitly
 //! connects a pool and policy to local Fake IP DNS synthesis.
@@ -318,6 +321,7 @@ pub mod model {
         UpstreamGroupId,
     };
 }
+#[cfg(feature = "tokio-runtime")]
 pub mod server;
 pub mod upstream;
 
@@ -343,7 +347,7 @@ fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tokio-runtime"))]
 mod facade_path_tests {
     use super::{cache, core, engine, fakeip, hooks, model, observability, server, upstream};
 

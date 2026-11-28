@@ -8,7 +8,7 @@
 //! It does **not** own inbound server lifecycle, socket binding, wire
 //! framing, TLS/HTTP/QUIC protocol handling, operating-system DNS
 //! configuration, or packet forwarding. Those responsibilities belong
-//! respectively to [`crate::server`], [`crate::upstream`], and composing
+//! respectively to `crate::server`, [`crate::upstream`], and composing
 //! applications. An optional [`crate::hooks::RouteHook`] selects an existing
 //! upstream group; it does not own resolution or side effects. When
 //! explicitly configured with a
@@ -115,14 +115,14 @@ impl Clock for FakeClock {
 /// serve-stale has a
 /// [`client_timeout`](crate::cache::ServeStale::client_timeout) (a query on
 /// an expired answer hands its refresh to a background task). A registered
-/// [`crate::upstream::TcpBackend`], DoT or DoH backend keeps pooled
+/// `crate::upstream::TcpBackend`, DoT or DoH backend keeps pooled
 /// connections and spawns tasks for them on the runtime that first used it, so
 /// the resolver then has to stay on one Tokio runtime (see
-/// [`PoolConfig::disabled`](crate::upstream::PoolConfig::disabled)). There is
+/// `PoolConfig::disabled`). There is
 /// no explicit `shutdown` method — dropping the resolver aborts every refresh
 /// still running, and Rust's ordinary drop semantics release everything else
 /// it owns, including the pooled connections of its backends and any socket
-/// a [`crate::upstream::UdpBackend`] opens per call.
+/// a `crate::upstream::UdpBackend` opens per call.
 pub struct Resolver {
     inner: Arc<ResolverInner>,
     /// Background refresh tasks; dropping the set aborts them.
@@ -359,8 +359,8 @@ impl Resolver {
     /// # Runtime requirement
     ///
     /// Must be called from inside a `tokio` runtime context if the selected
-    /// backend performs real socket I/O (e.g. [`crate::upstream::UdpBackend`]/
-    /// [`crate::upstream::TcpBackend`]) — see `crate::upstream`'s
+    /// backend performs real socket I/O (e.g. `crate::upstream::UdpBackend`/
+    /// `crate::upstream::TcpBackend`) — see `crate::upstream`'s
     /// module-level docs.
     pub async fn resolve(&self, query: &Message) -> Result<Message> {
         self.inner.resolve(query, &self.background).await
@@ -1776,8 +1776,8 @@ impl ResolverBuilder {
     /// error.
     ///
     /// `backend` is any [`crate::upstream::UpstreamBackend`] implementation
-    /// — e.g. [`crate::upstream::UdpBackend`]/
-    /// [`crate::upstream::TcpBackend`] for real transport, or a
+    /// — e.g. `crate::upstream::UdpBackend`/
+    /// `crate::upstream::TcpBackend` for real transport, or a
     /// test-only fake implementing the trait directly.
     pub fn backend(
         mut self,

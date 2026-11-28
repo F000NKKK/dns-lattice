@@ -70,6 +70,15 @@ jobs:
       - name: cargo check -p dns-lattice ${{ matrix.feature.cargo_args }}
         run: cargo check -p dns-lattice ${{ matrix.feature.cargo_args }}
 
+      - name: Verify runtime-neutral ring dependency tree
+        if: matrix.feature.name == 'tls-stream-ring'
+        shell: bash
+        run: |
+          if cargo tree -p dns-lattice --no-default-features --features tls-stream,tls-ring -e normal --prefix none --format '{p}' | grep -E '^(tokio|tokio-macros|aws-lc-rs|aws-lc-sys) v'; then
+            echo "Unexpected Tokio or AWS-LC dependency in runtime-neutral ring build"
+            exit 1
+          fi
+
       - name: cargo test -p dns-lattice ${{ matrix.feature.cargo_args }}
         run: cargo test -p dns-lattice ${{ matrix.feature.cargo_args }}
 

@@ -18,7 +18,8 @@ individual slices.
   executor; caller-driven UDP and TCP backends are available, with optional
   sequential TCP connection reuse, an optional `async-io` provider and
   `futures-rustls` TLS over caller-provided streams.
-  Existing network backends and listeners still require Tokio.
+  Existing network backends and listeners are gated by the default
+  `tokio-runtime` feature; the new UDP/TCP/TLS path builds without Tokio.
 - **TLS provider selection (active):** `tls-ring` selects ring without
   AWS-LC when default features are disabled. Cross-platform validation of
   both providers remains in progress.

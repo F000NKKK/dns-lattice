@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The optional `tls-stream` feature adds `TlsStreamProvider` using
   `futures-rustls` over a caller-supplied futures I/O stream. Combined with
   `StreamBackend`, it provides framed DNS-over-TLS without Tokio coupling.
+- The previous Tokio-based UDP/TCP backends and server are gated behind the
+  default `tokio-runtime` feature; `dot`, `doh` and `doq` enable it. Builds
+  without default features can use `async-io,tls-stream,tls-ring` without
+  Tokio or AWS-LC in their normal dependency tree. This changes the API
+  available to existing `--no-default-features` users.
 - `Header` preserves DNSSEC AD and CD bits on the wire. Queries carrying
   either bit bypass the answer cache and request coalescing; local and cached
   answers clear AD. This does not implement DNSSEC response validation. The

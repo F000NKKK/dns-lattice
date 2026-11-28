@@ -902,6 +902,9 @@ cache, Fake IP, routing hooks and built-in transports are implemented. The
 built-in network transports and server in `1.2.0` require Tokio. Unreleased
 `main` also provides caller-driven UDP, TCP and DNS-over-TLS backends. Full
 DNSSEC validation is not implemented; the published TLS configuration uses `aws-lc-rs`.
+The previous Tokio-based backends and server are behind the default
+`tokio-runtime` feature. `--no-default-features --features async-io,tls-stream,tls-ring`
+builds the newer network path without Tokio or AWS-LC normal dependencies.
 The published DNS message model drops the AD and CD header flags when decoding.
 Unreleased `main` preserves them and offers a limited direct-anchor validator;
 an upstream AD assertion alone is not proof of trust.

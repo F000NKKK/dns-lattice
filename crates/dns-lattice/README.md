@@ -225,6 +225,11 @@ caller's id).
   wraps a futures-I/O stream and a caller-supplied rustls configuration; pair
   it with `StreamBackend` for DNS-over-TLS. Select `tls-ring` or `tls-aws-lc`
   for the corresponding built-in cryptographic provider.
+
+In unreleased `main`, the existing Tokio-based UDP/TCP backends and server
+require `tokio-runtime` (enabled by default; also enabled by `dot`, `doh`,
+and `doq`). With defaults disabled, `async-io,tls-stream,tls-ring` uses the
+new backends without Tokio or AWS-LC in normal dependencies.
 - **DoT** (`dot`): `DotBackend` / `dot_addr`, over `rustls`/`tokio-rustls`.
 - **DoH** HTTP/1.1 + HTTP/2 (`doh`): `DohBackend` / `doh_addr`, over `hyper`/`hyper-rustls`.
 - **DoH3** HTTP/3 (`doh`): `Doh3Backend` / `doh3_addr`, over `h3`/`quinn`, ALPN `h3`, TLS 1.3.
@@ -248,8 +253,8 @@ gates, plus strict per-feature check, test, and rustdoc for `--no-default-featur
 `tls-stream` with ring and aws-lc, `dot`,
 `doh`, `doq`, and `--all-features`. Tests use local loopback servers; CI does not contact
 public resolvers. CI also lists package contents and runs a hermetic release-automation
-regression; validation does not publish crates. Every built-in backend and listener does its
-I/O through Tokio, so call them inside a Tokio runtime. See the
+regression; validation does not publish crates. The `tokio-runtime` backends and listeners
+require a Tokio runtime; the new datagram, stream and TLS providers do not. See the
 [platform matrix](https://github.com/F000NKKK/dns-lattice#-supported-transports-and-platforms)
 and [troubleshooting](https://github.com/F000NKKK/dns-lattice#-troubleshooting).
 

@@ -165,6 +165,9 @@ fallback; the backend owns DNS matching and optional EDNS retry.
 reuses completed connections sequentially; pipelining is not implemented.
 The optional `async-io` feature supplies `AsyncIoProvider` for both interfaces;
 its reactor is independent of the executor polling the backend futures.
+The previous Tokio-based backends and server are isolated by the default
+`tokio-runtime` feature. A no-default build using the new transport path has
+no Tokio in normal dependencies; the legacy paths still require migration.
 The `tls-stream` feature layers `futures-rustls` over an application-provided
 futures-I/O stream; `TlsStreamProvider` can be used by `StreamBackend` for
 DNS-over-TLS. Certificate validation and crypto policy come from the supplied

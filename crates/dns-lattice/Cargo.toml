@@ -13,7 +13,8 @@ description = "Programmable Rust DNS control plane for the Lattice networking st
 readme = "README.md"
 
 [features]
-default = ["tls-aws-lc"]
+default = ["tls-aws-lc", "tokio-runtime"]
+tokio-runtime = ["dep:tokio", "dep:async-channel", "dep:futures-channel"]
 dnssec-sha2 = ["dns-lattice-model/dnssec-sha2"]
 dnssec-ring = ["dns-lattice-model/dnssec-ring"]
 async-io = ["dep:async-io"]
@@ -24,10 +25,11 @@ tls-ring = ["rustls?/ring", "hyper-rustls?/ring", "quinn?/rustls-ring"]
 # DNS-over-TLS (RFC 7858) upstream backend. Default off: the baseline
 # UDP/TCP build carries no TLS dependency weight unless explicitly opted
 # into. See `DL-A-13` (ADR-0012).
-dot = ["dep:rustls", "dep:rustls-pki-types", "dep:tokio-rustls", "dep:webpki-roots"]
+dot = ["tokio-runtime", "dep:rustls", "dep:rustls-pki-types", "dep:tokio-rustls", "dep:webpki-roots"]
 # DNS-over-HTTPS (RFC 8484) upstream backend. Default off, independent of
 # `dot`. See `DL-A-13` (ADR-0012).
 doh = [
+    "tokio-runtime",
     "dep:rustls",
     "dep:rustls-pki-types",
     "dep:tokio-rustls",
@@ -45,19 +47,19 @@ doh = [
 ]
 # DNS-over-QUIC (RFC 9250) upstream backend. Default off, independent of
 # `dot`/`doh`. See `DL-A-14` (ADR-0013).
-doq = ["dep:quinn", "dep:rustls", "dep:rustls-pki-types", "dep:webpki-roots"]
+doq = ["tokio-runtime", "dep:quinn", "dep:rustls", "dep:rustls-pki-types", "dep:webpki-roots"]
 
 [dependencies]
 dns-lattice-core = { workspace = true }
 dns-lattice-model = { workspace = true }
 async-trait = { workspace = true }
-async-channel = { workspace = true }
+async-channel = { workspace = true, optional = true }
 event-listener = { workspace = true }
-futures-channel = { workspace = true }
+futures-channel = { workspace = true, optional = true }
 async-io = { version = "2.6", optional = true }
 futures-lite = { version = "2.6", optional = true }
 futures-rustls = { version = "0.26", default-features = false, features = ["tls12"], optional = true }
-tokio = { workspace = true }
+tokio = { workspace = true, optional = true }
 
 rustls = { workspace = true, optional = true }
 rustls-pki-types = { workspace = true, optional = true }
