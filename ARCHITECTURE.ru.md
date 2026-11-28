@@ -199,7 +199,9 @@ NSEC3, wildcard proof и отрицательное кеширование от�
 отсутствием DS, SOA, CNAME и DNAME. NSEC3 opt-out пока не поддерживается.
 `ApexNxdomainProof` проверяет NSEC для next-closer и wildcard только при
 ближайшем существующем предке на вершине подтверждённой зоны и отклоняет
-возможные пустые нетерминалы. Общая проверка NXDOMAIN и wildcard не готова.
+возможные пустые нетерминалы. `EncloserNxdomainProof` также принимает
+предка, подтверждённого собственным NSEC, исключая DNAME и точки делегирования.
+Общая проверка NXDOMAIN и wildcard не готова.
 
 `dns-lattice-model` владеет protocol/domain типами, используемыми engine:
 

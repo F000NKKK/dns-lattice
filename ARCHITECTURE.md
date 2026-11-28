@@ -196,7 +196,9 @@ NXDOMAIN, NSEC3, wildcard proofs or response-level negative caching.
 present and DS, SOA, CNAME and DNAME absent. NSEC3 opt-out remains unsupported.
 `ApexNxdomainProof` checks next-closer and wildcard NSEC coverage only when
 the closest encloser is the authenticated zone apex, rejecting potential
-empty nonterminals. General NXDOMAIN and wildcard validation remain open.
+empty nonterminals. `EncloserNxdomainProof` also accepts a closest encloser
+authenticated by its own NSEC, excluding DNAME and delegation points. General
+NXDOMAIN and wildcard validation remain open.
 
 `dns-lattice-model` owns the protocol/domain types used throughout the engine:
 

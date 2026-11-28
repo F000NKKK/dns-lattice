@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ApexNxdomainProof` checks signed NSEC coverage of the next-closer name
   and wildcard when the closest encloser is the authenticated zone apex.
   Other closest-encloser cases, NSEC3 and response validation remain outside it.
+- `EncloserNxdomainProof` additionally supports an existing, nonempty
+  closest encloser authenticated by its own signed NSEC. It excludes DNAME
+  and delegation points; NSEC3 and full response validation remain unsupported.
 - RRSIG verification uses a pluggable `SignatureVerifier`; the optional
   `dnssec-ring` backend supports RSA/SHA-256, RSA/SHA-512, Ed25519 and ECDSA
   P-256/P-384. RSA verification accepts 1024–8192-bit moduli. `verify_at` also checks signature
