@@ -197,6 +197,8 @@ nonterminals. A pluggable NSEC3 hasher with an explicit iteration limit and
 an optional ring SHA-1 backend computes name hashes; it does not validate proofs.
 `Nsec3NodataProof` verifies a signed exact-name NODATA case, excluding DS,
 opt-out, delegation and wildcard cases; response validation remains the caller's job.
+`Nsec3NodataResponseProof` additionally checks the response shape and signed
+SOA in its authority section, and bounds the negative TTL by its evidence.
 `Nsec3NxdomainProof` verifies a supplied closest-encloser proof and both
 denial intervals without opt-out; the caller establishes cuts and response semantics.
 `OptOutDelegationProof` checks opt-out evidence for a caller-established

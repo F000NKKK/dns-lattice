@@ -1,5 +1,8 @@
 //! Strict, runtime-independent verification of direct positive responses.
 
+/// Strict NSEC3 NODATA response verification with cache lifetime bounds.
+pub mod nsec3_nodata;
+
 use super::{
     Dnskey, Rrsig,
     cache::{ChainTtlError, DelegationSignatureTtls, authenticated_chain_ttl},
