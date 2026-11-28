@@ -48,12 +48,14 @@ operating-system dependency.
   `InsecureDelegationProof` checks the exact-owner NSEC unsigned-delegation
   case. `ApexNxdomainProof` handles NXDOMAIN only when the closest encloser
   is the zone apex. `EncloserNxdomainProof` also accepts a closest encloser
-  authenticated by its own NSEC; empty nonterminals, general wildcard proofs
-  and NSEC3 proof validation are not implemented. `dnssec::nsec3` parses
+  authenticated by its own NSEC; empty nonterminals and general wildcard
+  proofs are not implemented by those helpers. `dnssec::nsec3` parses
   RDATA, including empty type bitmaps. `Nsec3Hasher` and the optional ring
   SHA-1 backend hash names with a caller-specified iteration limit; hashing
   does not establish trust or validate a denial proof. Owner-label decoding
   and hash-interval comparisons are also available independently.
+  `Nsec3NodataProof` verifies a restricted signed exact-name NODATA case;
+  DS, opt-out, delegation and wildcard proofs remain unsupported.
   `Rrsig::authenticated_ttl` computes the cache limit for an already verified
   RRset and signature. `dnssec::cache::authenticated_negative_ttl` combines
   the SOA limits with supplied proof and chain lifetimes; validating those

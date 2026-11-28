@@ -192,6 +192,8 @@ retains the next-name case as specified by RFC 6840 section 5.1.
 NSEC3 parsing shares bitmap validation and accepts empty bitmaps for empty
 nonterminals. A pluggable NSEC3 hasher with an explicit iteration limit and
 an optional ring SHA-1 backend computes name hashes; it does not validate proofs.
+`Nsec3NodataProof` verifies a signed exact-name NODATA case, excluding DS,
+opt-out, delegation and wildcard cases; response validation remains the caller's job.
 `NodataProof` verifies the exact-owner signed NSEC case after a supplied
 positive chain and rejects possible delegation points. It does not verify
 NXDOMAIN, NSEC3, wildcard proofs or response-level negative caching.

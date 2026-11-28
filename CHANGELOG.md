@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   response validation are not implemented.
 - NSEC3 owner labels can be decoded from base32hex and checked against a
   hash interval; these operations do not authenticate denial proofs.
+- `Nsec3NodataProof` verifies a supplied signed exact-name NSEC3 NODATA case;
+  DS queries, opt-out, delegation, wildcard and response handling remain outside it.
 - `Rrsig::authenticated_ttl` calculates the RFC 4035 cache limit for an
   already authenticated RRset and signature; proof and cache policy may
   impose shorter limits.
@@ -44,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Other closest-encloser cases, NSEC3 and response validation remain outside it.
 - `EncloserNxdomainProof` additionally supports an existing, nonempty
   closest encloser authenticated by its own signed NSEC. It excludes DNAME
-  and delegation points; NSEC3 and full response validation remain unsupported.
+  and delegation points; this helper does not validate NSEC3 or full responses.
 - RRSIG verification uses a pluggable `SignatureVerifier`; the optional
   `dnssec-ring` backend supports RSA/SHA-256, RSA/SHA-512, Ed25519 and ECDSA
   P-256/P-384. RSA verification accepts 1024–8192-bit moduli. `verify_at` also checks signature
