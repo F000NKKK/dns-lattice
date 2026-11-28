@@ -186,6 +186,9 @@ steps. The NSEC proof helpers support the same direct-anchor case. The caller
 must establish zone authority and cuts;
 negative answers, wildcard denial proofs, alias chains and cache lifetimes
 are not validated by this helper.
+`response::verify_direct_positive` additionally checks the response header,
+question, complete direct answer RRset and signature. Authority/additional
+data and complete trust-chain TTL remain outside that response check.
 NSEC parsing checks uncompressed next names and ordered type bitmaps;
 interval comparison does not by itself prove nonexistence. Signed NSEC RDATA
 retains the next-name case as specified by RFC 6840 section 5.1.

@@ -59,6 +59,9 @@ operating-system dependency.
   intervals. `OptOutDelegationProof` checks opt-out evidence when the caller
   has already established the delegation. General DS, delegation and wildcard
   validation remain unsupported.
+  `dnssec::response::verify_direct_positive` validates a strict direct positive
+  response against supplied proof material; it does not authenticate authority
+  or additional sections or calculate the complete trust-chain cache lifetime.
   `Rrsig::authenticated_ttl` computes the cache limit for an already verified
   RRset and signature. `dnssec::cache::authenticated_negative_ttl` combines
   the SOA limits with supplied proof and chain lifetimes; validating those

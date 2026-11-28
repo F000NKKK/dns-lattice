@@ -14,6 +14,8 @@ pub mod delegation;
 pub mod nsec;
 /// NSEC3 wire-record parsing; parsing does not authenticate denial proofs.
 pub mod nsec3;
+/// Strict checks for supported DNS response shapes.
+pub mod response;
 mod type_bitmap;
 
 use crypto::{CryptoError, DsDigest, SignatureVerifier};
