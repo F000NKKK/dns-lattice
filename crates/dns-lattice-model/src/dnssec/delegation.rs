@@ -1,6 +1,6 @@
 //! Low-level verification of a DS RRset using a previously authenticated key.
 
-use crate::{Name, RData, ResourceRecord};
+use crate::{Name, RData, RecordType, ResourceRecord};
 
 use super::{
     Dnskey, DnskeyAuthenticationError, Ds, Rrsig, SignatureError,
@@ -262,6 +262,122 @@ pub fn verify_positive_chain(
     Ok(())
 }
 
+/// A directly answered positive RRset and a supplied DNSSEC chain.
+///
+/// All records and signatures are untrusted. The caller supplies and trusts
+/// the anchor, verifies all zone cuts and provides exactly the RRset for the
+/// requested name and type. Wildcard answers are intentionally unsupported.
+#[derive(Clone, Copy)]
+pub struct PositiveAnswerProof<'a> {
+    /// Supplied positive delegations from the anchor to the signing zone.
+    pub chain: &'a [DelegationProof<'a>],
+    /// Exact name requested by the client.
+    pub query_name: &'a Name,
+    /// Exact type requested by the client.
+    pub query_type: RecordType,
+    /// The direct answer RRset.
+    pub rrset: &'a [ResourceRecord],
+    /// One RRSIG covering the answer RRset.
+    pub signature: &'a Rrsig<'a>,
+}
+
+/// Failure while checking a supplied positive DNSSEC answer proof.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PositiveAnswerError {
+    /// The supplied positive delegation chain failed verification.
+    Chain(ChainError),
+    /// The answer is empty or the signature does not cover the requested type.
+    InvalidAnswer,
+    /// Wildcard expansion requires additional denial-of-existence proofs.
+    WildcardUnsupported,
+    /// The answer signature does not name the final authenticated zone.
+    WrongSigner,
+    /// No DNSKEY in the final authenticated RRset matches the RRSIG.
+    NoMatchingKey,
+    /// A matching key failed signature, time, or canonical RRset verification.
+    Signature(SignatureError),
+}
+
+impl std::fmt::Display for PositiveAnswerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DNSSEC positive answer check failed: {self:?}")
+    }
+}
+impl std::error::Error for PositiveAnswerError {}
+
+impl PositiveAnswerProof<'_> {
+    /// Checks the supplied positive chain and a direct, non-wildcard RRset.
+    ///
+    /// The caller must verify every actual zone cut and that the final zone
+    /// is authoritative for the query; name suffix alone does not prove this.
+    /// This does not validate CNAME/DNAME resolution chains, negative answers,
+    /// wildcard expansion proofs, trust-anchor rollover, or cache lifetimes.
+    /// It performs no DNS lookups and requires trusted crypto backends.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify(
+        &self,
+        anchor_zone: &Name,
+        anchor_key: &Dnskey<'_>,
+        anchor_class: crate::Class,
+        digests: &[&dyn DsDigest],
+        verifier: &(impl SignatureVerifier + ?Sized),
+        now: u32,
+    ) -> Result<(), PositiveAnswerError> {
+        verify_positive_chain(
+            anchor_zone,
+            anchor_key,
+            anchor_class,
+            self.chain,
+            digests,
+            verifier,
+            now,
+        )
+        .map_err(PositiveAnswerError::Chain)?;
+        if self.rrset.is_empty() || self.signature.type_covered != self.query_type.to_u16() {
+            return Err(PositiveAnswerError::InvalidAnswer);
+        }
+        if usize::from(self.signature.labels) != self.query_name.label_count() {
+            return Err(PositiveAnswerError::WildcardUnsupported);
+        }
+        // A successful chain has at least one step.
+        let last = self.chain.last().expect("verified chain is nonempty");
+        if self.signature.signer != *last.child_zone || !self.query_name.ends_with(last.child_zone)
+        {
+            return Err(PositiveAnswerError::WrongSigner);
+        }
+        let mut last_error = None;
+        for rr in last.dnskey_rrset {
+            let RData::Unknown { rtype: 48, data } = &rr.rdata else {
+                continue;
+            };
+            let Some(key) = Dnskey::parse(data) else {
+                continue;
+            };
+            if key.algorithm() != self.signature.algorithm
+                || key.key_tag() != Some(self.signature.key_tag)
+            {
+                continue;
+            }
+            match self.signature.verify_at(
+                verifier,
+                last.child_zone,
+                &key,
+                self.query_name,
+                anchor_class,
+                self.rrset,
+                now,
+            ) {
+                Ok(()) => return Ok(()),
+                Err(error) => last_error = Some(error),
+            }
+        }
+        Err(last_error.map_or(
+            PositiveAnswerError::NoMatchingKey,
+            PositiveAnswerError::Signature,
+        ))
+    }
+}
+
 #[cfg(all(test, feature = "dnssec-ring"))]
 mod tests {
     use super::*;
@@ -513,6 +629,116 @@ mod tests {
         assert_eq!(
             verify_positive_chain(&parent, &parent_key, Class::In, &[], &[], &RingVerifier, 10),
             Err(ChainError::Empty)
+        );
+        let query_name = Name::from_ascii("www.sub.child.example.com").unwrap();
+        let answer_rr = [ResourceRecord {
+            name: query_name.clone(),
+            rtype: RecordType::A,
+            class: Class::In,
+            ttl: 30,
+            rdata: RData::A(std::net::Ipv4Addr::new(192, 0, 2, 1)),
+        }];
+        let mut answer_sig = Rrsig {
+            type_covered: 1,
+            algorithm: 15,
+            labels: 5,
+            original_ttl: 100,
+            expiration: 20,
+            inception: 10,
+            key_tag: grand_key.key_tag().unwrap(),
+            signer: grand.clone(),
+            signature: &[],
+        };
+        let answer_bytes = grand_pair.sign(
+            &answer_sig
+                .signed_data(&query_name, Class::In, &answer_rr)
+                .unwrap(),
+        );
+        answer_sig.signature = answer_bytes.as_ref();
+        let answer = PositiveAnswerProof {
+            chain: &chain,
+            query_name: &query_name,
+            query_type: RecordType::A,
+            rrset: &answer_rr,
+            signature: &answer_sig,
+        };
+        assert_eq!(
+            answer.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Ok(())
+        );
+        let mut changed_answer = answer_rr.clone();
+        changed_answer[0].rdata = RData::A(std::net::Ipv4Addr::new(192, 0, 2, 2));
+        let forged = PositiveAnswerProof {
+            rrset: &changed_answer,
+            ..answer
+        };
+        assert_eq!(
+            forged.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(PositiveAnswerError::Signature(SignatureError::Crypto(
+                CryptoError::InvalidSignature
+            )))
+        );
+        let wrong_type = PositiveAnswerProof {
+            query_type: RecordType::Aaaa,
+            ..answer
+        };
+        assert_eq!(
+            wrong_type.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(PositiveAnswerError::InvalidAnswer)
+        );
+        let mut wildcard_sig = answer_sig.clone();
+        wildcard_sig.labels -= 1;
+        let wildcard = PositiveAnswerProof {
+            signature: &wildcard_sig,
+            ..answer
+        };
+        assert_eq!(
+            wildcard.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(PositiveAnswerError::WildcardUnsupported)
+        );
+        let mut expired_sig = answer_sig.clone();
+        expired_sig.inception = 1;
+        expired_sig.expiration = 9;
+        let expired = PositiveAnswerProof {
+            signature: &expired_sig,
+            ..answer
+        };
+        assert_eq!(
+            expired.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(PositiveAnswerError::Signature(
+                SignatureError::OutsideValidityPeriod
+            ))
+        );
+        let mut wrong_signer_sig = answer_sig.clone();
+        wrong_signer_sig.signer = child.clone();
+        let wrong_signer = PositiveAnswerProof {
+            signature: &wrong_signer_sig,
+            ..answer
+        };
+        assert_eq!(
+            wrong_signer.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(PositiveAnswerError::WrongSigner)
+        );
+        let other_name = Name::from_ascii("other.sub.child.example.com").unwrap();
+        let other_query = PositiveAnswerProof {
+            query_name: &other_name,
+            ..answer
+        };
+        assert_eq!(
+            other_query.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(PositiveAnswerError::Signature(SignatureError::Canonical(
+                super::super::CanonicalError::InvalidRecord
+            )))
+        );
+        let mut missing_key_sig = answer_sig.clone();
+        missing_key_sig.key_tag = missing_key_sig.key_tag.wrapping_add(1);
+        let missing_key = PositiveAnswerProof {
+            signature: &missing_key_sig,
+            ..answer
+        };
+        assert_eq!(
+            missing_key.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(PositiveAnswerError::NoMatchingKey)
         );
         assert_eq!(
             proof(&key_set).verify(&RingVerifier, &Sha384Digest, 10),

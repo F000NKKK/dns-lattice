@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   trusted DNSKEY and requires each next key to belong to the previously
   authenticated DNSKEY RRset. Record discovery, zone cuts, denial of
   existence and final answer validation remain outside this helper.
+- `PositiveAnswerProof` checks one direct, non-wildcard answer RRset against
+  a supplied positive chain. Zone cuts, wildcard denial proofs, alias chains,
+  negative answers, record discovery and cache lifetimes remain caller duties.
 - `NameServerPool` groups upstream backends using a pluggable
   `NameServerBalancer`; `RoundRobin` is the default. Retryable errors try
   the remaining servers in cyclic order. The pool is executor-independent;

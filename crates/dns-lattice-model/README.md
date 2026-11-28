@@ -52,6 +52,10 @@ operating-system dependency.
   delegation; digest preference and zone-cut verification remain with the caller.
   `verify_positive_chain` checks a caller-supplied sequence from a trusted
   DNSKEY, without discovering records or validating the final answer.
+  `PositiveAnswerProof` additionally checks a directly answered, non-wildcard
+  RRset. The caller must establish zone cuts and the final zone's authority;
+  negative answers, wildcard proofs, alias chains and cache lifetimes remain
+  outside this helper.
 - ✅ **`edns`**: EDNS(0) parameters (`Edns`, `EdnsOption`) read and written
   through `Message::edns` / `Message::set_edns`. The OPT pseudo-record stays
   an ordinary additional record, and options are kept as raw code/data pairs.

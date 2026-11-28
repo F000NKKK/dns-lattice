@@ -282,6 +282,9 @@ a parent DNSKEY the caller has already authenticated.
 checks for one positive delegation; it does not verify the zone cut or build
 a full trust chain. `verify_positive_chain` composes supplied positive steps
 from a trusted DNSKEY; zone cuts and final DNS answers still need validation.
+`PositiveAnswerProof` additionally checks one direct non-wildcard RRset.
+It requires caller-verified zone cuts and does not validate negative answers,
+wildcard proofs, alias chains, or cache lifetimes.
 
 **Documentation:** [API reference](https://docs.rs/dns-lattice) •
 [project](https://github.com/F000NKKK/dns-lattice) •

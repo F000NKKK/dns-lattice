@@ -180,6 +180,10 @@ remain the caller's responsibility.
 requires each parent key to occur in the preceding authenticated DNSKEY
 RRset. It neither discovers records nor proves zone cuts, negative answers,
 or the final answer.
+`PositiveAnswerProof` can check a supplied direct non-wildcard answer using
+the final DNSKEY RRset. The caller must establish zone authority and cuts;
+negative answers, wildcard denial proofs, alias chains and cache lifetimes
+are not validated by this helper.
 
 `dns-lattice-model` owns the protocol/domain types used throughout the engine:
 
