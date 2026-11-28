@@ -56,6 +56,9 @@ async fn udp_to_tcp_fallback() {
                 Err(error) => panic!("accept failed: {error}"),
             }
         };
+        // Accepted sockets can inherit the listener's nonblocking state on
+        // Windows and macOS, while this fixture uses blocking Read/Write.
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
