@@ -1,6 +1,6 @@
 //! NSEC3 wire-record parsing (RFC 5155).
 //!
-//! Parsing does not authenticate records, calculate hashes, or prove that a
+//! Parsing does not authenticate records or prove that a
 //! name or type is absent. Algorithm, flags and iteration limits are policy
 //! decisions for a validator.
 
@@ -79,3 +79,6 @@ impl<'a> Nsec3<'a> {
 
 #[cfg(test)]
 mod tests;
+
+/// Pluggable name hashing for NSEC3.
+pub mod hash;

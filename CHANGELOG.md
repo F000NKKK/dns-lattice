@@ -20,7 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RRSIG can construct canonical signed data for typed RRsets and raw DS,
   DNSKEY, NSEC or NSEC3 RRsets. Other raw types are rejected until supported explicitly.
 - NSEC3 RDATA parsing supports empty type bitmaps and shares bitmap validation
-  with NSEC. Hashing, opt-out proofs and response validation are not implemented.
+  with NSEC. A pluggable hasher and ring SHA-1 implementation support NSEC3
+  name hashing with a caller-specified iteration limit. Opt-out proofs and
+  response validation are not implemented.
 - `Rrsig::authenticated_ttl` calculates the RFC 4035 cache limit for an
   already authenticated RRset and signature; proof and cache policy may
   impose shorter limits.
