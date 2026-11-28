@@ -160,6 +160,9 @@ remains scoped to the upstream group.
 executor-neutral `DatagramProvider` and `DatagramSocket` interfaces. The
 application supplies connected socket I/O and deadlines plus a stream
 fallback; the backend owns DNS matching and optional EDNS retry.
+`StreamBackend` supplies one-shot framed DNS through the executor-neutral
+`StreamProvider` and `ByteStream` interfaces. Pooling and pipelining have not
+yet moved to this backend.
 
 ## DNS model and matching
 

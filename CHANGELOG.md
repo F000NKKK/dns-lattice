@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `DatagramBackend` implements DNS over an application-provided
   `DatagramProvider`/`DatagramSocket`, with response validation, EDNS retry,
   and a supplied stream fallback, without depending on an executor.
+- `StreamBackend` provides one-shot framed DNS over an application-provided
+  `StreamProvider`/`ByteStream`; connection pooling and pipelining are not yet
+  available in this executor-neutral backend.
 - `Header` preserves DNSSEC AD and CD bits on the wire. Queries carrying
   either bit bypass the answer cache and request coalescing; local and cached
   answers clear AD. This does not implement DNSSEC response validation. The

@@ -66,7 +66,7 @@ composable.
   major version.
 
 > **Status:** `dns-lattice`, `dns-lattice-core`, and `dns-lattice-model` are
-> published at `1.2.0`. Built-in networking currently requires Tokio and
+> published at `1.2.0`. Its built-in networking requires Tokio and
 > DNSSEC validation is not implemented. See [ROADMAP.md](ROADMAP.md) for
 > ongoing work and [CHANGELOG.md](CHANGELOG.md) for release history.
 
@@ -876,7 +876,7 @@ For `doh_addr`, configure ALPN `h2` and `http/1.1`.
 <details>
 <summary><b>A panic about a missing Tokio runtime</b></summary>
 
-Every built-in backend and listener does socket I/O through Tokio, so call
+The published network backends and listeners do socket I/O through Tokio, so call
 `Resolver::resolve`, `ServerBuilder::bind`, and `Server::serve` from inside
 a Tokio runtime (for example under `#[tokio::main]`).
 </details>
@@ -899,7 +899,8 @@ belong to the host application or sibling Lattice components.
 
 The three crates are published as stable `1.2.0` releases. The resolver,
 cache, Fake IP, routing hooks and built-in transports are implemented. The
-built-in network transports and server still require Tokio. DNSSEC validation
+built-in network transports and server in `1.2.0` require Tokio. Unreleased
+`main` also provides caller-driven UDP and one-shot TCP backends. DNSSEC validation
 is not implemented and the built-in TLS configuration uses `aws-lc-rs`.
 The published DNS message model drops the AD and CD header flags when decoding.
 Unreleased `main` preserves them, but does not validate DNSSEC responses; AD is

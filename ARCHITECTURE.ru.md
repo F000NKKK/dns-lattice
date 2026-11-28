@@ -158,6 +158,9 @@ flowchart LR
 executor интерфейсов `DatagramProvider` и `DatagramSocket`. Приложение
 предоставляет I/O подключённого сокета, таймауты и stream fallback; backend
 проверяет соответствие DNS-ответа и выполняет необязательный EDNS retry.
+`StreamBackend` выполняет одноразовый DNS-запрос через независимые от
+executor интерфейсы `StreamProvider` и `ByteStream`. Пул и pipelining в этот
+backend пока не перенесены.
 События резолвера показывают пул как один backend; кеш ограничен группой.
 DNS Lattice не выполняет молчаливый fallback к другой static group после
 ошибки hook или некорректного выбора.

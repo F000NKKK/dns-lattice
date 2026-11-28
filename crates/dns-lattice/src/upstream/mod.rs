@@ -109,6 +109,8 @@ mod nameservers;
 pub use nameservers::{NameServerBalancer, NameServerPool, RoundRobin};
 mod datagram;
 pub use datagram::{DatagramBackend, DatagramProvider, DatagramSocket};
+mod byte_stream;
+pub use byte_stream::{ByteStream, StreamBackend, StreamProvider};
 
 mod stream;
 use stream::{StreamOpen, StreamPool};
