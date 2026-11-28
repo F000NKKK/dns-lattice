@@ -901,6 +901,8 @@ The three crates are published as stable `1.2.0` releases. The resolver,
 cache, Fake IP, routing hooks and built-in transports are implemented. The
 built-in network transports and server still require Tokio. DNSSEC validation
 is not implemented and the built-in TLS configuration uses `aws-lc-rs`.
+The DNS message model currently drops the AD and CD header flags when decoding;
+applications cannot use it to forward those flags or rely on them for validation.
 
 Current work targets executor-independent networking, flexible TLS crypto
 providers, and DNSSEC validation. On unreleased `main`,

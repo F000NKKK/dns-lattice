@@ -33,8 +33,10 @@ operating-system dependency.
 - ✅ **`message`**: a hand-rolled DNS message model (`Header`, `Question`,
   `ResourceRecord`, `Message`) with wire encode/decode.
 - ✅ **`record`**: DNS record types and resource-data (`RecordType`, `Class`,
-  `RData`). DNSSEC-specific record types currently remain raw unknown records;
-  this crate does not perform DNSSEC validation.
+  `RData`). DNSSEC-specific record types currently remain raw unknown records.
+  The published release does not perform DNSSEC validation; unreleased `main`
+  includes the limited verification helpers described below.
+  `Header` does not retain the DNSSEC AD and CD flags during wire decoding.
 - **Unreleased `main`:** `dnssec::Dnskey`, `dnssec::Ds` and `dnssec::Rrsig`
   parse their respective RDATA, including DNSKEY key-tag calculation. The
   `DsDigest` trait supports pluggable DS matching; optional `dnssec-sha2`

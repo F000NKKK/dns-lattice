@@ -1,4 +1,5 @@
-//! DNSSEC wire-record helpers. These helpers do not validate DNS answers.
+//! DNSSEC wire-record and limited proof helpers. These do not implement a
+//! complete DNSSEC response validator or establish zone authority on their own.
 //!
 //! DNSKEY, DS, RRSIG and NSEC records remain `RData::Unknown` in the message
 //! model. The views retain raw data and own decoded domain names where needed.
