@@ -15,7 +15,8 @@ individual slices.
   library's network I/O, scheduling and timers; internal notifications and
   stream channels have begun moving to runtime-independent primitives. The
   resolver's background tasks and timers now use an application-supplied
-  executor; caller-driven UDP and one-shot TCP backends are available.
+  executor; caller-driven UDP and TCP backends are available, with optional
+  sequential TCP connection reuse.
   Existing network backends and listeners still require Tokio.
 - **TLS provider selection (active):** `tls-ring` selects ring without
   AWS-LC when default features are disabled. Cross-platform validation of

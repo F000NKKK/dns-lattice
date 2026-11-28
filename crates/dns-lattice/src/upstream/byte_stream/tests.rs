@@ -25,6 +25,7 @@ impl StreamProvider for MockProvider {
 impl ByteStream for MockStream {
     async fn write_all(&mut self, data: &[u8], _: Duration) -> Result<()> {
         self.written.lock().unwrap().extend_from_slice(data);
+        self.offset = 0;
         Ok(())
     }
     async fn read_exact(&mut self, buffer: &mut [u8], _: Duration) -> Result<()> {
@@ -105,6 +106,182 @@ fn exchanges_framed_dns_and_rejects_mismatches_without_tokio() {
         async_io::block_on(backend.resolve(&query)),
         Err(Error::Transport(_))
     ));
+}
+
+#[test]
+fn idle_pool_reuses_only_successful_connections() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct CountingProvider {
+        response: Vec<u8>,
+        count: Arc<AtomicUsize>,
+    }
+    #[async_trait]
+    impl StreamProvider for CountingProvider {
+        async fn connect(&self, _: SocketAddr, _: Duration) -> Result<Box<dyn ByteStream>> {
+            self.count.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(MockStream {
+                response: self.response.clone(),
+                offset: 0,
+                written: Arc::new(Mutex::new(Vec::new())),
+            }))
+        }
+    }
+    let query = query();
+    let mut answer = query.clone();
+    answer.header.qr = true;
+    let count = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(CountingProvider {
+        response: frame(&answer),
+        count: count.clone(),
+    });
+    let config = TcpBackendConfig {
+        server: "127.0.0.1:53".parse().unwrap(),
+        connect_timeout: Duration::from_secs(1),
+        read_timeout: Duration::from_secs(1),
+    };
+    let backend =
+        StreamBackend::new(config.clone(), provider).with_idle_pool(1, Duration::from_secs(30));
+    async_io::block_on(backend.resolve(&query)).unwrap();
+    async_io::block_on(backend.resolve(&query)).unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    answer.header.id += 1;
+    let invalid_count = Arc::new(AtomicUsize::new(0));
+    let invalid = StreamBackend::new(
+        config,
+        Arc::new(CountingProvider {
+            response: frame(&answer),
+            count: invalid_count.clone(),
+        }),
+    )
+    .with_idle_pool(1, Duration::from_secs(30));
+    assert!(async_io::block_on(invalid.resolve(&query)).is_err());
+    assert!(async_io::block_on(invalid.resolve(&query)).is_err());
+    assert_eq!(invalid_count.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn cancelled_exchange_drops_connection_instead_of_pooling_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct PendingProvider(Arc<AtomicUsize>);
+    struct PendingStream(Arc<AtomicUsize>);
+    impl Drop for PendingStream {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    #[async_trait]
+    impl StreamProvider for PendingProvider {
+        async fn connect(&self, _: SocketAddr, _: Duration) -> Result<Box<dyn ByteStream>> {
+            Ok(Box::new(PendingStream(self.0.clone())))
+        }
+    }
+    #[async_trait]
+    impl ByteStream for PendingStream {
+        async fn write_all(&mut self, _: &[u8], _: Duration) -> Result<()> {
+            std::future::pending().await
+        }
+        async fn read_exact(&mut self, _: &mut [u8], _: Duration) -> Result<()> {
+            unreachable!()
+        }
+    }
+    let drops = Arc::new(AtomicUsize::new(0));
+    let config = TcpBackendConfig {
+        server: "127.0.0.1:53".parse().unwrap(),
+        connect_timeout: Duration::from_secs(1),
+        read_timeout: Duration::from_secs(1),
+    };
+    let backend = StreamBackend::new(config, Arc::new(PendingProvider(drops.clone())))
+        .with_idle_pool(1, Duration::from_secs(30));
+    let query = query();
+    let mut future = Box::pin(backend.resolve(&query));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(future.as_mut().poll(&mut cx).is_pending());
+    drop(future);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn closed_idle_stream_is_reconnected_once_for_a_query() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct ClosingProvider {
+        response: Vec<u8>,
+        connects: Arc<AtomicUsize>,
+    }
+    struct ClosingStream {
+        inner: MockStream,
+        writes: usize,
+    }
+    #[async_trait]
+    impl StreamProvider for ClosingProvider {
+        async fn connect(&self, _: SocketAddr, _: Duration) -> Result<Box<dyn ByteStream>> {
+            self.connects.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(ClosingStream {
+                inner: MockStream {
+                    response: self.response.clone(),
+                    offset: 0,
+                    written: Arc::new(Mutex::new(Vec::new())),
+                },
+                writes: 0,
+            }))
+        }
+    }
+    #[async_trait]
+    impl ByteStream for ClosingStream {
+        async fn write_all(&mut self, data: &[u8], timeout: Duration) -> Result<()> {
+            self.writes += 1;
+            if self.writes > 1 {
+                return Err(Error::Transport("closed".into()));
+            }
+            self.inner.write_all(data, timeout).await
+        }
+        async fn read_exact(&mut self, data: &mut [u8], timeout: Duration) -> Result<()> {
+            self.inner.read_exact(data, timeout).await
+        }
+    }
+    let query = query();
+    let mut answer = query.clone();
+    answer.header.qr = true;
+    let connects = Arc::new(AtomicUsize::new(0));
+    let config = TcpBackendConfig {
+        server: "127.0.0.1:53".parse().unwrap(),
+        connect_timeout: Duration::from_secs(1),
+        read_timeout: Duration::from_secs(1),
+    };
+    let backend = StreamBackend::new(
+        config,
+        Arc::new(ClosingProvider {
+            response: frame(&answer),
+            connects: connects.clone(),
+        }),
+    )
+    .with_idle_pool(1, Duration::from_secs(30));
+    async_io::block_on(backend.resolve(&query)).unwrap();
+    async_io::block_on(backend.resolve(&query)).unwrap();
+    assert_eq!(connects.load(Ordering::SeqCst), 2);
+    let mut update = query.clone();
+    update.header.opcode = Opcode::Update;
+    let mut update_answer = update.clone();
+    update_answer.header.qr = true;
+    let update_connects = Arc::new(AtomicUsize::new(0));
+    let update_config = TcpBackendConfig {
+        server: "127.0.0.1:53".parse().unwrap(),
+        connect_timeout: Duration::from_secs(1),
+        read_timeout: Duration::from_secs(1),
+    };
+    let update_backend = StreamBackend::new(
+        update_config,
+        Arc::new(ClosingProvider {
+            response: frame(&update_answer),
+            connects: update_connects.clone(),
+        }),
+    )
+    .with_idle_pool(1, Duration::from_secs(30));
+    async_io::block_on(update_backend.resolve(&update)).unwrap();
+    assert!(matches!(
+        async_io::block_on(update_backend.resolve(&update)),
+        Err(Error::Transport(_))
+    ));
+    assert_eq!(update_connects.load(Ordering::SeqCst), 1);
 }
 
 async fn bounded<T>(

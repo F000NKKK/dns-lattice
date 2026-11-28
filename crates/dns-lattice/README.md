@@ -216,8 +216,8 @@ caller's id).
   the backend validates responses and implements the same optional EDNS retry.
 - **TCP** (default): `TcpBackend` / `tcp_addr`, RFC 1035 framing.
 - **Executor-neutral TCP** (unreleased): `StreamBackend` uses a supplied
-  `StreamProvider` and opens a connection per request. It can be the stream
-  fallback for `DatagramBackend`; it does not yet pool or pipeline connections.
+  `StreamProvider` and can be the fallback for `DatagramBackend`. It supports
+  an opt-in bounded idle connection pool; pipelining is not yet implemented.
 - **DoT** (`dot`): `DotBackend` / `dot_addr`, over `rustls`/`tokio-rustls`.
 - **DoH** HTTP/1.1 + HTTP/2 (`doh`): `DohBackend` / `doh_addr`, over `hyper`/`hyper-rustls`.
 - **DoH3** HTTP/3 (`doh`): `Doh3Backend` / `doh3_addr`, over `h3`/`quinn`, ALPN `h3`, TLS 1.3.
@@ -257,7 +257,7 @@ effects from its own hook or sink implementation is responsible for those effect
 ## 📌 Status
 
 **Version `1.2.0` is published** on crates.io. Its built-in transports and server listeners
-require Tokio; unreleased `main` adds caller-driven UDP and one-shot TCP backends.
+require Tokio; unreleased `main` adds caller-driven UDP and TCP backends.
 DNSSEC validation is not implemented. The published message
 model does not preserve DNS header AD and CD flags; unreleased `main` preserves them.
 Neither EDNS DO nor an upstream AD assertion implies local validation.

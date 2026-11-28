@@ -900,7 +900,7 @@ belong to the host application or sibling Lattice components.
 The three crates are published as stable `1.2.0` releases. The resolver,
 cache, Fake IP, routing hooks and built-in transports are implemented. The
 built-in network transports and server in `1.2.0` require Tokio. Unreleased
-`main` also provides caller-driven UDP and one-shot TCP backends. DNSSEC validation
+`main` also provides caller-driven UDP and TCP backends. DNSSEC validation
 is not implemented and the built-in TLS configuration uses `aws-lc-rs`.
 The published DNS message model drops the AD and CD header flags when decoding.
 Unreleased `main` preserves them, but does not validate DNSSEC responses; AD is
