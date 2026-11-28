@@ -285,8 +285,9 @@ from a trusted DNSKEY; zone cuts and final DNS answers still need validation.
 `PositiveAnswerProof` additionally checks one direct non-wildcard RRset.
 It requires caller-verified zone cuts and does not validate negative answers,
 wildcard proofs, alias chains, or cache lifetimes.
-Unreleased NSEC helpers parse bitmaps and compare canonical name ranges;
-they do not authenticate records or validate denial-of-existence proofs.
+Unreleased NSEC helpers parse bitmaps and compare canonical name ranges.
+`NodataProof` checks the narrow exact-owner signed NSEC case; NXDOMAIN,
+wildcard proofs, delegation-point denial and NSEC3 are not implemented.
 
 **Documentation:** [API reference](https://docs.rs/dns-lattice) •
 [project](https://github.com/F000NKKK/dns-lattice) •

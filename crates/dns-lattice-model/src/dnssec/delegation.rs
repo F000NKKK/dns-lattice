@@ -740,6 +740,121 @@ mod tests {
             missing_key.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
             Err(PositiveAnswerError::NoMatchingKey)
         );
+        // Signed exact-owner NSEC: A exists, AAAA and CNAME do not.
+        let mut nsec_wire = Vec::new();
+        crate::message::encode_name(&grand, &mut nsec_wire).unwrap();
+        nsec_wire.extend_from_slice(&[0, 6, 0x40, 0, 0, 0, 0, 3]);
+        let nsec_rr = [ResourceRecord {
+            name: query_name.clone(),
+            rtype: RecordType::Other(47),
+            class: Class::In,
+            ttl: 30,
+            rdata: RData::Unknown {
+                rtype: 47,
+                data: nsec_wire,
+            },
+        }];
+        let mut nsec_sig = Rrsig {
+            type_covered: 47,
+            algorithm: 15,
+            labels: 5,
+            original_ttl: 100,
+            expiration: 20,
+            inception: 10,
+            key_tag: grand_key.key_tag().unwrap(),
+            signer: grand.clone(),
+            signature: &[],
+        };
+        let nsec_bytes = grand_pair.sign(
+            &nsec_sig
+                .signed_data(&query_name, Class::In, &nsec_rr)
+                .unwrap(),
+        );
+        nsec_sig.signature = nsec_bytes.as_ref();
+        let nodata = super::super::nsec::NodataProof {
+            chain: &chain,
+            query_name: &query_name,
+            query_type: RecordType::Aaaa,
+            nsec_rrset: &nsec_rr,
+            signature: &nsec_sig,
+        };
+        use super::super::nsec::NodataError;
+        assert_eq!(
+            nodata.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Ok(())
+        );
+        let present = super::super::nsec::NodataProof {
+            query_type: RecordType::A,
+            ..nodata
+        };
+        assert_eq!(
+            present.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(NodataError::TypeExists)
+        );
+        let any = super::super::nsec::NodataProof {
+            query_type: RecordType::Other(255),
+            ..nodata
+        };
+        assert_eq!(
+            any.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(NodataError::UnsupportedQuery)
+        );
+        let mut changed_nsec = nsec_rr.clone();
+        if let RData::Unknown { data, .. } = &mut changed_nsec[0].rdata {
+            data[1] ^= 1;
+        }
+        let tampered = super::super::nsec::NodataProof {
+            nsec_rrset: &changed_nsec,
+            ..nodata
+        };
+        assert_eq!(
+            tampered.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(NodataError::Authentication(PositiveAnswerError::Signature(
+                SignatureError::Crypto(CryptoError::InvalidSignature)
+            )))
+        );
+        let mut cname_rr = nsec_rr.clone();
+        if let RData::Unknown { data, .. } = &mut cname_rr[0].rdata {
+            let offset = data.len() - 6;
+            data[offset] |= 0x04;
+        }
+        let mut cname_sig = nsec_sig.clone();
+        let cname_signed = grand_pair.sign(
+            &cname_sig
+                .signed_data(&query_name, Class::In, &cname_rr)
+                .unwrap(),
+        );
+        cname_sig.signature = cname_signed.as_ref();
+        let cname = super::super::nsec::NodataProof {
+            nsec_rrset: &cname_rr,
+            signature: &cname_sig,
+            ..nodata
+        };
+        assert_eq!(
+            cname.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(NodataError::TypeExists)
+        );
+        let mut delegation_rr = nsec_rr.clone();
+        if let RData::Unknown { data, .. } = &mut delegation_rr[0].rdata {
+            let offset = data.len() - 6;
+            data[offset] |= 0x20;
+        }
+        let mut delegation_sig = nsec_sig.clone();
+        let delegation_signed = grand_pair.sign(
+            &delegation_sig
+                .signed_data(&query_name, Class::In, &delegation_rr)
+                .unwrap(),
+        );
+        delegation_sig.signature = delegation_signed.as_ref();
+        let delegation = super::super::nsec::NodataProof {
+            nsec_rrset: &delegation_rr,
+            signature: &delegation_sig,
+            ..nodata
+        };
+        assert_eq!(
+            delegation.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(NodataError::DelegationUnsupported)
+        );
         assert_eq!(
             proof(&key_set).verify(&RingVerifier, &Sha384Digest, 10),
             Err(DelegationError::NoSupportedDs)

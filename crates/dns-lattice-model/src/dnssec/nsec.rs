@@ -6,7 +6,12 @@
 
 use std::cmp::Ordering;
 
-use crate::Name;
+use super::{
+    Dnskey, Rrsig,
+    crypto::{DsDigest, SignatureVerifier},
+    delegation::{DelegationProof, PositiveAnswerError, PositiveAnswerProof},
+};
+use crate::{Class, Name, RData, RecordType, ResourceRecord};
 
 /// An NSEC RDATA view. The next name is owned; bitmap bytes are borrowed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +126,113 @@ pub fn canonical_cmp(left: &Name, right: &Name) -> Ordering {
         }
     }
     left.len().cmp(&right.len())
+}
+
+/// A direct, exact-owner NSEC NODATA proof and its positive DNSSEC chain.
+///
+/// The caller must establish all zone cuts and the signing zone's authority.
+/// This does not validate NXDOMAIN, wildcard expansion, alias chains or
+/// unsigned delegations.
+#[derive(Clone, Copy)]
+pub struct NodataProof<'a> {
+    /// Supplied delegations from the anchor to the NSEC signing zone.
+    pub chain: &'a [DelegationProof<'a>],
+    /// Exact queried name and NSEC owner.
+    pub query_name: &'a Name,
+    /// Queried type, for which the bitmap must have no bit set.
+    pub query_type: RecordType,
+    /// The single NSEC record at the exact queried name.
+    pub nsec_rrset: &'a [ResourceRecord],
+    /// One signature covering the NSEC RRset.
+    pub signature: &'a Rrsig<'a>,
+}
+
+/// Why an exact-owner NSEC NODATA proof failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodataError {
+    /// The requested type cannot be checked by this direct NODATA helper.
+    UnsupportedQuery,
+    /// The NSEC RRset is missing, malformed, or not a singleton.
+    InvalidNsec,
+    /// The NSEC RRset or supplied chain did not authenticate.
+    Authentication(PositiveAnswerError),
+    /// The bitmap contains the requested type or a CNAME.
+    TypeExists,
+    /// The owner may be a delegation; unsigned delegation needs separate proof.
+    DelegationUnsupported,
+}
+
+impl std::fmt::Display for NodataError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DNSSEC NODATA proof failed: {self:?}")
+    }
+}
+impl std::error::Error for NodataError {}
+
+impl NodataProof<'_> {
+    /// Verifies the signed NSEC and checks its exact-owner type bitmap.
+    ///
+    /// The caller must authenticate the supplied trust anchor, establish
+    /// every zone cut and final zone authority, and use trusted crypto
+    /// backends. The helper deliberately rejects delegation-point NSEC and
+    /// wildcard signatures; it does not evaluate response RCODE, aliases,
+    /// SOA negative-cache TTLs, NSEC3 or wildcard denial proofs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify(
+        &self,
+        anchor_zone: &Name,
+        anchor_key: &Dnskey<'_>,
+        anchor_class: Class,
+        digests: &[&dyn DsDigest],
+        verifier: &(impl SignatureVerifier + ?Sized),
+        now: u32,
+    ) -> Result<(), NodataError> {
+        let qtype = self.query_type.to_u16();
+        if qtype == 0 || qtype == 41 || (249..=255).contains(&qtype) {
+            return Err(NodataError::UnsupportedQuery);
+        }
+        let [record] = self.nsec_rrset else {
+            return Err(NodataError::InvalidNsec);
+        };
+        let RData::Unknown { rtype: 47, data } = &record.rdata else {
+            return Err(NodataError::InvalidNsec);
+        };
+        let nsec = Nsec::parse(data).ok_or(NodataError::InvalidNsec)?;
+        if !nsec.contains_type(46) || !nsec.contains_type(47) {
+            return Err(NodataError::InvalidNsec);
+        }
+        PositiveAnswerProof {
+            chain: self.chain,
+            query_name: self.query_name,
+            query_type: RecordType::Other(47),
+            rrset: self.nsec_rrset,
+            signature: self.signature,
+        }
+        .verify(
+            anchor_zone,
+            anchor_key,
+            anchor_class,
+            digests,
+            verifier,
+            now,
+        )
+        .map_err(NodataError::Authentication)?;
+        let zone = self
+            .chain
+            .last()
+            .expect("verified chain is nonempty")
+            .child_zone;
+        if !nsec.next_name().ends_with(zone) {
+            return Err(NodataError::InvalidNsec);
+        }
+        if nsec.contains_type(qtype) || nsec.contains_type(5) {
+            return Err(NodataError::TypeExists);
+        }
+        if nsec.contains_type(2) && !nsec.contains_type(6) {
+            return Err(NodataError::DelegationUnsupported);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
