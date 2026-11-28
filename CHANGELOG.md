@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hash interval; these operations do not authenticate denial proofs.
 - `Nsec3NodataProof` verifies a supplied signed exact-name NSEC3 NODATA case;
   DS queries, opt-out, delegation, wildcard and response handling remain outside it.
+- `Nsec3NxdomainProof` verifies a caller-supplied closest encloser and both
+  denial intervals using signed NSEC3 records, excluding opt-out and aliases.
 - `Rrsig::authenticated_ttl` calculates the RFC 4035 cache limit for an
   already authenticated RRset and signature; proof and cache policy may
   impose shorter limits.

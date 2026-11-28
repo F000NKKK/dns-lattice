@@ -82,6 +82,8 @@ mod tests;
 
 /// Pluggable name hashing for NSEC3.
 pub mod hash;
+/// Restricted authenticated NSEC3 NXDOMAIN proofs.
+pub mod nxdomain;
 mod owner;
 /// Restricted authenticated NSEC3 denial proofs.
 pub mod proof;

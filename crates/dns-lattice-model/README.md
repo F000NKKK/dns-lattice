@@ -55,7 +55,8 @@ operating-system dependency.
   does not establish trust or validate a denial proof. Owner-label decoding
   and hash-interval comparisons are also available independently.
   `Nsec3NodataProof` verifies a restricted signed exact-name NODATA case;
-  DS, opt-out, delegation and wildcard proofs remain unsupported.
+  `Nsec3NxdomainProof` verifies a supplied closest encloser and both denial
+  intervals. DS, opt-out, delegation and general wildcard proofs remain unsupported.
   `Rrsig::authenticated_ttl` computes the cache limit for an already verified
   RRset and signature. `dnssec::cache::authenticated_negative_ttl` combines
   the SOA limits with supplied proof and chain lifetimes; validating those

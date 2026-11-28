@@ -293,7 +293,8 @@ Unreleased NSEC helpers parse bitmaps and compare canonical name ranges.
 `ApexNxdomainProof` checks the restricted apex-closest-encloser NXDOMAIN case;
 `EncloserNxdomainProof` supports an existing ancestor authenticated by NSEC;
 `Nsec3NodataProof` handles restricted signed exact-name NODATA; general
-wildcard, NSEC3 opt-out and complete response validation remain unimplemented.
+`Nsec3NxdomainProof` checks supplied closest-encloser NXDOMAIN evidence.
+General wildcard, NSEC3 opt-out and complete response validation remain unimplemented.
 
 **Documentation:** [API reference](https://docs.rs/dns-lattice) •
 [project](https://github.com/F000NKKK/dns-lattice) •
