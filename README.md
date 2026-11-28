@@ -899,6 +899,7 @@ belong to the host application or sibling Lattice components.
 
 The three crates are published as stable `1.2.0` releases. The resolver,
 cache, Fake IP, routing hooks and built-in transports are implemented. The
+`server::RequestHandler` in unreleased `main` processes wire-format UDP and stream messages with application-owned I/O and no Tokio. The
 built-in network transports and server in `1.2.0` require Tokio. Unreleased
 `main` also provides caller-driven UDP, TCP and DNS-over-TLS backends. Full
 DNSSEC validation is not implemented; the published TLS configuration uses `aws-lc-rs`.

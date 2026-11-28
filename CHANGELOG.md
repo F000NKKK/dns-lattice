@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `server::RequestHandler` processes UDP and stream DNS wire messages using
+  application-owned I/O and scheduling, without Tokio. The UDP listener shares
+  its EDNS-aware truncation logic. Stream framing remains the caller’s responsibility.
+
 - `BackgroundExecutor` and `BackgroundTask` let the application supply
   scheduling and timers for resolver prefetch and stale refresh. Configure
   `ResolverBuilder::executor`; without it those background operations do not

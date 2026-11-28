@@ -170,7 +170,7 @@ pub use doq::{DoqBackend, DoqBackendConfig};
 /// query unchanged, including any EDNS0 OPT record the original client
 /// added, so the upstream may legitimately answer with more than 512 bytes;
 /// see [`UDP_RECV_BUFFER_LEN`].
-#[cfg(feature = "tokio-runtime")]
+#[cfg(all(test, feature = "tokio-runtime"))]
 pub(crate) const UDP_MAX_RESPONSE_LEN: usize = 512;
 
 /// The default EDNS(0) UDP payload size, 1232 bytes (the DNS Flag Day 2020

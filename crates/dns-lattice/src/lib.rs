@@ -321,7 +321,6 @@ pub mod model {
         UpstreamGroupId,
     };
 }
-#[cfg(feature = "tokio-runtime")]
 pub mod server;
 pub mod upstream;
 
