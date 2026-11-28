@@ -84,6 +84,8 @@ mod tests;
 pub mod hash;
 /// Restricted authenticated NSEC3 NXDOMAIN proofs.
 pub mod nxdomain;
+/// Restricted NSEC3 opt-out evidence for unsigned delegations.
+pub mod optout;
 mod owner;
 /// Restricted authenticated NSEC3 denial proofs.
 pub mod proof;

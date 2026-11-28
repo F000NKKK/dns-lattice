@@ -294,7 +294,8 @@ Unreleased NSEC helpers parse bitmaps and compare canonical name ranges.
 `EncloserNxdomainProof` supports an existing ancestor authenticated by NSEC;
 `Nsec3NodataProof` handles restricted signed exact-name NODATA; general
 `Nsec3NxdomainProof` checks supplied closest-encloser NXDOMAIN evidence.
-General wildcard, NSEC3 opt-out and complete response validation remain unimplemented.
+`OptOutDelegationProof` checks opt-out evidence for a caller-established
+delegation. General wildcard and complete response validation remain unimplemented.
 
 **Documentation:** [API reference](https://docs.rs/dns-lattice) •
 [project](https://github.com/F000NKKK/dns-lattice) •

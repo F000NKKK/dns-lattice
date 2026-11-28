@@ -196,11 +196,13 @@ an optional ring SHA-1 backend computes name hashes; it does not validate proofs
 opt-out, delegation and wildcard cases; response validation remains the caller's job.
 `Nsec3NxdomainProof` verifies a supplied closest-encloser proof and both
 denial intervals without opt-out; the caller establishes cuts and response semantics.
+`OptOutDelegationProof` checks opt-out evidence for a caller-established
+delegation without discovering NS records.
 `NodataProof` verifies the exact-owner signed NSEC case after a supplied
 positive chain and rejects possible delegation points. It does not verify
 NXDOMAIN, NSEC3, wildcard proofs or response-level negative caching.
 `InsecureDelegationProof` handles the separate exact-owner NSEC case with NS
-present and DS, SOA, CNAME and DNAME absent. NSEC3 opt-out remains unsupported.
+present and DS, SOA, CNAME and DNAME absent. This helper does not handle NSEC3.
 `ApexNxdomainProof` checks next-closer and wildcard NSEC coverage only when
 the closest encloser is the authenticated zone apex, rejecting potential
 empty nonterminals. `EncloserNxdomainProof` also accepts a closest encloser

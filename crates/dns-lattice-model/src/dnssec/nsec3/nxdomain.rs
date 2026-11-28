@@ -61,6 +61,57 @@ impl std::fmt::Display for Nsec3NxdomainError {
 }
 impl std::error::Error for Nsec3NxdomainError {}
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn authenticate<'a>(
+    signed: &'a SignedNsec3<'_>,
+    zone: &Name,
+    anchor_zone: &Name,
+    anchor_key: &Dnskey<'_>,
+    anchor_class: Class,
+    digests: &[&dyn DsDigest],
+    verifier: &(impl SignatureVerifier + ?Sized),
+    now: u32,
+    allow_optout: bool,
+) -> Result<(Nsec3<'a>, Vec<u8>), Nsec3NxdomainError> {
+    let record_zone = signed
+        .chain
+        .last()
+        .map_or(anchor_zone, |step| step.child_zone);
+    if zone != record_zone {
+        return Err(Nsec3NxdomainError::InvalidInput);
+    }
+    let [record] = signed.rrset else {
+        return Err(Nsec3NxdomainError::InvalidInput);
+    };
+    let RData::Unknown { rtype: 50, data } = &record.rdata else {
+        return Err(Nsec3NxdomainError::InvalidInput);
+    };
+    let nsec = Nsec3::parse(data).ok_or(Nsec3NxdomainError::InvalidInput)?;
+    if nsec.flags() & !1 != 0 || (!allow_optout && nsec.opt_out()) {
+        return Err(Nsec3NxdomainError::InvalidInput);
+    }
+    let owner = nsec
+        .owner_hash(&record.name, zone)
+        .ok_or(Nsec3NxdomainError::InvalidInput)?;
+    PositiveAnswerProof {
+        chain: signed.chain,
+        query_name: &record.name,
+        query_type: RecordType::Other(50),
+        rrset: signed.rrset,
+        signature: signed.signature,
+    }
+    .verify(
+        anchor_zone,
+        anchor_key,
+        anchor_class,
+        digests,
+        verifier,
+        now,
+    )
+    .map_err(Nsec3NxdomainError::Authentication)?;
+    Ok((nsec, owner))
+}
+
 impl Nsec3NxdomainProof<'_> {
     /// Verifies all supplied records and the three closest-encloser checks.
     #[allow(clippy::too_many_arguments)]
@@ -86,55 +137,6 @@ impl Nsec3NxdomainProof<'_> {
         {
             return Err(Nsec3NxdomainError::InvalidInput);
         }
-        #[allow(clippy::too_many_arguments)]
-        fn authenticate<'a>(
-            signed: &'a SignedNsec3<'_>,
-            zone: &Name,
-            anchor_zone: &Name,
-            anchor_key: &Dnskey<'_>,
-            anchor_class: Class,
-            digests: &[&dyn DsDigest],
-            verifier: &(impl SignatureVerifier + ?Sized),
-            now: u32,
-        ) -> Result<(Nsec3<'a>, Vec<u8>), Nsec3NxdomainError> {
-            let record_zone = signed
-                .chain
-                .last()
-                .map_or(anchor_zone, |step| step.child_zone);
-            if zone != record_zone {
-                return Err(Nsec3NxdomainError::InvalidInput);
-            }
-            let [record] = signed.rrset else {
-                return Err(Nsec3NxdomainError::InvalidInput);
-            };
-            let RData::Unknown { rtype: 50, data } = &record.rdata else {
-                return Err(Nsec3NxdomainError::InvalidInput);
-            };
-            let nsec = Nsec3::parse(data).ok_or(Nsec3NxdomainError::InvalidInput)?;
-            if nsec.flags() != 0 {
-                return Err(Nsec3NxdomainError::InvalidInput);
-            }
-            let owner = nsec
-                .owner_hash(&record.name, zone)
-                .ok_or(Nsec3NxdomainError::InvalidInput)?;
-            PositiveAnswerProof {
-                chain: signed.chain,
-                query_name: &record.name,
-                query_type: RecordType::Other(50),
-                rrset: signed.rrset,
-                signature: signed.signature,
-            }
-            .verify(
-                anchor_zone,
-                anchor_key,
-                anchor_class,
-                digests,
-                verifier,
-                now,
-            )
-            .map_err(Nsec3NxdomainError::Authentication)?;
-            Ok((nsec, owner))
-        }
         let (encloser, encloser_owner) = authenticate(
             &self.encloser,
             zone,
@@ -144,6 +146,7 @@ impl Nsec3NxdomainProof<'_> {
             digests,
             verifier,
             now,
+            false,
         )?;
         let (next, next_owner) = authenticate(
             &self.next_closer,
@@ -154,6 +157,7 @@ impl Nsec3NxdomainProof<'_> {
             digests,
             verifier,
             now,
+            false,
         )?;
         let (wildcard, wildcard_owner) = authenticate(
             &self.wildcard,
@@ -164,6 +168,7 @@ impl Nsec3NxdomainProof<'_> {
             digests,
             verifier,
             now,
+            false,
         )?;
         for other in [next, wildcard] {
             if other.algorithm() != encloser.algorithm()
