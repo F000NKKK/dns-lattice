@@ -4,13 +4,15 @@ use super::{DEFAULT_EDNS_UDP_PAYLOAD_SIZE, IdCheck, UpstreamBackend, validate_re
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{
-    Class, Edns, Message, Name, RecordType,
+    Class, Edns, Message, Name, Opcode, RecordType,
     dnssec::{Dnskey, crypto::SignatureVerifier, response::verify_direct_positive_with_chain_ttl},
 };
 use std::{
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
+mod cache;
+use cache::SecureCache;
 
 /// Source of Unix seconds used for DNSSEC signature validity checks.
 pub trait UnixClock: Send + Sync {
@@ -44,7 +46,9 @@ impl UnixClock for SystemUnixClock {
 ///
 /// CD queries bypass validation and have AD cleared. Validated answers are
 /// removed from the shared resolver cache until the cache supports validated
-/// proof metadata. This wrapper performs no network I/O or task scheduling.
+/// proof metadata. [`Self::with_cache`] enables a separate bounded cache for
+/// a restricted no-EDNS query shape. This wrapper performs no network I/O or
+/// task scheduling.
 pub struct DirectAnchorBackend {
     upstream: Arc<dyn UpstreamBackend>,
     zone: Name,
@@ -52,6 +56,7 @@ pub struct DirectAnchorBackend {
     class: Class,
     verifier: Arc<dyn SignatureVerifier>,
     clock: Arc<dyn UnixClock>,
+    cache: SecureCache,
 }
 
 impl DirectAnchorBackend {
@@ -78,7 +83,20 @@ impl DirectAnchorBackend {
             class,
             verifier,
             clock,
+            cache: SecureCache::new(0),
         })
+    }
+
+    /// Enables a private validated-answer cache with at most `max_entries`.
+    /// Only plain no-EDNS queries are cached; CD and queries with options
+    /// bypass it. Every stored answer must fit in a 65,535-byte DNS message.
+    /// Answers expire at the earliest record/signature limit, are not served
+    /// stale, and are discarded if the wall clock moves backwards. The trust
+    /// anchor must remain valid for the lifetime of this backend.
+    #[must_use]
+    pub fn with_cache(mut self, max_entries: usize) -> Self {
+        self.cache = SecureCache::new(max_entries);
+        self
     }
 }
 
@@ -92,6 +110,9 @@ impl UpstreamBackend for DirectAnchorBackend {
         let [question] = query.questions.as_slice() else {
             return Err(Error::Dnssec("exactly one question is required".into()));
         };
+        if query.header.qr || query.header.opcode != Opcode::Query {
+            return Err(Error::Dnssec("only DNS queries are supported".into()));
+        }
         if question.name != self.zone || question.qclass != self.class {
             return Err(Error::Dnssec(
                 "question is outside the direct trust-anchor scope".into(),
@@ -108,6 +129,21 @@ impl UpstreamBackend for DirectAnchorBackend {
             answer.header.checking_disabled = true;
             return Ok(answer);
         }
+        let mut cache_time = self.clock.unix_seconds()?;
+        for _ in 0..3 {
+            let Some(answer) = self.cache.get(query, cache_time) else {
+                break;
+            };
+            let after = self.clock.unix_seconds()?;
+            if after == cache_time {
+                return Ok(answer);
+            }
+            if after < cache_time {
+                self.cache.remove(query);
+                break;
+            }
+            cache_time = after;
+        }
         let mut sent = query.clone();
         sent.header.checking_disabled = true;
         let mut edns = client_edns
@@ -119,23 +155,48 @@ impl UpstreamBackend for DirectAnchorBackend {
         validate_response(&sent, &answer, IdCheck::Match)?;
         let key = Dnskey::parse(&self.key)
             .ok_or_else(|| Error::Dnssec("invalid trust-anchor DNSKEY".into()))?;
-        let now = self.clock.unix_seconds()? as u32;
-        let ttl = verify_direct_positive_with_chain_ttl(
-            &answer,
-            question,
-            &self.zone,
-            &key,
-            self.class,
-            &[],
-            &[],
-            &[],
-            self.verifier.as_ref(),
-            now,
-        )
-        .map_err(|error| Error::Dnssec(error.to_string()))?;
+        let checked_at = Instant::now();
+        let mut wall_time = self.clock.unix_seconds()?;
+        let mut stable_ttl = None;
+        for _ in 0..3 {
+            let ttl = verify_direct_positive_with_chain_ttl(
+                &answer,
+                question,
+                &self.zone,
+                &key,
+                self.class,
+                &[],
+                &[],
+                &[],
+                self.verifier.as_ref(),
+                wall_time as u32,
+            )
+            .map_err(|error| Error::Dnssec(error.to_string()))?;
+            let after = self.clock.unix_seconds()?;
+            if after < wall_time {
+                return Err(Error::Dnssec(
+                    "wall clock moved backwards during validation".into(),
+                ));
+            }
+            if after == wall_time {
+                stable_ttl = Some(ttl);
+                break;
+            }
+            wall_time = after;
+        }
+        let ttl = stable_ttl.ok_or_else(|| {
+            Error::Dnssec("wall clock changed repeatedly during validation".into())
+        })?;
+        let elapsed = checked_at.elapsed();
+        let age = elapsed
+            .as_secs()
+            .saturating_add(u64::from(elapsed.subsec_nanos() != 0));
+        let ttl = u64::from(ttl).saturating_sub(age) as u32;
         for record in &mut answer.answers {
             record.ttl = record.ttl.min(ttl);
         }
+        self.cache
+            .insert(query, &answer, wall_time, Instant::now(), ttl);
         if !wants_dnssec {
             answer
                 .answers

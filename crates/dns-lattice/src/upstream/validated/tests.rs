@@ -8,7 +8,7 @@ use dns_lattice_model::{
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use std::sync::{
     Mutex,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
 struct FixedClock;
@@ -17,6 +17,13 @@ impl UnixClock for FixedClock {
         Ok(10)
     }
 }
+struct MutableClock(AtomicU64);
+impl UnixClock for MutableClock {
+    fn unix_seconds(&self) -> Result<u64> {
+        Ok(self.0.load(Ordering::SeqCst))
+    }
+}
+#[derive(Clone)]
 struct Backend {
     response: Message,
     calls: Arc<AtomicUsize>,
@@ -124,6 +131,24 @@ fn validates_direct_answer_and_bypasses_shared_cache_without_tokio() {
         seen: seen.clone(),
         tamper: tamper.clone(),
     };
+    let cache_clock = Arc::new(MutableClock(AtomicU64::new(10)));
+    let cached = DirectAnchorBackend::new(
+        Arc::new(raw.clone()),
+        zone.clone(),
+        key_wire.clone(),
+        Class::In,
+        Arc::new(RingVerifier),
+        cache_clock.clone(),
+    )
+    .unwrap()
+    .with_cache(2);
+    let cached_resolver = Resolver::builder(
+        SplitDnsPolicy::builder()
+            .default_group(UpstreamGroupId::new("cached"))
+            .build(),
+    )
+    .backend(UpstreamGroupId::new("cached"), cached)
+    .build();
     let validated = DirectAnchorBackend::new(
         Arc::new(raw),
         zone.clone(),
@@ -145,7 +170,7 @@ fn validates_direct_answer_and_bypasses_shared_cache_without_tokio() {
     let first = async_io::block_on(resolver.resolve(&query)).unwrap();
     assert!(!first.header.authenticated_data);
     assert_eq!(first.answers.len(), 1);
-    assert_eq!(first.answers[0].ttl, 10);
+    assert!(first.answers[0].ttl <= 10);
     async_io::block_on(resolver.resolve(&query)).unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(resolver.cache_stats().entries(), 0);
@@ -165,6 +190,24 @@ fn validates_direct_answer_and_bypasses_shared_cache_without_tokio() {
     let signed_answer = async_io::block_on(resolver.resolve(&wants_dnssec)).unwrap();
     assert!(signed_answer.header.authenticated_data);
     assert_eq!(signed_answer.answers.len(), 2);
+    let before = calls.load(Ordering::SeqCst);
+    async_io::block_on(cached_resolver.resolve(&query)).unwrap();
+    let mut cached_query = query.clone();
+    cached_query.header.id = 42;
+    cached_query.header.authenticated_data = true;
+    let hit = async_io::block_on(cached_resolver.resolve(&cached_query)).unwrap();
+    assert_eq!(hit.header.id, 42);
+    assert!(hit.header.authenticated_data);
+    assert!(hit.answers[0].ttl <= 10);
+    assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+    cache_clock.0.store(9, Ordering::SeqCst);
+    async_io::block_on(cached_resolver.resolve(&query)).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), before + 2);
+    cache_clock.0.store(21, Ordering::SeqCst);
+    assert!(matches!(
+        async_io::block_on(cached_resolver.resolve(&query)),
+        Err(Error::Dnssec(_))
+    ));
     tamper.store(true, Ordering::SeqCst);
     assert!(matches!(
         async_io::block_on(resolver.resolve(&query)),

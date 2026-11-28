@@ -305,7 +305,9 @@ Unreleased NSEC helpers parse bitmaps and compare canonical name ranges.
 delegation. General wildcard and complete response validation remain unimplemented.
 `DirectAnchorBackend` can validate strict direct positive responses at one
 explicitly trusted DNSKEY owner. It fails closed for other response shapes
-and disables the shared resolver cache; it does not discover keys or follow
+and disables the shared resolver cache. `with_cache` optionally enables a
+separate bounded cache for plain no-EDNS validated answers with signature TTL
+limits and no stale serving; it does not discover keys or follow
 delegations. Wrap the entire upstream pool and do not configure unvalidated
 sibling backends when every response must be validated.
 

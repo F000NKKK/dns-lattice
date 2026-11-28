@@ -55,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unvalidated resolver cache. It does not implement general DNSSEC resolution.
   `Error::Dnssec` adds a public enum variant and requires a major release of
   `dns-lattice-core` for exhaustive matches.
+- `DirectAnchorBackend::with_cache` enables a separate bounded cache for plain
+  no-EDNS validated answers; TTL and wall-clock rollback are checked and stale
+  answers are not served.
 - `Rrsig::authenticated_ttl` calculates the RFC 4035 cache limit for an
   already authenticated RRset and signature; proof and cache policy may
   impose shorter limits.

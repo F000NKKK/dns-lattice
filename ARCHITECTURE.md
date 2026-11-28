@@ -201,6 +201,8 @@ data and complete trust-chain TTL remain outside that response check.
 configured trusted DNSKEY owner, bypasses the shared unvalidated cache and
 fails closed outside its scope. It does not discover or follow a trust chain;
 applications must wrap their entire pool to avoid unvalidated failover.
+Its optional bounded cache stores only plain no-EDNS validated answers, tracks
+signature-limited TTL and wall-clock rollback, and never serves stale data.
 NSEC parsing checks uncompressed next names and ordered type bitmaps;
 interval comparison does not by itself prove nonexistence. Signed NSEC RDATA
 retains the next-name case as specified by RFC 6840 section 5.1.

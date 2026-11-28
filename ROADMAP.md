@@ -29,7 +29,8 @@ individual slices.
   NSEC/NSEC3 denial and some response shapes. Automated record discovery,
   trust-anchor management, complete answer validation and resolver/cache
   integration remain outstanding. `DirectAnchorBackend` validates only direct
-  positive answers at one explicitly trusted key owner and bypasses the shared cache.
+  positive answers at one explicitly trusted key owner, bypasses the shared
+  cache and offers an optional restricted verified-answer cache.
   An EDNS DO bit or an upstream AD bit alone is not validation.
 
 The stages below are historical milestones; the published crates are at
