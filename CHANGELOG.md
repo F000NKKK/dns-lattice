@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with NSEC. A pluggable hasher and ring SHA-1 implementation support NSEC3
   name hashing with a caller-specified iteration limit. Opt-out proofs and
   response validation are not implemented.
+- NSEC3 owner labels can be decoded from base32hex and checked against a
+  hash interval; these operations do not authenticate denial proofs.
 - `Rrsig::authenticated_ttl` calculates the RFC 4035 cache limit for an
   already authenticated RRset and signature; proof and cache policy may
   impose shorter limits.

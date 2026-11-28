@@ -82,3 +82,4 @@ mod tests;
 
 /// Pluggable name hashing for NSEC3.
 pub mod hash;
+mod owner;
