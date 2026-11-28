@@ -187,6 +187,33 @@ impl NodataProof<'_> {
         verifier: &(impl SignatureVerifier + ?Sized),
         now: u32,
     ) -> Result<(), NodataError> {
+        let nsec = self.authenticate(
+            anchor_zone,
+            anchor_key,
+            anchor_class,
+            digests,
+            verifier,
+            now,
+        )?;
+        if nsec.contains_type(self.query_type.to_u16()) || nsec.contains_type(5) {
+            return Err(NodataError::TypeExists);
+        }
+        if nsec.contains_type(2) && !nsec.contains_type(6) {
+            return Err(NodataError::DelegationUnsupported);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn authenticate<'a>(
+        &'a self,
+        anchor_zone: &Name,
+        anchor_key: &Dnskey<'_>,
+        anchor_class: Class,
+        digests: &[&dyn DsDigest],
+        verifier: &(impl SignatureVerifier + ?Sized),
+        now: u32,
+    ) -> Result<Nsec<'a>, NodataError> {
         let qtype = self.query_type.to_u16();
         if qtype == 0 || qtype == 41 || (249..=255).contains(&qtype) {
             return Err(NodataError::UnsupportedQuery);
@@ -225,11 +252,80 @@ impl NodataProof<'_> {
         if !nsec.next_name().ends_with(zone) {
             return Err(NodataError::InvalidNsec);
         }
-        if nsec.contains_type(qtype) || nsec.contains_type(5) {
-            return Err(NodataError::TypeExists);
+        Ok(nsec)
+    }
+}
+
+/// An exact-owner signed NSEC proof that a delegation has no DS record.
+///
+/// The caller must authenticate the supplied anchor, establish all prior
+/// zone cuts and final parent-zone authority, and evaluate the full DNS
+/// response and negative-cache lifetime separately.
+pub struct InsecureDelegationProof<'a> {
+    /// NSEC input whose query type must be DS (43).
+    pub nsec: NodataProof<'a>,
+}
+
+/// Failure to prove an unsigned delegation using exact-owner NSEC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsecureDelegationError {
+    /// Input was not a DS query below the authenticated parent zone.
+    InvalidQuery,
+    /// NSEC or its supplied positive chain failed authentication.
+    Authentication(NodataError),
+    /// Bitmap does not establish a delegation with absent DS and SOA.
+    InvalidBitmap,
+}
+
+impl std::fmt::Display for InsecureDelegationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DNSSEC insecure delegation proof failed: {self:?}")
+    }
+}
+impl std::error::Error for InsecureDelegationError {}
+
+impl InsecureDelegationProof<'_> {
+    /// Verifies one signed, exact-owner NSEC proof of an unsigned delegation.
+    ///
+    /// Requires NS, rejects SOA, DS, CNAME and DNAME, and checks that the
+    /// delegation name is strictly below the authenticated parent. This does
+    /// not handle NSEC3 opt-out, wildcard proofs, trust-anchor maintenance,
+    /// full response validation or cache lifetimes. It does not perform I/O.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify(
+        &self,
+        anchor_zone: &Name,
+        anchor_key: &Dnskey<'_>,
+        anchor_class: Class,
+        digests: &[&dyn DsDigest],
+        verifier: &(impl SignatureVerifier + ?Sized),
+        now: u32,
+    ) -> Result<(), InsecureDelegationError> {
+        if self.nsec.query_type.to_u16() != 43 {
+            return Err(InsecureDelegationError::InvalidQuery);
         }
-        if nsec.contains_type(2) && !nsec.contains_type(6) {
-            return Err(NodataError::DelegationUnsupported);
+        let nsec = self
+            .nsec
+            .authenticate(
+                anchor_zone,
+                anchor_key,
+                anchor_class,
+                digests,
+                verifier,
+                now,
+            )
+            .map_err(InsecureDelegationError::Authentication)?;
+        let parent = self
+            .nsec
+            .chain
+            .last()
+            .expect("verified chain is nonempty")
+            .child_zone;
+        if self.nsec.query_name == parent {
+            return Err(InsecureDelegationError::InvalidQuery);
+        }
+        if !nsec.contains_type(2) || [5, 6, 39, 43].into_iter().any(|ty| nsec.contains_type(ty)) {
+            return Err(InsecureDelegationError::InvalidBitmap);
         }
         Ok(())
     }

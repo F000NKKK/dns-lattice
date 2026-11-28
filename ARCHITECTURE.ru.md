@@ -193,6 +193,8 @@ RFC 6840, раздел 5.1.
 `NodataProof` проверяет NSEC с точным совпадением имени после переданной
 положительной цепочки и отклоняет возможные точки делегирования. NXDOMAIN,
 NSEC3, wildcard proof и отрицательное кеширование ответа не проверяются.
+`InsecureDelegationProof` отдельно проверяет точный NSEC с наличием NS и
+отсутствием DS, SOA, CNAME и DNAME. NSEC3 opt-out пока не поддерживается.
 
 `dns-lattice-model` владеет protocol/domain типами, используемыми engine:
 

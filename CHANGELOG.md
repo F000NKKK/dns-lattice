@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `NodataProof` checks a signed, exact-owner NSEC for a missing type and
   CNAME after a supplied positive trust chain. Delegation points, wildcard
   proofs, NXDOMAIN and NSEC3 are not supported by this helper.
+- `InsecureDelegationProof` checks an exact-owner signed NSEC for NS present
+  and DS/SOA/CNAME/DNAME absent; it does not handle NSEC3 opt-out.
 - RRSIG verification uses a pluggable `SignatureVerifier`; the optional
   `dnssec-ring` backend supports RSA/SHA-256, RSA/SHA-512, Ed25519 and ECDSA
   P-256/P-384. RSA verification accepts 1024–8192-bit moduli. `verify_at` also checks signature

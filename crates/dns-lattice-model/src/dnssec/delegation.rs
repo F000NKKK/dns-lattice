@@ -855,6 +855,150 @@ mod tests {
             delegation.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
             Err(NodataError::DelegationUnsupported)
         );
+        use super::super::nsec::{InsecureDelegationError, InsecureDelegationProof};
+        let ds_query = super::super::nsec::NodataProof {
+            query_type: RecordType::Other(43),
+            ..delegation
+        };
+        assert_eq!(
+            InsecureDelegationProof { nsec: ds_query }.verify(
+                &parent,
+                &parent_key,
+                Class::In,
+                &digests,
+                &RingVerifier,
+                10
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            InsecureDelegationProof { nsec: delegation }.verify(
+                &parent,
+                &parent_key,
+                Class::In,
+                &digests,
+                &RingVerifier,
+                10
+            ),
+            Err(InsecureDelegationError::InvalidQuery)
+        );
+        let forged_delegation = super::super::nsec::NodataProof {
+            query_type: RecordType::Other(43),
+            ..tampered
+        };
+        assert!(matches!(
+            InsecureDelegationProof {
+                nsec: forged_delegation
+            }
+            .verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(InsecureDelegationError::Authentication(
+                NodataError::Authentication(PositiveAnswerError::Signature(
+                    SignatureError::Crypto(CryptoError::InvalidSignature)
+                ))
+            ))
+        ));
+        for (from_end, bit) in [(6, 0x04), (2, 0x01)] {
+            // CNAME and DNAME
+            let mut alias_rr = delegation_rr.clone();
+            if let RData::Unknown { data, .. } = &mut alias_rr[0].rdata {
+                let offset = data.len() - from_end;
+                data[offset] |= bit;
+            }
+            let mut alias_sig = nsec_sig.clone();
+            let alias_signed = grand_pair.sign(
+                &alias_sig
+                    .signed_data(&query_name, Class::In, &alias_rr)
+                    .unwrap(),
+            );
+            alias_sig.signature = alias_signed.as_ref();
+            let alias = super::super::nsec::NodataProof {
+                nsec_rrset: &alias_rr,
+                signature: &alias_sig,
+                ..ds_query
+            };
+            assert_eq!(
+                InsecureDelegationProof { nsec: alias }.verify(
+                    &parent,
+                    &parent_key,
+                    Class::In,
+                    &digests,
+                    &RingVerifier,
+                    10
+                ),
+                Err(InsecureDelegationError::InvalidBitmap)
+            );
+        }
+        let no_ns = super::super::nsec::NodataProof {
+            query_type: RecordType::Other(43),
+            ..nodata
+        };
+        assert_eq!(
+            InsecureDelegationProof { nsec: no_ns }.verify(
+                &parent,
+                &parent_key,
+                Class::In,
+                &digests,
+                &RingVerifier,
+                10
+            ),
+            Err(InsecureDelegationError::InvalidBitmap)
+        );
+        let mut soa_rr = delegation_rr.clone();
+        if let RData::Unknown { data, .. } = &mut soa_rr[0].rdata {
+            let offset = data.len() - 6;
+            data[offset] |= 0x02;
+        }
+        let mut soa_sig = nsec_sig.clone();
+        let soa_signed = grand_pair.sign(
+            &soa_sig
+                .signed_data(&query_name, Class::In, &soa_rr)
+                .unwrap(),
+        );
+        soa_sig.signature = soa_signed.as_ref();
+        let soa = super::super::nsec::NodataProof {
+            nsec_rrset: &soa_rr,
+            signature: &soa_sig,
+            ..ds_query
+        };
+        assert_eq!(
+            InsecureDelegationProof { nsec: soa }.verify(
+                &parent,
+                &parent_key,
+                Class::In,
+                &digests,
+                &RingVerifier,
+                10
+            ),
+            Err(InsecureDelegationError::InvalidBitmap)
+        );
+        let mut ds_present_rr = delegation_rr.clone();
+        if let RData::Unknown { data, .. } = &mut ds_present_rr[0].rdata {
+            let offset = data.len() - 1;
+            data[offset] |= 0x10;
+        }
+        let mut ds_present_sig = nsec_sig.clone();
+        let ds_present_signed = grand_pair.sign(
+            &ds_present_sig
+                .signed_data(&query_name, Class::In, &ds_present_rr)
+                .unwrap(),
+        );
+        ds_present_sig.signature = ds_present_signed.as_ref();
+        let ds_present = super::super::nsec::NodataProof {
+            nsec_rrset: &ds_present_rr,
+            signature: &ds_present_sig,
+            ..ds_query
+        };
+        assert_eq!(
+            InsecureDelegationProof { nsec: ds_present }.verify(
+                &parent,
+                &parent_key,
+                Class::In,
+                &digests,
+                &RingVerifier,
+                10
+            ),
+            Err(InsecureDelegationError::InvalidBitmap)
+        );
         assert_eq!(
             proof(&key_set).verify(&RingVerifier, &Sha384Digest, 10),
             Err(DelegationError::NoSupportedDs)

@@ -41,8 +41,9 @@ operating-system dependency.
   provides SHA-256 and SHA-384. `Rrsig::signed_data` canonicalizes supported RRsets; raw types
   other than DS, DNSKEY and NSEC are rejected. `dnssec::nsec` parses NSEC
   bitmaps and compares name intervals. `NodataProof` verifies a narrow
-  exact-owner NSEC NODATA case with a supplied positive chain; NXDOMAIN,
-  wildcard proofs, delegation-point denial and NSEC3 are not implemented.
+  exact-owner NSEC NODATA case with a supplied positive chain.
+  `InsecureDelegationProof` checks the exact-owner NSEC unsigned-delegation
+  case. NXDOMAIN, wildcard proofs and NSEC3 are not implemented.
   A `SignatureVerifier` trait allows
   alternative implementations; the `dnssec-ring` backend verifies RSA/SHA-256,
   RSA/SHA-512, Ed25519 and ECDSA P-256/P-384
