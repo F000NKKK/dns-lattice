@@ -221,6 +221,10 @@ caller's id).
 - **Executor-neutral socket driver** (unreleased, `async-io`):
   `AsyncIoProvider` supplies UDP and TCP I/O and deadlines for either backend
   and can be polled by different executors.
+- **Executor-neutral TLS** (unreleased, `tls-stream`): `TlsStreamProvider`
+  wraps a futures-I/O stream and a caller-supplied rustls configuration; pair
+  it with `StreamBackend` for DNS-over-TLS. Select `tls-ring` or `tls-aws-lc`
+  for the corresponding built-in cryptographic provider.
 - **DoT** (`dot`): `DotBackend` / `dot_addr`, over `rustls`/`tokio-rustls`.
 - **DoH** HTTP/1.1 + HTTP/2 (`doh`): `DohBackend` / `doh_addr`, over `hyper`/`hyper-rustls`.
 - **DoH3** HTTP/3 (`doh`): `Doh3Backend` / `doh3_addr`, over `h3`/`quinn`, ALPN `h3`, TLS 1.3.
@@ -240,7 +244,8 @@ and [server](https://github.com/F000NKKK/dns-lattice/blob/main/ARCHITECTURE.md#i
 ## 💻 Platforms
 
 Linux, Windows, and macOS. CI on each runs the workspace format, lint, check, test, and doc
-gates, plus strict per-feature check, test, and rustdoc for `--no-default-features`, `async-io`, `dot`,
+gates, plus strict per-feature check, test, and rustdoc for `--no-default-features`, `async-io`,
+`tls-stream` with ring and aws-lc, `dot`,
 `doh`, `doq`, and `--all-features`. Tests use local loopback servers; CI does not contact
 public resolvers. CI also lists package contents and runs a hermetic release-automation
 regression; validation does not publish crates. Every built-in backend and listener does its
@@ -260,12 +265,12 @@ effects from its own hook or sink implementation is responsible for those effect
 ## 📌 Status
 
 **Version `1.2.0` is published** on crates.io. Its built-in transports and server listeners
-require Tokio; unreleased `main` adds caller-driven UDP and TCP backends.
-DNSSEC validation is not implemented. The published message
+require Tokio; unreleased `main` adds caller-driven UDP, TCP and DNS-over-TLS.
+Full DNSSEC validation is not implemented. The published message
 model does not preserve DNS header AD and CD flags; unreleased `main` preserves them.
 Neither EDNS DO nor an upstream AD assertion implies local validation.
 TLS configurations use `aws-lc-rs` by default.
-Executor independence, selectable TLS providers and DNSSEC validation are planned work.
+Executor independence and complete DNSSEC validation remain in progress.
 Breaking public API changes require a major release.
 
 Unreleased `main` adds `NameServerPool`, a backend that selects among servers

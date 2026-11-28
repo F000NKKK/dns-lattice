@@ -163,6 +163,10 @@ executor интерфейсов `DatagramProvider` и `DatagramSocket`. Прил
 использует соединения последовательно; pipelining пока не реализован.
 Необязательная feature `async-io` предоставляет `AsyncIoProvider` для обоих
 интерфейсов; его reactor не привязан к executor, который выполняет futures.
+Feature `tls-stream` добавляет `futures-rustls` поверх переданного futures-I/O
+потока; `TlsStreamProvider` используется со `StreamBackend` для DNS-over-TLS.
+Проверка сертификатов и криптопровайдер задаются конфигурацией rustls;
+собственного TLS-фрейминга в проекте нет.
 События резолвера показывают пул как один backend; кеш ограничен группой.
 DNS Lattice не выполняет молчаливый fallback к другой static group после
 ошибки hook или некорректного выбора.

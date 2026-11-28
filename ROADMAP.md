@@ -16,7 +16,8 @@ individual slices.
   stream channels have begun moving to runtime-independent primitives. The
   resolver's background tasks and timers now use an application-supplied
   executor; caller-driven UDP and TCP backends are available, with optional
-  sequential TCP connection reuse and an optional `async-io` provider.
+  sequential TCP connection reuse, an optional `async-io` provider and
+  `futures-rustls` TLS over caller-provided streams.
   Existing network backends and listeners still require Tokio.
 - **TLS provider selection (active):** `tls-ring` selects ring without
   AWS-LC when default features are disabled. Cross-platform validation of

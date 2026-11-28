@@ -17,6 +17,7 @@ default = ["tls-aws-lc"]
 dnssec-sha2 = ["dns-lattice-model/dnssec-sha2"]
 dnssec-ring = ["dns-lattice-model/dnssec-ring"]
 async-io = ["dep:async-io"]
+tls-stream = ["async-io", "dep:futures-rustls", "dep:futures-lite", "dep:rustls", "dep:rustls-pki-types"]
 tls-aws-lc = ["rustls?/aws-lc-rs", "hyper-rustls?/aws-lc-rs", "quinn?/rustls-aws-lc-rs"]
 # Enables rustls's ring provider for caller-supplied TLS configurations.
 tls-ring = ["rustls?/ring", "hyper-rustls?/ring", "quinn?/rustls-ring"]
@@ -54,6 +55,8 @@ async-channel = { workspace = true }
 event-listener = { workspace = true }
 futures-channel = { workspace = true }
 async-io = { version = "2.6", optional = true }
+futures-lite = { version = "2.6", optional = true }
+futures-rustls = { version = "0.26", default-features = false, features = ["tls12"], optional = true }
 tokio = { workspace = true }
 
 rustls = { workspace = true, optional = true }

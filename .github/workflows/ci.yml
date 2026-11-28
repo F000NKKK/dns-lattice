@@ -41,6 +41,10 @@ jobs:
             cargo_args: --no-default-features
           - name: async-io
             cargo_args: --no-default-features --features async-io
+          - name: tls-stream-ring
+            cargo_args: --no-default-features --features tls-stream,tls-ring
+          - name: tls-stream-aws-lc
+            cargo_args: --no-default-features --features tls-stream,tls-aws-lc
           - name: dot
             cargo_args: --no-default-features --features dot,tls-aws-lc
           - name: doh

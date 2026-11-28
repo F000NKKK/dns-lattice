@@ -900,17 +900,18 @@ belong to the host application or sibling Lattice components.
 The three crates are published as stable `1.2.0` releases. The resolver,
 cache, Fake IP, routing hooks and built-in transports are implemented. The
 built-in network transports and server in `1.2.0` require Tokio. Unreleased
-`main` also provides caller-driven UDP and TCP backends. DNSSEC validation
-is not implemented and the built-in TLS configuration uses `aws-lc-rs`.
+`main` also provides caller-driven UDP, TCP and DNS-over-TLS backends. Full
+DNSSEC validation is not implemented; the published TLS configuration uses `aws-lc-rs`.
 The published DNS message model drops the AD and CD header flags when decoding.
-Unreleased `main` preserves them, but does not validate DNSSEC responses; AD is
-an upstream assertion and is not proof of trust.
+Unreleased `main` preserves them and offers a limited direct-anchor validator;
+an upstream AD assertion alone is not proof of trust.
 
 Current work targets executor-independent networking, flexible TLS crypto
 providers, and DNSSEC validation. On unreleased `main`,
 `--no-default-features --features dot,tls-ring` selects ring without AWS-LC.
-The default provider feature is `tls-aws-lc`; with defaults disabled, TLS
-transports require an explicit provider feature. Within the `1.x` line, breaking API changes
+The default provider feature is `tls-aws-lc`; with defaults disabled, the
+existing TLS transports require an explicit provider feature. `tls-stream`
+accepts a caller-supplied rustls configuration. Within the `1.x` line, breaking API changes
 require a major release.
 
 See [ROADMAP.md](ROADMAP.md) and [ARCHITECTURE.md](ARCHITECTURE.md) for the

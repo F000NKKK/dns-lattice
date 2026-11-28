@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for QUERY messages; pipelining is not yet available in this backend.
 - The optional `async-io` feature provides a runtime-independent socket and
   timer driver for `DatagramBackend` and `StreamBackend`.
+- The optional `tls-stream` feature adds `TlsStreamProvider` using
+  `futures-rustls` over a caller-supplied futures I/O stream. Combined with
+  `StreamBackend`, it provides framed DNS-over-TLS without Tokio coupling.
 - `Header` preserves DNSSEC AD and CD bits on the wire. Queries carrying
   either bit bypass the answer cache and request coalescing; local and cached
   answers clear AD. This does not implement DNSSEC response validation. The

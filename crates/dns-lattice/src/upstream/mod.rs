@@ -115,6 +115,10 @@ pub use byte_stream::{ByteStream, StreamBackend, StreamProvider};
 mod async_io_provider;
 #[cfg(feature = "async-io")]
 pub use async_io_provider::AsyncIoProvider;
+#[cfg(feature = "tls-stream")]
+mod tls_stream;
+#[cfg(feature = "tls-stream")]
+pub use tls_stream::{AsyncByteStream, RawStreamProvider, TlsStreamProvider};
 
 mod stream;
 use stream::{StreamOpen, StreamPool};

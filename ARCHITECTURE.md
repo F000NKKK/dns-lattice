@@ -165,6 +165,10 @@ fallback; the backend owns DNS matching and optional EDNS retry.
 reuses completed connections sequentially; pipelining is not implemented.
 The optional `async-io` feature supplies `AsyncIoProvider` for both interfaces;
 its reactor is independent of the executor polling the backend futures.
+The `tls-stream` feature layers `futures-rustls` over an application-provided
+futures-I/O stream; `TlsStreamProvider` can be used by `StreamBackend` for
+DNS-over-TLS. Certificate validation and crypto policy come from the supplied
+rustls configuration; no TLS framing is implemented in the project.
 
 ## DNS model and matching
 
