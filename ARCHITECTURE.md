@@ -156,6 +156,11 @@ is `RoundRobin`. The pool owns no runtime; its member backends may require
 one. Resolver observability reports the pool as one backend, while caching
 remains scoped to the upstream group.
 
+`DatagramBackend` (unreleased) implements DNS datagram handling over the
+executor-neutral `DatagramProvider` and `DatagramSocket` interfaces. The
+application supplies connected socket I/O and deadlines plus a stream
+fallback; the backend owns DNS matching and optional EDNS retry.
+
 ## DNS model and matching
 
 DNSSEC signature cryptography uses the runtime-independent

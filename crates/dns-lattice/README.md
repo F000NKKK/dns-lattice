@@ -211,6 +211,9 @@ caller's id).
 - **UDP** (default): `UdpBackend` / `udp_addr`; falls back to TCP when a response has `TC=1`.
   `UdpBackend::with_edns_udp_payload_size` (off by default) adds an OPT record to queries that have
   none, retries once without it after `FORMERR`/`NOTIMP`, and strips it from the answer.
+- **Executor-neutral UDP** (unreleased): `DatagramBackend` uses a caller-supplied
+  `DatagramProvider` and stream fallback. The provider owns sockets and deadlines;
+  the backend validates responses and implements the same optional EDNS retry.
 - **TCP** (default): `TcpBackend` / `tcp_addr`, RFC 1035 framing.
 - **DoT** (`dot`): `DotBackend` / `dot_addr`, over `rustls`/`tokio-rustls`.
 - **DoH** HTTP/1.1 + HTTP/2 (`doh`): `DohBackend` / `doh_addr`, over `hyper`/`hyper-rustls`.

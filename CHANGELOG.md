@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scheduling and timers for resolver prefetch and stale refresh. Configure
   `ResolverBuilder::executor`; without it those background operations do not
   start. This changes the previous implicit Tokio-runtime behavior.
+- `DatagramBackend` implements DNS over an application-provided
+  `DatagramProvider`/`DatagramSocket`, with response validation, EDNS retry,
+  and a supplied stream fallback, without depending on an executor.
 - `Header` preserves DNSSEC AD and CD bits on the wire. Queries carrying
   either bit bypass the answer cache and request coalescing; local and cached
   answers clear AD. This does not implement DNSSEC response validation. The

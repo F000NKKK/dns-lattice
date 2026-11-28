@@ -107,6 +107,8 @@ mod pool;
 pub use pool::{PoolConfig, PoolStats};
 mod nameservers;
 pub use nameservers::{NameServerBalancer, NameServerPool, RoundRobin};
+mod datagram;
+pub use datagram::{DatagramBackend, DatagramProvider, DatagramSocket};
 
 mod stream;
 use stream::{StreamOpen, StreamPool};

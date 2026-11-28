@@ -1,0 +1,155 @@
+//! DNS over an application-provided, executor-neutral datagram socket.
+
+use super::{
+    IdCheck, UDP_RECV_BUFFER_LEN, UdpBackendConfig, UpstreamBackend, rejects_edns,
+    unspecified_like, validate_response,
+};
+use async_trait::async_trait;
+use dns_lattice_core::{Error, Result};
+use dns_lattice_model::{Edns, Message};
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// A connected datagram socket used for one DNS exchange.
+///
+/// The implementation must accept datagrams only from the connected server,
+/// honour the supplied time limits, and make pending operations cancellation
+/// safe. `recv` must not report a length greater than `buffer.len()`.
+#[async_trait]
+pub trait DatagramSocket: Send + Sync {
+    /// Sends one complete datagram within `timeout`.
+    async fn send(&self, data: &[u8], timeout: Duration) -> Result<()>;
+    /// Receives one datagram before the absolute deadline.
+    async fn recv(&self, buffer: &mut [u8], deadline: Instant) -> Result<usize>;
+}
+
+/// Creates connected datagram sockets using the application's I/O driver.
+#[async_trait]
+pub trait DatagramProvider: Send + Sync {
+    /// Binds locally and connects to `server`, respecting `timeout`.
+    async fn connect(
+        &self,
+        local: SocketAddr,
+        server: SocketAddr,
+        timeout: Duration,
+    ) -> Result<Box<dyn DatagramSocket>>;
+}
+
+/// Runtime-independent UDP DNS backend with an application-provided driver.
+///
+/// Truncated responses are sent to `fallback`, which must address the same
+/// upstream using a stream transport. The driver owns I/O and timer policy;
+/// the backend validates response IDs and questions and discards mismatches.
+pub struct DatagramBackend {
+    config: UdpBackendConfig,
+    provider: Arc<dyn DatagramProvider>,
+    fallback: Arc<dyn UpstreamBackend>,
+    edns_udp_payload_size: Option<u16>,
+}
+
+impl DatagramBackend {
+    /// Creates a DNS datagram backend and its stream fallback.
+    pub fn new(
+        config: UdpBackendConfig,
+        provider: Arc<dyn DatagramProvider>,
+        fallback: Arc<dyn UpstreamBackend>,
+    ) -> Self {
+        Self {
+            config,
+            provider,
+            fallback,
+            edns_udp_payload_size: None,
+        }
+    }
+
+    /// Adds EDNS to queries without it, with a minimum payload size of 512.
+    /// EDNS rejection triggers one retry without the added OPT record.
+    #[must_use]
+    pub fn with_edns_udp_payload_size(mut self, size: u16) -> Self {
+        self.edns_udp_payload_size = Some(size.max(512));
+        self
+    }
+
+    async fn exchange(
+        &self,
+        socket: &dyn DatagramSocket,
+        sent: &Message,
+        deadline: Instant,
+    ) -> Result<Message> {
+        socket.send(&sent.encode()?, self.config.timeout).await?;
+        let mut buffer = vec![0; UDP_RECV_BUFFER_LEN];
+        loop {
+            if Instant::now() >= deadline {
+                return Err(Error::Timeout);
+            }
+            let len = socket.recv(&mut buffer, deadline).await?;
+            let data = buffer.get(..len).ok_or_else(|| {
+                Error::Transport("datagram driver returned an invalid length".into())
+            })?;
+            let Ok(response) = Message::decode(data) else {
+                continue;
+            };
+            if validate_response(sent, &response, IdCheck::Match).is_ok() {
+                return Ok(response);
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl UpstreamBackend for DatagramBackend {
+    async fn resolve(&self, query: &Message) -> Result<Message> {
+        let local = self
+            .config
+            .bind_addr
+            .unwrap_or_else(|| unspecified_like(self.config.server));
+        let socket = self
+            .provider
+            .connect(local, self.config.server, self.config.timeout)
+            .await?;
+        let deadline = Instant::now()
+            .checked_add(self.config.timeout)
+            .ok_or_else(|| Error::Transport("datagram timeout exceeds clock range".into()))?;
+        let with_opt = match (self.edns_udp_payload_size, query.edns()) {
+            (Some(size), Ok(None)) => {
+                let mut copy = query.clone();
+                copy.set_edns(Some(Edns::new(size)));
+                Some(copy)
+            }
+            _ => None,
+        };
+        let response = match &with_opt {
+            Some(sent) => {
+                let first = self.exchange(socket.as_ref(), sent, deadline).await?;
+                if rejects_edns(&first) {
+                    self.exchange(socket.as_ref(), query, deadline).await?
+                } else {
+                    let mut answer = first;
+                    if let Ok(Some(edns)) = answer.edns()
+                        && edns.extended_rcode() != 0
+                        && !answer.header.truncated
+                    {
+                        return Err(Error::Transport(
+                            "upstream returned an extended RCODE to a non-EDNS client".into(),
+                        ));
+                    }
+                    answer.set_edns(None);
+                    answer
+                }
+            }
+            None => self.exchange(socket.as_ref(), query, deadline).await?,
+        };
+        if response.header.truncated {
+            let answer = self.fallback.resolve(query).await?;
+            validate_response(query, &answer, IdCheck::Match)?;
+            return Ok(answer);
+        }
+        Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests;
