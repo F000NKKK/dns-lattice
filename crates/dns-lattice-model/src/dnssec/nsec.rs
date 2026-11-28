@@ -1,8 +1,8 @@
 //! NSEC wire data and canonical DNS-name intervals.
 //!
-//! These helpers do not authenticate NSEC records or establish absence of a
-//! name or type. Callers must verify signatures, zone authority, delegation
-//! and wildcard proofs before treating an NSEC record as evidence.
+//! Parsing and interval checks alone do not authenticate NSEC records. The
+//! proof helpers verify specific cases and document their remaining caller
+//! responsibilities, including zone authority and delegation.
 
 use std::cmp::Ordering;
 

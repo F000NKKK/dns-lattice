@@ -46,8 +46,9 @@ operating-system dependency.
   case. `ApexNxdomainProof` handles NXDOMAIN only when the closest encloser
   is the zone apex; general wildcard proofs and NSEC3 are not implemented.
   `Rrsig::authenticated_ttl` computes the cache limit for an already verified
-  RRset and signature; proof-specific and negative-cache limits remain the
-  caller's responsibility.
+  RRset and signature. `dnssec::cache::authenticated_negative_ttl` combines
+  the SOA limits with supplied proof and chain lifetimes; validating those
+  inputs and applying local cache policy remain the caller's responsibility.
   A `SignatureVerifier` trait allows
   alternative implementations; the `dnssec-ring` backend verifies RSA/SHA-256,
   RSA/SHA-512, Ed25519 and ECDSA P-256/P-384

@@ -3,6 +3,8 @@
 //! DNSKEY, DS, RRSIG and NSEC records remain `RData::Unknown` in the message
 //! model. The views retain raw data and own decoded domain names where needed.
 
+/// Cache lifetime calculations for authenticated negative answers.
+pub mod cache;
 /// Runtime-independent signature backend interface and implementations.
 pub mod crypto;
 /// Verification of signed delegation records with an authenticated parent key.
