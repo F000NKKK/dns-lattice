@@ -45,6 +45,9 @@ operating-system dependency.
   `InsecureDelegationProof` checks the exact-owner NSEC unsigned-delegation
   case. `ApexNxdomainProof` handles NXDOMAIN only when the closest encloser
   is the zone apex; general wildcard proofs and NSEC3 are not implemented.
+  `Rrsig::authenticated_ttl` computes the cache limit for an already verified
+  RRset and signature; proof-specific and negative-cache limits remain the
+  caller's responsibility.
   A `SignatureVerifier` trait allows
   alternative implementations; the `dnssec-ring` backend verifies RSA/SHA-256,
   RSA/SHA-512, Ed25519 and ECDSA P-256/P-384

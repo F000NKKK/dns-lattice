@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these helpers do not validate DNSSEC responses or establish trust.
 - RRSIG can construct canonical signed data for typed RRsets and raw DS,
   DNSKEY or NSEC RRsets. Other raw types are rejected until supported explicitly.
+- `Rrsig::authenticated_ttl` calculates the RFC 4035 cache limit for an
+  already authenticated RRset and signature; proof and cache policy may
+  impose shorter limits.
 - NSEC helpers parse type bitmaps and compare canonical name intervals. These
   operations alone do not prove absence or authenticate records.
 - `NodataProof` checks a signed, exact-owner NSEC for a missing type and

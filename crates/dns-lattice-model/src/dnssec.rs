@@ -239,6 +239,28 @@ impl<'a> Rrsig<'a> {
         duration < (1 << 31) && now.wrapping_sub(self.inception) <= duration
     }
 
+    /// Computes the maximum cache TTL in seconds for an authenticated RRset
+    /// and this particular RRSIG, as specified by RFC 4035 section 5.3.3.
+    ///
+    /// `rrset_ttls` contains the received TTL of every record in the RRset;
+    /// `rrsig_ttl` is the received TTL of the RRSIG used to authenticate it.
+    /// Returns `None` for an empty RRset or an invalid signature time window.
+    /// The caller must first authenticate the RRset and signature, and must
+    /// separately apply any shorter limits imposed by the proof or cache policy.
+    /// This calculation does not verify a signature or authenticate a chain.
+    pub fn authenticated_ttl(&self, now: u32, rrsig_ttl: u32, rrset_ttls: &[u32]) -> Option<u32> {
+        if !self.valid_at(now) {
+            return None;
+        }
+        let rrset_ttl = *rrset_ttls.iter().min()?;
+        Some(
+            rrset_ttl
+                .min(rrsig_ttl)
+                .min(self.original_ttl)
+                .min(self.expiration.wrapping_sub(now)),
+        )
+    }
+
     /// Parses RRSIG RDATA. Returns `None` for an oversized or truncated
     /// record, a malformed name, or a compressed signer name.
     pub fn parse(rdata: &'a [u8]) -> Option<Self> {
@@ -776,6 +798,33 @@ mod tests {
         sig.expiration = 0;
         assert!(sig.valid_at(0));
         assert!(!sig.valid_at(1));
+    }
+
+    #[test]
+    fn authenticated_ttl_respects_every_limit_and_serial_time() {
+        let mut sig = Rrsig {
+            type_covered: 1,
+            algorithm: 15,
+            labels: 0,
+            original_ttl: 80,
+            expiration: 200,
+            inception: 100,
+            key_tag: 0,
+            signer: Name::root(),
+            signature: &[],
+        };
+        assert_eq!(sig.authenticated_ttl(110, 90, &[100, 70]), Some(70));
+        assert_eq!(sig.authenticated_ttl(110, 60, &[100]), Some(60));
+        assert_eq!(sig.authenticated_ttl(110, 100, &[100]), Some(80));
+        assert_eq!(sig.authenticated_ttl(190, 100, &[100]), Some(10));
+        assert_eq!(sig.authenticated_ttl(200, 100, &[100]), Some(0));
+        assert_eq!(sig.authenticated_ttl(201, 100, &[100]), None);
+        assert_eq!(sig.authenticated_ttl(110, 100, &[]), None);
+        sig.inception = u32::MAX - 2;
+        sig.expiration = 2;
+        assert_eq!(sig.authenticated_ttl(u32::MAX, 100, &[100]), Some(3));
+        assert_eq!(sig.authenticated_ttl(0, 100, &[0]), Some(0));
+        assert_eq!(sig.authenticated_ttl(3, 100, &[100]), None);
     }
 
     #[test]
