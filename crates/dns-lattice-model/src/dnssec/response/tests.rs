@@ -88,6 +88,38 @@ fn verifies_a_wire_response_and_rejects_mismatches_and_forgery() {
         )
     };
     assert_eq!(verify(&wire), Ok(10));
+    assert_eq!(
+        verify_direct_positive_with_chain_ttl(
+            &wire,
+            &question,
+            &zone,
+            &key,
+            Class::In,
+            &[],
+            &[],
+            &[],
+            &RingVerifier,
+            10
+        ),
+        Ok(10)
+    );
+    assert_eq!(
+        verify_direct_positive_with_chain_ttl(
+            &wire,
+            &question,
+            &zone,
+            &key,
+            Class::In,
+            &[],
+            &[DelegationSignatureTtls { ds: 1, dnskey: 1 }],
+            &[],
+            &RingVerifier,
+            10
+        ),
+        Err(PositiveResponseError::ChainTtl(
+            ChainTtlError::SignatureCount
+        ))
+    );
     let mut invalid = wire.clone();
     invalid.header.truncated = true;
     assert_eq!(

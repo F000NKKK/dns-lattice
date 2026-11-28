@@ -34,6 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `verify_direct_positive` checks the header, question, complete direct answer
   RRset and a signature against a supplied chain; chain TTL and authority remain
   the caller's responsibility.
+- `verify_direct_positive_with_chain_ttl` also bounds the verified answer by
+  caller-supplied signature TTLs for every authenticated chain step.
 - `Rrsig::authenticated_ttl` calculates the RFC 4035 cache limit for an
   already authenticated RRset and signature; proof and cache policy may
   impose shorter limits.

@@ -2,6 +2,7 @@
 
 use super::{
     Dnskey, Rrsig,
+    cache::{ChainTtlError, DelegationSignatureTtls, authenticated_chain_ttl},
     crypto::{DsDigest, SignatureVerifier},
     delegation::{DelegationProof, PositiveAnswerError, PositiveAnswerProof},
 };
@@ -16,6 +17,42 @@ pub enum PositiveResponseError {
     NoSignature,
     /// All supplied signatures failed authentication.
     Authentication(PositiveAnswerError),
+    /// Signature TTL metadata was incomplete or a chain lifetime was invalid.
+    ChainTtl(ChainTtlError),
+}
+
+/// Verifies a direct positive answer and bounds its TTL by the supplied
+/// authenticated DS/DNSKEY chain. The signature TTLs must correspond to the
+/// exact proofs and be measured at the same instant as the response TTLs.
+/// Trust-anchor lifetime, local cache policy, zone authority, and the
+/// authority/additional sections remain the caller's responsibility.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_direct_positive_with_chain_ttl(
+    response: &Message,
+    question: &Question,
+    anchor_zone: &Name,
+    anchor_key: &Dnskey<'_>,
+    anchor_class: Class,
+    chain: &[DelegationProof<'_>],
+    signature_ttls: &[DelegationSignatureTtls],
+    digests: &[&dyn DsDigest],
+    verifier: &(impl SignatureVerifier + ?Sized),
+    now: u32,
+) -> Result<u32, PositiveResponseError> {
+    let answer_ttl = verify_direct_positive(
+        response,
+        question,
+        anchor_zone,
+        anchor_key,
+        anchor_class,
+        chain,
+        digests,
+        verifier,
+        now,
+    )?;
+    let chain_ttl = authenticated_chain_ttl(chain, signature_ttls, now)
+        .map_err(PositiveResponseError::ChainTtl)?;
+    Ok(chain_ttl.map_or(answer_ttl, |ttl| ttl.min(answer_ttl)))
 }
 impl std::fmt::Display for PositiveResponseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

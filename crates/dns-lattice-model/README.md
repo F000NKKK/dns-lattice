@@ -62,6 +62,8 @@ operating-system dependency.
   `dnssec::response::verify_direct_positive` validates a strict direct positive
   response against supplied proof material; it does not authenticate authority
   or additional sections or calculate the complete trust-chain cache lifetime.
+  `verify_direct_positive_with_chain_ttl` also applies supplied chain signature
+  TTLs; the trust-anchor lifetime and local policy remain caller responsibilities.
   `Rrsig::authenticated_ttl` computes the cache limit for an already verified
   RRset and signature. `dnssec::cache::authenticated_negative_ttl` combines
   the SOA limits with supplied proof and chain lifetimes; validating those
