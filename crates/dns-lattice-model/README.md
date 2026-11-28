@@ -66,7 +66,8 @@ operating-system dependency.
   `verify_positive_chain` checks a caller-supplied sequence from a trusted
   DNSKEY, without discovering records or validating the final answer.
   `PositiveAnswerProof` additionally checks a directly answered, non-wildcard
-  RRset. The caller must establish zone cuts and the final zone's authority;
+  RRset. An empty chain uses the trusted anchor key directly, including for
+  NSEC proofs. The caller must establish zone cuts and the final zone's authority;
   negative answers, wildcard proofs, alias chains and cache lifetimes remain
   outside this helper.
 - ✅ **`edns`**: EDNS(0) parameters (`Edns`, `EdnsOption`) read and written

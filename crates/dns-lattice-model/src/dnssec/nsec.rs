@@ -247,8 +247,7 @@ impl NodataProof<'_> {
         let zone = self
             .chain
             .last()
-            .expect("verified chain is nonempty")
-            .child_zone;
+            .map_or(anchor_zone, |last| last.child_zone);
         if !nsec.next_name().ends_with(zone) {
             return Err(NodataError::InvalidNsec);
         }
@@ -319,8 +318,7 @@ impl InsecureDelegationProof<'_> {
             .nsec
             .chain
             .last()
-            .expect("verified chain is nonempty")
-            .child_zone;
+            .map_or(anchor_zone, |last| last.child_zone);
         if self.nsec.query_name == parent {
             return Err(InsecureDelegationError::InvalidQuery);
         }
@@ -413,14 +411,12 @@ impl ApexNxdomainProof<'_> {
             .next_closer
             .chain
             .last()
-            .expect("verified chain is nonempty")
-            .child_zone;
+            .map_or(anchor_zone, |last| last.child_zone);
         let other_zone = self
             .wildcard
             .chain
             .last()
-            .expect("verified chain is nonempty")
-            .child_zone;
+            .map_or(anchor_zone, |last| last.child_zone);
         if zone != other_zone
             || !self.query_name.ends_with(zone)
             || self.query_name.label_count() <= zone.label_count()

@@ -269,7 +269,8 @@ pub fn verify_positive_chain(
 /// requested name and type. Wildcard answers are intentionally unsupported.
 #[derive(Clone, Copy)]
 pub struct PositiveAnswerProof<'a> {
-    /// Supplied positive delegations from the anchor to the signing zone.
+    /// Positive delegations from the anchor to the signing zone. Empty means
+    /// the supplied anchor key itself signs the answer.
     pub chain: &'a [DelegationProof<'a>],
     /// Exact name requested by the client.
     pub query_name: &'a Name,
@@ -323,28 +324,54 @@ impl PositiveAnswerProof<'_> {
         verifier: &(impl SignatureVerifier + ?Sized),
         now: u32,
     ) -> Result<(), PositiveAnswerError> {
-        verify_positive_chain(
-            anchor_zone,
-            anchor_key,
-            anchor_class,
-            self.chain,
-            digests,
-            verifier,
-            now,
-        )
-        .map_err(PositiveAnswerError::Chain)?;
+        if self.chain.is_empty() {
+            if !digests.is_empty() {
+                return Err(PositiveAnswerError::Chain(ChainError::DigestCount));
+            }
+        } else {
+            verify_positive_chain(
+                anchor_zone,
+                anchor_key,
+                anchor_class,
+                self.chain,
+                digests,
+                verifier,
+                now,
+            )
+            .map_err(PositiveAnswerError::Chain)?;
+        }
         if self.rrset.is_empty() || self.signature.type_covered != self.query_type.to_u16() {
             return Err(PositiveAnswerError::InvalidAnswer);
         }
         if usize::from(self.signature.labels) != self.query_name.label_count() {
             return Err(PositiveAnswerError::WildcardUnsupported);
         }
-        // A successful chain has at least one step.
-        let last = self.chain.last().expect("verified chain is nonempty");
-        if self.signature.signer != *last.child_zone || !self.query_name.ends_with(last.child_zone)
-        {
+        let zone = self
+            .chain
+            .last()
+            .map_or(anchor_zone, |last| last.child_zone);
+        if self.signature.signer != *zone || !self.query_name.ends_with(zone) {
             return Err(PositiveAnswerError::WrongSigner);
         }
+        let Some(last) = self.chain.last() else {
+            if anchor_key.algorithm() != self.signature.algorithm
+                || anchor_key.key_tag() != Some(self.signature.key_tag)
+            {
+                return Err(PositiveAnswerError::NoMatchingKey);
+            }
+            return self
+                .signature
+                .verify_at(
+                    verifier,
+                    zone,
+                    anchor_key,
+                    self.query_name,
+                    anchor_class,
+                    self.rrset,
+                    now,
+                )
+                .map_err(PositiveAnswerError::Signature);
+        };
         let mut last_error = None;
         for rr in last.dnskey_rrset {
             let RData::Unknown { rtype: 48, data } = &rr.rdata else {
@@ -666,6 +693,22 @@ mod tests {
             answer.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
             Ok(())
         );
+        let direct = PositiveAnswerProof {
+            chain: &[],
+            ..answer
+        };
+        assert_eq!(
+            direct.verify(&grand, &grand_key, Class::In, &[], &RingVerifier, 10),
+            Ok(())
+        );
+        assert_eq!(
+            direct.verify(&grand, &parent_key, Class::In, &[], &RingVerifier, 10),
+            Err(PositiveAnswerError::NoMatchingKey)
+        );
+        assert_eq!(
+            direct.verify(&grand, &grand_key, Class::In, &digests, &RingVerifier, 10),
+            Err(PositiveAnswerError::Chain(ChainError::DigestCount))
+        );
         let mut changed_answer = answer_rr.clone();
         changed_answer[0].rdata = RData::A(std::net::Ipv4Addr::new(192, 0, 2, 2));
         let forged = PositiveAnswerProof {
@@ -783,6 +826,14 @@ mod tests {
             nodata.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
             Ok(())
         );
+        let direct_nodata = super::super::nsec::NodataProof {
+            chain: &[],
+            ..nodata
+        };
+        assert_eq!(
+            direct_nodata.verify(&grand, &grand_key, Class::In, &[], &RingVerifier, 10),
+            Ok(())
+        );
         let present = super::super::nsec::NodataProof {
             query_type: RecordType::A,
             ..nodata
@@ -866,6 +917,21 @@ mod tests {
                 &parent_key,
                 Class::In,
                 &digests,
+                &RingVerifier,
+                10
+            ),
+            Ok(())
+        );
+        let direct_ds = super::super::nsec::NodataProof {
+            chain: &[],
+            ..ds_query
+        };
+        assert_eq!(
+            InsecureDelegationProof { nsec: direct_ds }.verify(
+                &grand,
+                &grand_key,
+                Class::In,
+                &[],
                 &RingVerifier,
                 10
             ),
@@ -1044,6 +1110,19 @@ mod tests {
         };
         assert_eq!(
             nx.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Ok(())
+        );
+        let direct_nsec = super::super::nsec::NodataProof {
+            chain: &[],
+            ..apex_nsec
+        };
+        let direct_nx = ApexNxdomainProof {
+            query_name: &missing_name,
+            next_closer: direct_nsec,
+            wildcard: direct_nsec,
+        };
+        assert_eq!(
+            direct_nx.verify(&grand, &grand_key, Class::In, &[], &RingVerifier, 10),
             Ok(())
         );
         let outside = Name::from_ascii("elsewhere.invalid").unwrap();
