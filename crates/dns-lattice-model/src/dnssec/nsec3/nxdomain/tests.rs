@@ -2,6 +2,82 @@ use super::*;
 use crate::dnssec::crypto::RingVerifier;
 use ring::signature::{Ed25519KeyPair, KeyPair};
 
+#[test]
+fn verifies_real_sha1_hashes_and_signed_self_loop() {
+    use crate::dnssec::nsec3::hash::RingSha1;
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[11; 32]).unwrap();
+    let mut wire = vec![1, 1, 3, 15];
+    wire.extend_from_slice(pair.public_key().as_ref());
+    let key = Dnskey::parse(&wire).unwrap();
+    let zone = Name::from_ascii("example").unwrap();
+    let missing = Name::from_ascii("absent.example").unwrap();
+    let owner = Name::from_ascii("0p9mhaveqvm6t7vbl5lop2u3t2rp3tom.example").unwrap();
+    let mut data = vec![1, 0, 0, 12, 4, 0xaa, 0xbb, 0xcc, 0xdd, 20];
+    data.extend_from_slice(&[
+        0x06, 0x53, 0x68, 0xab, 0xee, 0xd7, 0xec, 0x6e, 0x9f, 0xeb, 0xa9, 0x6b, 0x8c, 0x8b, 0xc3,
+        0xe8, 0xb7, 0x91, 0xf7, 0x16,
+    ]);
+    data.extend_from_slice(&[0, 1, 0x22]);
+    let rrset = [ResourceRecord {
+        name: owner.clone(),
+        rtype: RecordType::Other(50),
+        class: Class::In,
+        ttl: 30,
+        rdata: RData::Unknown { rtype: 50, data },
+    }];
+    let mut sig = Rrsig {
+        type_covered: 50,
+        algorithm: 15,
+        labels: 2,
+        original_ttl: 30,
+        expiration: 20,
+        inception: 10,
+        key_tag: key.key_tag().unwrap(),
+        signer: zone.clone(),
+        signature: &[],
+    };
+    let signature = pair.sign(&sig.signed_data(&owner, Class::In, &rrset).unwrap());
+    sig.signature = signature.as_ref();
+    let nsec = SignedNsec3 {
+        chain: &[],
+        rrset: &rrset,
+        signature: &sig,
+    };
+    let proof = Nsec3NxdomainProof {
+        query_name: &missing,
+        closest_encloser: &zone,
+        encloser: nsec,
+        next_closer: nsec,
+        wildcard: nsec,
+    };
+    assert_eq!(
+        proof.verify(
+            &zone,
+            &key,
+            Class::In,
+            &[],
+            &RingVerifier,
+            &RingSha1,
+            12,
+            10
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        proof.verify(
+            &zone,
+            &key,
+            Class::In,
+            &[],
+            &RingVerifier,
+            &RingSha1,
+            11,
+            10
+        ),
+        Err(Nsec3NxdomainError::Hash(Nsec3HashError::IterationLimit))
+    );
+}
+
 struct TestHasher;
 impl Nsec3Hasher for TestHasher {
     fn algorithm(&self) -> u8 {
