@@ -48,24 +48,8 @@ impl<'a> Nsec<'a> {
         let next = crate::message::decode_name(data, &mut name_pos).ok()?;
         debug_assert_eq!(cursor, name_pos);
         let bitmap = data.get(cursor..)?;
-        if bitmap.is_empty() {
+        if !super::type_bitmap::valid(bitmap, false) {
             return None;
-        }
-        let mut offset = 0;
-        let mut previous = None;
-        while offset < bitmap.len() {
-            let window = *bitmap.get(offset)?;
-            let length = usize::from(*bitmap.get(offset + 1)?);
-            if !(1..=32).contains(&length) || previous.is_some_and(|last| window <= last) {
-                return None;
-            }
-            let end = offset.checked_add(2 + length)?;
-            let bytes = bitmap.get(offset + 2..end)?;
-            if bytes.last().copied() == Some(0) {
-                return None;
-            }
-            previous = Some(window);
-            offset = end;
         }
         Some(Self { next, bitmap })
     }
@@ -77,23 +61,7 @@ impl<'a> Nsec<'a> {
 
     /// Whether the record's bitmap contains the numeric RR type.
     pub fn contains_type(&self, rtype: u16) -> bool {
-        let target = (rtype >> 8) as u8;
-        let low = usize::from(rtype & 255);
-        let mut offset = 0;
-        while offset < self.bitmap.len() {
-            let window = self.bitmap[offset];
-            let length = usize::from(self.bitmap[offset + 1]);
-            if window == target {
-                return self.bitmap[offset + 2..offset + 2 + length]
-                    .get(low / 8)
-                    .is_some_and(|byte| byte & (0x80 >> (low % 8)) != 0);
-            }
-            if window > target {
-                return false;
-            }
-            offset += 2 + length;
-        }
-        false
+        super::type_bitmap::contains(self.bitmap, rtype)
     }
 
     /// Tests the open canonical interval from `owner` to the next name,

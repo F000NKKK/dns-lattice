@@ -189,6 +189,8 @@ are not validated by this helper.
 NSEC parsing checks uncompressed next names and ordered type bitmaps;
 interval comparison does not by itself prove nonexistence. Signed NSEC RDATA
 retains the next-name case as specified by RFC 6840 section 5.1.
+NSEC3 parsing shares bitmap validation and accepts empty bitmaps for empty
+nonterminals. It does not perform hashing or validate NSEC3 proofs.
 `NodataProof` verifies the exact-owner signed NSEC case after a supplied
 positive chain and rejects possible delegation points. It does not verify
 NXDOMAIN, NSEC3, wildcard proofs or response-level negative caching.

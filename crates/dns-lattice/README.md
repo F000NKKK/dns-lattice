@@ -292,7 +292,7 @@ Unreleased NSEC helpers parse bitmaps and compare canonical name ranges.
 `InsecureDelegationProof` checks exact-owner NSEC unsigned delegation.
 `ApexNxdomainProof` checks the restricted apex-closest-encloser NXDOMAIN case;
 `EncloserNxdomainProof` supports an existing ancestor authenticated by NSEC;
-general wildcard proofs and NSEC3 are not implemented.
+NSEC3 RDATA can be parsed, but general wildcard and NSEC3 proofs are not implemented.
 
 **Documentation:** [API reference](https://docs.rs/dns-lattice) •
 [project](https://github.com/F000NKKK/dns-lattice) •

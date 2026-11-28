@@ -1,7 +1,7 @@
 //! DNSSEC wire-record and limited proof helpers. These do not implement a
 //! complete DNSSEC response validator or establish zone authority on their own.
 //!
-//! DNSKEY, DS, RRSIG and NSEC records remain `RData::Unknown` in the message
+//! DNSKEY, DS, RRSIG, NSEC and NSEC3 remain `RData::Unknown` in the message
 //! model. The views retain raw data and own decoded domain names where needed.
 
 /// Cache lifetime calculations for authenticated negative answers.
@@ -12,6 +12,9 @@ pub mod crypto;
 pub mod delegation;
 /// NSEC record parsing and canonical name-range helpers.
 pub mod nsec;
+/// NSEC3 wire-record parsing; parsing does not authenticate denial proofs.
+pub mod nsec3;
+mod type_bitmap;
 
 use crypto::{CryptoError, DsDigest, SignatureVerifier};
 
@@ -310,7 +313,7 @@ impl<'a> Rrsig<'a> {
     /// record must match them and the covered type. The method reconstructs
     /// wildcard owners, uses the original TTL, sorts canonical RDATA, and
     /// removes duplicate records. It supports the model's typed RDATA and
-    /// raw DS/DNSKEY/NSEC records; other raw types are rejected because their
+    /// raw DS/DNSKEY/NSEC/NSEC3 records; other raw types are rejected because their
     /// canonical form may require type-specific processing. This method does
     /// not check signature time, signer authority, or cryptography.
     pub fn signed_data(
@@ -518,6 +521,10 @@ fn canonical_rdata(rdata: &RData, output: &mut Vec<u8>) -> Result<(), CanonicalE
             // RFC 6840 section 5.1 keeps the original case of the NSEC next
             // name; validate the uncompressed form and retain its bytes.
             nsec::Nsec::parse(data).ok_or(CanonicalError::InvalidRecord)?;
+            output.extend_from_slice(data);
+        }
+        RData::Unknown { rtype: 50, data } => {
+            nsec3::Nsec3::parse(data).ok_or(CanonicalError::InvalidRecord)?;
             output.extend_from_slice(data);
         }
         RData::Unknown { .. } => return Err(CanonicalError::UnsupportedType),

@@ -42,14 +42,15 @@ operating-system dependency.
   parse their respective RDATA, including DNSKEY key-tag calculation. The
   `DsDigest` trait supports pluggable DS matching; optional `dnssec-sha2`
   provides SHA-256 and SHA-384. `Rrsig::signed_data` canonicalizes supported RRsets; raw types
-  other than DS, DNSKEY and NSEC are rejected. `dnssec::nsec` parses NSEC
+  other than DS, DNSKEY, NSEC and NSEC3 are rejected. `dnssec::nsec` parses NSEC
   bitmaps and compares name intervals. `NodataProof` verifies a narrow
   exact-owner NSEC NODATA case with a supplied positive chain.
   `InsecureDelegationProof` checks the exact-owner NSEC unsigned-delegation
   case. `ApexNxdomainProof` handles NXDOMAIN only when the closest encloser
   is the zone apex. `EncloserNxdomainProof` also accepts a closest encloser
   authenticated by its own NSEC; empty nonterminals, general wildcard proofs
-  and NSEC3 are not implemented.
+  and NSEC3 proof validation are not implemented. `dnssec::nsec3` parses
+  RDATA, including empty type bitmaps; it does not hash names or establish trust.
   `Rrsig::authenticated_ttl` computes the cache limit for an already verified
   RRset and signature. `dnssec::cache::authenticated_negative_ttl` combines
   the SOA limits with supplied proof and chain lifetimes; validating those
