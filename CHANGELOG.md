@@ -13,8 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A pluggable `DsDigest` interface supports optional SHA-256 and SHA-384 DS
   digests through `dnssec-sha2`;
   these helpers do not validate DNSSEC responses or establish trust.
-- RRSIG can construct canonical signed data for typed RRsets and raw DS or
-  DNSKEY RRsets. Other raw types are rejected until supported explicitly.
+- RRSIG can construct canonical signed data for typed RRsets and raw DS,
+  DNSKEY or NSEC RRsets. Other raw types are rejected until supported explicitly.
+- NSEC helpers parse type bitmaps and compare canonical name intervals. These
+  operations alone do not prove absence or authenticate records.
 - RRSIG verification uses a pluggable `SignatureVerifier`; the optional
   `dnssec-ring` backend supports RSA/SHA-256, RSA/SHA-512, Ed25519 and ECDSA
   P-256/P-384. RSA verification accepts 1024–8192-bit moduli. `verify_at` also checks signature

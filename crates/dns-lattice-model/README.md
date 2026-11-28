@@ -39,7 +39,9 @@ operating-system dependency.
   parse their respective RDATA, including DNSKEY key-tag calculation. The
   `DsDigest` trait supports pluggable DS matching; optional `dnssec-sha2`
   provides SHA-256 and SHA-384. `Rrsig::signed_data` canonicalizes supported RRsets; raw types
-  other than DS and DNSKEY are rejected. A `SignatureVerifier` trait allows
+  other than DS, DNSKEY and NSEC are rejected. `dnssec::nsec` parses NSEC
+  bitmaps and compares name intervals but does not authenticate denial proofs.
+  A `SignatureVerifier` trait allows
   alternative implementations; the `dnssec-ring` backend verifies RSA/SHA-256,
   RSA/SHA-512, Ed25519 and ECDSA P-256/P-384
   signatures, with optional validity-period checking.

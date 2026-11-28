@@ -1,13 +1,14 @@
 //! DNSSEC wire-record helpers. These helpers do not validate DNS answers.
 //!
-//! DNSKEY, DS and RRSIG records are still represented by `RData::Unknown` in the
-//! message model. These borrowed views allow callers to inspect their RDATA
-//! without altering the existing wire representation or allocating.
+//! DNSKEY, DS, RRSIG and NSEC records remain `RData::Unknown` in the message
+//! model. The views retain raw data and own decoded domain names where needed.
 
 /// Runtime-independent signature backend interface and implementations.
 pub mod crypto;
 /// Verification of signed delegation records with an authenticated parent key.
 pub mod delegation;
+/// NSEC record parsing and canonical name-range helpers.
+pub mod nsec;
 
 use crypto::{CryptoError, DsDigest, SignatureVerifier};
 
@@ -284,7 +285,7 @@ impl<'a> Rrsig<'a> {
     /// record must match them and the covered type. The method reconstructs
     /// wildcard owners, uses the original TTL, sorts canonical RDATA, and
     /// removes duplicate records. It supports the model's typed RDATA and
-    /// raw DS/DNSKEY records; other raw types are rejected because their
+    /// raw DS/DNSKEY/NSEC records; other raw types are rejected because their
     /// canonical form may require type-specific processing. This method does
     /// not check signature time, signer authority, or cryptography.
     pub fn signed_data(
@@ -488,6 +489,12 @@ fn canonical_rdata(rdata: &RData, output: &mut Vec<u8>) -> Result<(), CanonicalE
             rtype: 43 | 48,
             data,
         } => output.extend_from_slice(data),
+        RData::Unknown { rtype: 47, data } => {
+            // RFC 6840 section 5.1 keeps the original case of the NSEC next
+            // name; validate the uncompressed form and retain its bytes.
+            nsec::Nsec::parse(data).ok_or(CanonicalError::InvalidRecord)?;
+            output.extend_from_slice(data);
+        }
         RData::Unknown { .. } => return Err(CanonicalError::UnsupportedType),
         other => other
             .encode(output)
@@ -855,6 +862,39 @@ mod tests {
             ttl: 5,
             rdata: RData::Unknown {
                 rtype: 47,
+                data: vec![0],
+            },
+        };
+        assert_eq!(
+            sig.signed_data(&owner, Class::In, &[unknown]),
+            Err(CanonicalError::InvalidRecord)
+        );
+        let raw = vec![
+            1, b'Z', 7, b'E', b'x', b'a', b'm', b'p', b'l', b'e', 0, 0, 1, 0x40,
+        ];
+        let nsec = ResourceRecord {
+            name: owner.clone(),
+            rtype: RecordType::Other(47),
+            class: Class::In,
+            ttl: 5,
+            rdata: RData::Unknown {
+                rtype: 47,
+                data: raw.clone(),
+            },
+        };
+        assert!(
+            sig.signed_data(&owner, Class::In, &[nsec])
+                .unwrap()
+                .ends_with(&raw)
+        );
+        sig.type_covered = 99;
+        let unknown = ResourceRecord {
+            name: owner.clone(),
+            rtype: RecordType::Other(99),
+            class: Class::In,
+            ttl: 5,
+            rdata: RData::Unknown {
+                rtype: 99,
                 data: vec![0],
             },
         };

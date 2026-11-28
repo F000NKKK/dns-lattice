@@ -184,6 +184,9 @@ or the final answer.
 the final DNSKEY RRset. The caller must establish zone authority and cuts;
 negative answers, wildcard denial proofs, alias chains and cache lifetimes
 are not validated by this helper.
+NSEC parsing checks uncompressed next names and ordered type bitmaps;
+interval comparison does not by itself prove nonexistence. Signed NSEC RDATA
+retains the next-name case as specified by RFC 6840 section 5.1.
 
 `dns-lattice-model` owns the protocol/domain types used throughout the engine:
 
