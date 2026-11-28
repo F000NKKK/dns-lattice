@@ -999,6 +999,117 @@ mod tests {
             ),
             Err(InsecureDelegationError::InvalidBitmap)
         );
+        // Both names are covered by one signed NSEC from the zone apex to z.
+        let missing_name = Name::from_ascii("m.sub.child.example.com").unwrap();
+        let next_name = Name::from_ascii("z.sub.child.example.com").unwrap();
+        let mut apex_wire = Vec::new();
+        crate::message::encode_name(&next_name, &mut apex_wire).unwrap();
+        apex_wire.extend_from_slice(&[0, 6, 0x22, 0, 0, 0, 0, 3]);
+        let apex_rr = [ResourceRecord {
+            name: grand.clone(),
+            rtype: RecordType::Other(47),
+            class: Class::In,
+            ttl: 100,
+            rdata: RData::Unknown {
+                rtype: 47,
+                data: apex_wire,
+            },
+        }];
+        let mut apex_sig = Rrsig {
+            type_covered: 47,
+            algorithm: 15,
+            labels: 4,
+            original_ttl: 100,
+            expiration: 20,
+            inception: 10,
+            key_tag: grand_key.key_tag().unwrap(),
+            signer: grand.clone(),
+            signature: &[],
+        };
+        let apex_bytes =
+            grand_pair.sign(&apex_sig.signed_data(&grand, Class::In, &apex_rr).unwrap());
+        apex_sig.signature = apex_bytes.as_ref();
+        let apex_nsec = super::super::nsec::NodataProof {
+            chain: &chain,
+            query_name: &grand,
+            query_type: RecordType::Other(47),
+            nsec_rrset: &apex_rr,
+            signature: &apex_sig,
+        };
+        use super::super::nsec::{ApexNxdomainError, ApexNxdomainProof};
+        let nx = ApexNxdomainProof {
+            query_name: &missing_name,
+            next_closer: apex_nsec,
+            wildcard: apex_nsec,
+        };
+        assert_eq!(
+            nx.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Ok(())
+        );
+        let outside = Name::from_ascii("elsewhere.invalid").unwrap();
+        let outside_proof = ApexNxdomainProof {
+            query_name: &outside,
+            ..nx
+        };
+        assert_eq!(
+            outside_proof.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(ApexNxdomainError::InvalidInput)
+        );
+        let later_owner = Name::from_ascii("a.sub.child.example.com").unwrap();
+        let mut later_rr = apex_rr.clone();
+        later_rr[0].name = later_owner.clone();
+        let mut later_sig = apex_sig.clone();
+        later_sig.labels = 5;
+        let later_bytes = grand_pair.sign(
+            &later_sig
+                .signed_data(&later_owner, Class::In, &later_rr)
+                .unwrap(),
+        );
+        later_sig.signature = later_bytes.as_ref();
+        let later_nsec = super::super::nsec::NodataProof {
+            query_name: &later_owner,
+            nsec_rrset: &later_rr,
+            signature: &later_sig,
+            ..apex_nsec
+        };
+        let missing_wildcard = ApexNxdomainProof {
+            query_name: &missing_name,
+            next_closer: apex_nsec,
+            wildcard: later_nsec,
+        };
+        assert_eq!(
+            missing_wildcard.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(ApexNxdomainError::NotCovered)
+        );
+        let mut ent_rr = apex_rr.clone();
+        let mut ent_wire = Vec::new();
+        crate::message::encode_name(
+            &Name::from_ascii("kid.m.sub.child.example.com").unwrap(),
+            &mut ent_wire,
+        )
+        .unwrap();
+        ent_wire.extend_from_slice(&[0, 6, 0x22, 0, 0, 0, 0, 3]);
+        ent_rr[0].rdata = RData::Unknown {
+            rtype: 47,
+            data: ent_wire,
+        };
+        let mut ent_sig = apex_sig.clone();
+        let ent_bytes = grand_pair.sign(&ent_sig.signed_data(&grand, Class::In, &ent_rr).unwrap());
+        ent_sig.signature = ent_bytes.as_ref();
+        let ent_nsec = super::super::nsec::NodataProof {
+            nsec_rrset: &ent_rr,
+            signature: &ent_sig,
+            ..apex_nsec
+        };
+        let ent = ApexNxdomainProof {
+            query_name: &missing_name,
+            next_closer: ent_nsec,
+            wildcard: ent_nsec,
+        };
+        assert_eq!(
+            ent.verify(&parent, &parent_key, Class::In, &digests, &RingVerifier, 10),
+            Err(ApexNxdomainError::EmptyNonterminalUnsupported)
+        );
         assert_eq!(
             proof(&key_set).verify(&RingVerifier, &Sha384Digest, 10),
             Err(DelegationError::NoSupportedDs)

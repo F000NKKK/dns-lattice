@@ -43,7 +43,8 @@ operating-system dependency.
   bitmaps and compares name intervals. `NodataProof` verifies a narrow
   exact-owner NSEC NODATA case with a supplied positive chain.
   `InsecureDelegationProof` checks the exact-owner NSEC unsigned-delegation
-  case. NXDOMAIN, wildcard proofs and NSEC3 are not implemented.
+  case. `ApexNxdomainProof` handles NXDOMAIN only when the closest encloser
+  is the zone apex; general wildcard proofs and NSEC3 are not implemented.
   A `SignatureVerifier` trait allows
   alternative implementations; the `dnssec-ring` backend verifies RSA/SHA-256,
   RSA/SHA-512, Ed25519 and ECDSA P-256/P-384

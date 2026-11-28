@@ -288,7 +288,8 @@ wildcard proofs, alias chains, or cache lifetimes.
 Unreleased NSEC helpers parse bitmaps and compare canonical name ranges.
 `NodataProof` checks the narrow exact-owner signed NSEC case;
 `InsecureDelegationProof` checks exact-owner NSEC unsigned delegation.
-NXDOMAIN, wildcard proofs and NSEC3 are not implemented.
+`ApexNxdomainProof` checks the restricted apex-closest-encloser NXDOMAIN case;
+general wildcard proofs and NSEC3 are not implemented.
 
 **Documentation:** [API reference](https://docs.rs/dns-lattice) •
 [project](https://github.com/F000NKKK/dns-lattice) •
