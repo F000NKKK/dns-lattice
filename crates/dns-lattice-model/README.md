@@ -36,7 +36,8 @@ operating-system dependency.
   `RData`). DNSSEC-specific record types currently remain raw unknown records.
   The published release does not perform DNSSEC validation; unreleased `main`
   includes the limited verification helpers described below.
-  `Header` does not retain the DNSSEC AD and CD flags during wire decoding.
+  The published `Header` does not retain DNSSEC AD and CD flags during wire
+  decoding; unreleased `main` preserves them without validating DNSSEC.
 - **Unreleased `main`:** `dnssec::Dnskey`, `dnssec::Ds` and `dnssec::Rrsig`
   parse their respective RDATA, including DNSKEY key-tag calculation. The
   `DsDigest` trait supports pluggable DS matching; optional `dnssec-sha2`

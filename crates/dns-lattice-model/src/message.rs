@@ -231,6 +231,11 @@ pub struct Header {
     pub recursion_desired: bool,
     /// Whether the server supports recursive resolution.
     pub recursion_available: bool,
+    /// The sender asserts that the relevant answer data was authenticated.
+    /// This flag alone does not establish trust in the sender or the data.
+    pub authenticated_data: bool,
+    /// The client requests that the upstream not enforce DNSSEC validation.
+    pub checking_disabled: bool,
     /// The response status.
     pub rcode: Rcode,
 }
@@ -398,6 +403,8 @@ impl Message {
     ///         truncated: false,
     ///         recursion_desired: true,
     ///         recursion_available: false,
+    ///         authenticated_data: false,
+    ///         checking_disabled: false,
     ///         rcode: Rcode::NoError,
     ///     },
     ///     questions: vec![],
@@ -441,6 +448,8 @@ fn decode_header(buf: &[u8], pos: &mut usize) -> Result<(Header, u16, u16, u16, 
         truncated: flags & 0x0200 != 0,
         recursion_desired: flags & 0x0100 != 0,
         recursion_available: flags & 0x0080 != 0,
+        authenticated_data: flags & 0x0020 != 0,
+        checking_disabled: flags & 0x0010 != 0,
         rcode: Rcode::from_u8((flags & 0x0F) as u8),
     };
     Ok((header, qdcount, ancount, nscount, arcount))
@@ -463,6 +472,12 @@ fn encode_header(header: &Header, counts: (u16, u16, u16, u16), buf: &mut Vec<u8
     }
     if header.recursion_available {
         flags |= 0x0080;
+    }
+    if header.authenticated_data {
+        flags |= 0x0020;
+    }
+    if header.checking_disabled {
+        flags |= 0x0010;
     }
     flags |= header.rcode.to_u8() as u16;
 
@@ -653,7 +668,29 @@ mod tests {
             truncated: false,
             recursion_desired: true,
             recursion_available: true,
+            authenticated_data: false,
+            checking_disabled: false,
             rcode: Rcode::NoError,
+        }
+    }
+
+    #[test]
+    fn dnssec_header_flags_round_trip_independently() {
+        for (ad, cd, expected) in [
+            (false, false, 0),
+            (true, false, 0x20),
+            (false, true, 0x10),
+            (true, true, 0x30),
+        ] {
+            let mut header = base_header();
+            header.authenticated_data = ad;
+            header.checking_disabled = cd;
+            let mut wire = Vec::new();
+            encode_header(&header, (0, 0, 0, 0), &mut wire);
+            assert_eq!(wire[3] & 0x30, expected);
+            let (decoded, ..) = decode_header(&wire, &mut 0).unwrap();
+            assert_eq!(decoded.authenticated_data, ad);
+            assert_eq!(decoded.checking_disabled, cd);
         }
     }
 

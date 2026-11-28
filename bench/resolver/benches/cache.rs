@@ -61,6 +61,8 @@ impl UpstreamBackend for CountingBackend {
             header: Header {
                 qr: true,
                 recursion_available: true,
+                authenticated_data: false,
+                checking_disabled: false,
                 rcode: Rcode::NoError,
                 ..query.header
             },
@@ -89,6 +91,8 @@ fn query(index: usize) -> Message {
             truncated: false,
             recursion_desired: true,
             recursion_available: false,
+            authenticated_data: false,
+            checking_disabled: false,
             rcode: Rcode::NoError,
         },
         questions: vec![Question {

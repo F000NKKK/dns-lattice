@@ -46,6 +46,8 @@ fn query_for(name: &Name) -> Message {
             truncated: false,
             recursion_desired: true,
             recursion_available: false,
+            authenticated_data: false,
+            checking_disabled: false,
             rcode: Rcode::NoError,
         },
         questions: vec![Question {
@@ -70,6 +72,8 @@ fn answer_for(query: &Message, addr: Ipv4Addr, ttl: u32) -> Result<Message> {
             truncated: false,
             recursion_desired: query.header.recursion_desired,
             recursion_available: true,
+            authenticated_data: false,
+            checking_disabled: false,
             rcode: Rcode::NoError,
         },
         questions: vec![question.clone()],

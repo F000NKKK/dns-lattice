@@ -1293,6 +1293,8 @@ const CACHEABLE_EDNS_OPTIONS: [u16; 4] = [3, 10, 11, 12];
 fn query_uses_cache(query: &Message) -> bool {
     query.questions.len() == 1
         && query.header.opcode == Opcode::Query
+        && !query.header.authenticated_data
+        && !query.header.checking_disabled
         && match query.edns() {
             Ok(Some(edns)) => edns
                 .options()
@@ -1363,6 +1365,7 @@ fn cache_hit_response(query: &Message, cached: &CachedAnswer, now: Instant) -> M
     response.header.id = query.header.id;
     response.header.recursion_desired = query.header.recursion_desired;
     response.header.authoritative = false;
+    response.header.authenticated_data = false;
     response.questions = query.questions.clone();
     for record in ttl_records_mut(&mut response) {
         record.ttl = record.ttl.saturating_sub(elapsed).max(1);
@@ -1467,6 +1470,7 @@ fn fake_ip_ptr_answer(query: &Message, fake_ip: &FakeIpResolverConfig) -> Result
 fn local_response(query: &Message, rcode: Rcode) -> Message {
     let mut header = query.header;
     header.qr = true;
+    header.authenticated_data = false;
     header.rcode = rcode;
     Message {
         header,
@@ -1586,6 +1590,7 @@ fn stale_response(query: &Message, entry: &CachedAnswer, reply_ttl: u32) -> Mess
     response.header.id = query.header.id;
     response.header.recursion_desired = query.header.recursion_desired;
     response.header.authoritative = false;
+    response.header.authenticated_data = false;
     response.questions = query.questions.clone();
     for record in ttl_records_mut(&mut response) {
         record.ttl = reply_ttl;
@@ -1922,6 +1927,8 @@ mod tests {
                 truncated: false,
                 recursion_desired: true,
                 recursion_available: false,
+                authenticated_data: false,
+                checking_disabled: false,
                 rcode: Rcode::NoError,
             },
             questions: vec![Question {
@@ -5225,6 +5232,40 @@ mod tests {
         malformed.additionals.push(opt);
         assert!(malformed.edns().is_err());
         assert!(query_uses_cache(&malformed), "unchanged 1.1 behaviour");
+    }
+
+    #[test]
+    fn dnssec_header_requests_bypass_cache_and_local_answers_clear_ad() {
+        let mut query = query_for("example.com");
+        query.header.authenticated_data = true;
+        assert!(!query_uses_cache(&query));
+        assert!(
+            !local_response(&query, Rcode::NoError)
+                .header
+                .authenticated_data
+        );
+        query.header.authenticated_data = false;
+        query.header.checking_disabled = true;
+        assert!(!query_uses_cache(&query));
+        assert!(
+            local_response(&query, Rcode::NoError)
+                .header
+                .checking_disabled
+        );
+        let mut answer = local_response(&query, Rcode::NoError);
+        answer.header.authenticated_data = true;
+        let now = Instant::now();
+        let cached = CachedAnswer::new(answer, now, now);
+        assert!(
+            !cache_hit_response(&query, &cached, now)
+                .header
+                .authenticated_data
+        );
+        assert!(
+            !stale_response(&query, &cached, 30)
+                .header
+                .authenticated_data
+        );
     }
 
     #[test]

@@ -1083,6 +1083,7 @@ async fn answer(query: &Message, resolver: &Resolver, edns_max: u16) -> Message 
 fn local_response(query: &Message, rcode: Rcode) -> Message {
     let mut header = query.header;
     header.qr = true;
+    header.authenticated_data = false;
     header.rcode = rcode;
     Message {
         header,
@@ -1118,6 +1119,8 @@ mod tests {
                 truncated: false,
                 recursion_desired: true,
                 recursion_available: false,
+                authenticated_data: false,
+                checking_disabled: false,
                 rcode: Rcode::NoError,
             },
             questions: vec![Question {

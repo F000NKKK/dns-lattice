@@ -745,6 +745,8 @@ mod tests {
                 truncated: false,
                 recursion_desired: true,
                 recursion_available: false,
+                authenticated_data: false,
+                checking_disabled: false,
                 rcode: Rcode::NoError,
             },
             questions: vec![Question {

@@ -251,8 +251,9 @@ effects from its own hook or sink implementation is responsible for those effect
 ## 📌 Status
 
 **Version `1.2.0` is published** on crates.io. Built-in transports and server listeners
-currently require Tokio. DNSSEC validation is not implemented. The message model
-does not preserve DNS header AD and CD flags; EDNS DO does not imply local validation.
+currently require Tokio. DNSSEC validation is not implemented. The published message
+model does not preserve DNS header AD and CD flags; unreleased `main` preserves them.
+Neither EDNS DO nor an upstream AD assertion implies local validation.
 TLS configurations use `aws-lc-rs` by default.
 Executor independence, selectable TLS providers and DNSSEC validation are planned work.
 Breaking public API changes require a major release.

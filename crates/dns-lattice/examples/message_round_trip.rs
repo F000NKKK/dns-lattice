@@ -19,6 +19,8 @@ fn main() {
             truncated: false,
             recursion_desired: true,
             recursion_available: true,
+            authenticated_data: false,
+            checking_disabled: false,
             rcode: Rcode::NoError,
         },
         questions: vec![Question {

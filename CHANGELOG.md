@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Header` preserves DNSSEC AD and CD bits on the wire. Queries carrying
+  either bit bypass the answer cache and request coalescing; local and cached
+  answers clear AD. This does not implement DNSSEC response validation. The
+  new public `Header` fields require a major release of `dns-lattice-model`.
 - Model helpers parse DNSKEY, DS and RRSIG RDATA and calculate DNSKEY key tags.
   A pluggable `DsDigest` interface supports optional SHA-256 and SHA-384 DS
   digests through `dnssec-sha2`;
