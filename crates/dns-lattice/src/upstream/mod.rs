@@ -113,6 +113,9 @@ use tokio::time::{Instant, timeout, timeout_at};
 mod pool;
 #[cfg(feature = "tokio-runtime")]
 pub use pool::{PoolConfig, PoolStats};
+mod http_transport;
+pub use http_transport::{DohResponse, DohTransport, HttpBackend};
+
 mod nameservers;
 pub use nameservers::{NameServerBalancer, NameServerPool, RoundRobin};
 mod datagram;
@@ -198,8 +201,6 @@ pub(crate) enum IdCheck {
     /// The id is not compared. RFC 8484 §4.1 (DoH) and RFC 9250 §4.2.1
     /// (DoQ) set the message id to 0 on the wire, so a conforming server
     /// may answer with an id that differs from the caller's query id.
-    // Only the feature-gated DoH/DoQ backends construct this variant.
-    #[cfg_attr(not(any(feature = "doh", feature = "doq")), allow(dead_code))]
     Ignore,
 }
 

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `HttpBackend` validates DNS-over-HTTPS responses received through a
+  caller-provided `DohTransport`. HTTP connection management, TLS policy,
+  timeouts and bounded body reading are the transport implementation’s responsibility.
+
 - `RawStreamListener` and `TlsAcceptor` accept DNS-over-TLS connections
   without Tokio using caller-supplied TLS configuration. Handshakes have a
   timeout and may be scheduled independently by the application.

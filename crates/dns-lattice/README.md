@@ -42,7 +42,8 @@ modules; flat root aliases are intentionally not exposed:
 - `cache`: `CacheConfig` for the answer cache (memory bound, shard count, TTL limits), passed
   to `ResolverBuilder::cache`;
 - `upstream`: the `UpstreamBackend` trait (implement it for your own transport) and the
-  built-in UDP, TCP, DoT, DoH, DoH3, and DoQ backends;
+  built-in UDP, TCP, DoT, DoH, DoH3, and DoQ backends. `HttpBackend` also accepts
+  a caller-provided `DohTransport` without a Tokio dependency;
 - `server`: `RequestHandler` for runtime-independent handling of UDP and stream messages;
   `DatagramListener` / `StreamListener` and optional `async-io` listeners supply UDP and TCP I/O;
   `RawStreamListener` / `TlsAcceptor` add DNS-over-TLS with `tls-stream`;
