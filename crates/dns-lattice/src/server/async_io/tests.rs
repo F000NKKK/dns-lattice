@@ -117,3 +117,146 @@ fn loopback_with_async_io_executor() {
 fn loopback_with_tokio_executor() {
     run_roundtrip(true);
 }
+
+struct TwoRequestBarrier {
+    count: std::sync::atomic::AtomicUsize,
+    event: event_listener::Event,
+}
+#[async_trait::async_trait]
+impl crate::upstream::UpstreamBackend for TwoRequestBarrier {
+    async fn resolve(&self, query: &Message) -> dns_lattice_core::Result<Message> {
+        use std::sync::atomic::Ordering;
+        let listener = self.event.listen();
+        if self.count.fetch_add(1, Ordering::SeqCst) == 0 {
+            listener.await;
+        } else {
+            self.event.notify(usize::MAX);
+        }
+        let mut response = query.clone();
+        response.header.qr = true;
+        Ok(response)
+    }
+}
+fn concurrent_datagrams(tokio: bool) {
+    use dns_lattice_model::UpstreamGroupId;
+    use std::num::NonZeroUsize;
+    let group = UpstreamGroupId::new("test");
+    let policy = SplitDnsPolicy::builder()
+        .default_group(group.clone())
+        .build();
+    let resolver = Resolver::builder(policy)
+        .backend(
+            group,
+            TwoRequestBarrier {
+                count: std::sync::atomic::AtomicUsize::new(0),
+                event: event_listener::Event::new(),
+            },
+        )
+        .build();
+    let handler = RequestHandler::new(Arc::new(resolver));
+    let socket = AsyncIoDatagramListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = socket.local_addr().unwrap();
+    let shutdown = Arc::new(event_listener::Event::new());
+    let shutdown_task = shutdown.clone();
+    let thread = run_server(tokio, async move {
+        handler
+            .serve_datagrams_until(&socket, NonZeroUsize::new(2).unwrap(), async move {
+                shutdown_task.listen().await;
+            })
+            .await
+            .unwrap();
+    });
+    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    for (id, name) in [(21, "one.example"), (22, "two.example")] {
+        let mut message = Message::decode(&query(id)).unwrap();
+        message.questions[0].name = Name::from_ascii(name).unwrap();
+        client.send_to(&message.encode().unwrap(), address).unwrap();
+    }
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let mut bytes = [0; 512];
+        let (len, _) = client.recv_from(&mut bytes).unwrap();
+        ids.push(Message::decode(&bytes[..len]).unwrap().header.id);
+    }
+    ids.sort_unstable();
+    assert_eq!(ids, [21, 22]);
+    shutdown.notify(usize::MAX);
+    thread.join().unwrap();
+}
+#[test]
+fn concurrent_datagrams_with_async_io_executor() {
+    concurrent_datagrams(false);
+}
+#[test]
+fn concurrent_datagrams_with_tokio_executor() {
+    concurrent_datagrams(true);
+}
+
+struct PendingBackend {
+    started: std::sync::mpsc::Sender<()>,
+    dropped: Arc<std::sync::atomic::AtomicUsize>,
+}
+struct DropCounter(Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for DropCounter {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+#[async_trait::async_trait]
+impl crate::upstream::UpstreamBackend for PendingBackend {
+    async fn resolve(&self, _: &Message) -> dns_lattice_core::Result<Message> {
+        let _guard = DropCounter(self.dropped.clone());
+        self.started.send(()).unwrap();
+        std::future::pending().await
+    }
+}
+#[test]
+fn limit_and_shutdown_cancel_pending_query() {
+    use dns_lattice_model::UpstreamGroupId;
+    use std::{
+        num::NonZeroUsize,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+    };
+    let (started, observed) = mpsc::channel();
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let group = UpstreamGroupId::new("test");
+    let policy = SplitDnsPolicy::builder()
+        .default_group(group.clone())
+        .build();
+    let resolver = Resolver::builder(policy)
+        .backend(
+            group,
+            PendingBackend {
+                started,
+                dropped: dropped.clone(),
+            },
+        )
+        .build();
+    let handler = RequestHandler::new(Arc::new(resolver));
+    let socket = AsyncIoDatagramListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = socket.local_addr().unwrap();
+    let shutdown = Arc::new(event_listener::Event::new());
+    let shutdown_task = shutdown.clone();
+    let thread = run_server(false, async move {
+        handler
+            .serve_datagrams_until(&socket, NonZeroUsize::new(1).unwrap(), async move {
+                shutdown_task.listen().await;
+            })
+            .await
+            .unwrap();
+    });
+    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+    client.send_to(&query(31), address).unwrap();
+    observed.recv_timeout(Duration::from_secs(3)).unwrap();
+    client.send_to(&query(32), address).unwrap();
+    assert!(observed.recv_timeout(Duration::from_millis(100)).is_err());
+    shutdown.notify(usize::MAX);
+    thread.join().unwrap();
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+}

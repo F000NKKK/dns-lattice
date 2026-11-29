@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `RequestHandler::serve_datagrams_until` serves UDP queries concurrently
+  with an explicit in-flight limit and caller-provided shutdown future. It
+  does not spawn tasks and cancels pending work when stopped.
+
 - `HttpBackend` validates DNS-over-HTTPS responses received through a
   caller-provided `DohTransport`. HTTP connection management, TLS policy,
   timeouts and bounded body reading are the transport implementation’s responsibility.
