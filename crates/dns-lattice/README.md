@@ -45,6 +45,7 @@ modules; flat root aliases are intentionally not exposed:
   built-in UDP, TCP, DoT, DoH, DoH3, and DoQ backends;
 - `server`: `RequestHandler` for runtime-independent handling of UDP and stream messages;
   `DatagramListener` / `StreamListener` and optional `async-io` listeners supply UDP and TCP I/O;
+  `RawStreamListener` / `TlsAcceptor` add DNS-over-TLS with `tls-stream`;
   the application controls scheduling and shutdown. `Server` / `ServerBuilder` provide the existing Tokio-based inbound listeners over a shared
   `Arc<Resolver>`, with `serve` and `serve_until`;
 - `fakeip`: `FakeIpPool` / `FakeIpPolicy`; `hooks`: the `RouteHook` dynamic route-selection

@@ -67,3 +67,12 @@ impl StreamListener for AsyncIoStreamListener {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "tls-stream")]
+#[async_trait]
+impl super::RawStreamListener for AsyncIoStreamListener {
+    async fn accept_raw(&self) -> Result<(Box<dyn crate::upstream::AsyncByteStream>, SocketAddr)> {
+        let (stream, peer) = self.0.accept().await.map_err(transport)?;
+        Ok((Box::new(stream), peer))
+    }
+}

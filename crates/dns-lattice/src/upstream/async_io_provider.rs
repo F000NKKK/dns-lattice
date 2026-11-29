@@ -32,7 +32,7 @@ use std::{
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AsyncIoProvider;
 
-pub(super) async fn bounded<T>(
+pub(crate) async fn bounded<T>(
     duration: Duration,
     operation: impl Future<Output = std::io::Result<T>>,
 ) -> Result<T> {

@@ -17,6 +17,11 @@ mod async_io;
 #[cfg(feature = "async-io")]
 pub use async_io::{AsyncIoDatagramListener, AsyncIoStreamListener};
 
+#[cfg(feature = "tls-stream")]
+mod tls;
+#[cfg(feature = "tls-stream")]
+pub use tls::{RawStreamListener, TlsAcceptor};
+
 #[cfg(feature = "tokio-runtime")]
 mod legacy;
 #[cfg(feature = "doh")]

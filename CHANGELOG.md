@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `RawStreamListener` and `TlsAcceptor` accept DNS-over-TLS connections
+  without Tokio using caller-supplied TLS configuration. Handshakes have a
+  timeout and may be scheduled independently by the application.
+
 - Runtime-independent `DatagramListener` and `StreamListener` contracts,
   UDP request handling and DNS stream framing, with optional `async-io`
   UDP/TCP listeners. The application controls task scheduling and shutdown.

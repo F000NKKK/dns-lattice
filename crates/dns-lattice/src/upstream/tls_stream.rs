@@ -80,9 +80,9 @@ impl TlsStreamProvider {
     }
 }
 
-struct TlsStream(futures_rustls::client::TlsStream<Box<dyn AsyncByteStream>>);
+pub(crate) struct TlsStream<T>(pub(crate) T);
 #[async_trait]
-impl ByteStream for TlsStream {
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> ByteStream for TlsStream<T> {
     async fn write_all(&mut self, data: &[u8], timeout: Duration) -> Result<()> {
         bounded(timeout, async {
             self.0.write_all(data).await?;
