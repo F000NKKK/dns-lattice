@@ -56,6 +56,14 @@ In scope:
   opt-in local empty NOERROR/NODATA for matching Fake-IP HTTPS/SVCB queries
   (disabled by default; disabled/unmatched/non-IN queries continue upstream),
   failover policy and hot-path performance.
+- Ship full DNSSEC resolver validation (RFC 4034/4035): record discovery,
+  trust-anchor management, complete chain, answer and negative-response
+  validation, and integration with the resolver and its response cache. The
+  currently implemented restricted DNSSEC helpers become building blocks of
+  this work and must not be described as complete validation on their own.
+- Reach exhaustive Hickory test-coverage parity and run a dedicated fuzz/soak
+  program; normal correctness/security review and cross-platform CI remain
+  release gates.
 - Finish reproducible comparisons against Hickory 0.26.x for client resolver
   transports, forwarding-server scenarios, cache behavior and pooled upstreams.
   Every published scenario row must meet the recorded comparison bar or have
@@ -66,12 +74,6 @@ In scope:
 
 Explicitly deferred:
 
-- Full DNSSEC resolver validation, automated record discovery, trust-anchor
-  management and resolver/cache integration. The current restricted DNSSEC
-  helpers remain partial APIs and must not be described as full validation.
-- Exhaustive Hickory test-coverage parity and a separate fuzz/soak program;
-  normal correctness/security review and cross-platform CI remain release
-  gates.
 - System resolver configuration and OS-level network configuration, which
   remain outside this crate's authority.
 
