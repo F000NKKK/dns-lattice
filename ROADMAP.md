@@ -38,6 +38,43 @@ individual slices.
 The stages below are historical milestones; the published crates are at
 `1.2.0`.
 
+## 2.0.0 release scope
+
+Status: active — scope frozen for planning on 2026-12-01; release work is not
+complete. The published crates remain at `1.2.0`. The user authorized a 2.0
+target and breaking public API changes; no 2.0 version bump, tag or release
+candidate has been prepared.
+
+In scope:
+
+- Complete the executor-independent transport/server paths and TLS-provider
+  selection, including the supported cross-platform feature matrix.
+- Complete and review the 2.0 typed DNS record model for SVCB, HTTPS, CAA and
+  TLSA, preserving exact unknown-record round trips and documenting migration
+  from exhaustive 1.x enums.
+- Close the selected resolver-parity gaps: server lifecycle/hardening,
+  opt-in local empty NOERROR/NODATA for matching Fake-IP HTTPS/SVCB queries
+  (disabled by default; disabled/unmatched/non-IN queries continue upstream),
+  failover policy and hot-path performance.
+- Finish reproducible comparisons against Hickory 0.26.x for client resolver
+  transports, forwarding-server scenarios, cache behavior and pooled upstreams.
+  Every published scenario row must meet the recorded comparison bar or have
+  an explicitly documented, tracked gap.
+- Reconcile English/Russian API, migration, security and release documentation;
+  complete independent review, strict tests/lints/docs/package checks and
+  Linux/Windows/macOS CI before preparing a release candidate.
+
+Explicitly deferred:
+
+- Full DNSSEC resolver validation, automated record discovery, trust-anchor
+  management and resolver/cache integration. The current restricted DNSSEC
+  helpers remain partial APIs and must not be described as full validation.
+- Exhaustive Hickory test-coverage parity and a separate fuzz/soak program;
+  normal correctness/security review and cross-platform CI remain release
+  gates.
+- System resolver configuration and OS-level network configuration, which
+  remain outside this crate's authority.
+
 ## Stage status legend
 
 - `planned` — scoped here, work not yet started.
