@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `dnssec-validation` foundation: an opt-in, default-off `dnssec-validation` Cargo
+  feature adds the foundation for full resolver DNSSEC validation without
+  changing resolver behavior. `dnssec::anchors::TrustAnchorSet` is an
+  immutable, in-memory set bundling the current root KSKs (key tag 20326 for
+  the 2018 KSK and 38696 for the 2024 KSK), with programmatic add/replace and
+  empty-set rejection; it performs no file or network I/O and no RFC 5011
+  automatic rollover. `dnssec::config::{DnssecConfig, DnssecAlgorithm,
+  DsDigestType}` expose the validation-only policy for DNSKEY algorithms 5, 7,
+  8, 10, 13, 14 and 15 and DS digest types 1, 2 and 4. Legacy RSA/SHA-1 (5/7)
+  and SHA-1 DS matching (1) are for verification only; zone signing and DS
+  generation are not provided. Directly configured trust anchors accept only
+  DNSKEY algorithms 8, 10, 13, 14 and 15; legacy 5/7 remain supported for
+  received validation data. Algorithms 1, 3, 6, 12 and 16 are unsupported;
+  digest type 3 is unsupported. Ed448 (16) is an explicit compatibility
+  deviation from RFC 9904 recommendations. The feature
+  enables `dnssec-sha2` and `dnssec-ring`; helper-only features remain
+  helper-only. Chain discovery, answer/denial-proof validation and
+  resolver/cache integration are not included.
+
 - `ResolverBuilder::fake_ip_https_svcb_nodata` is an opt-in, default-off
   policy that answers a Fake-IP-policy-matched IN HTTPS (type 65) or SVCB
   (type 64) question locally with an empty `NOERROR` (NODATA). The answer is

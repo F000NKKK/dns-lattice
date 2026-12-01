@@ -22,17 +22,19 @@ roadmap records the current release scope and its high-level status.
 - **TLS provider selection (active):** `tls-ring` selects ring without
   AWS-LC when default features are disabled. Cross-platform validation of
   both providers remains in progress.
-- **DNSSEC validation (active):** DNSKEY/DS/RRSIG RDATA parsing, key-tag calculation,
-  pluggable SHA-256/SHA-384 DS matching, and canonicalization of supported RRsets are
-  implemented. Pluggable signature verification with an optional ring
-  RSA/SHA-256, RSA/SHA-512, Ed25519 and ECDSA P-256/P-384 backend and validity-period checks is
-  available. Low-level helpers verify supplied positive chains, restricted
-  NSEC/NSEC3 denial and some response shapes. Automated record discovery,
-  trust-anchor management, complete answer validation and resolver/cache
-  integration remain outstanding. `DirectAnchorBackend` validates only direct
-  positive answers at one explicitly trusted key owner, bypasses the shared
-  cache and offers an optional restricted verified-answer cache.
-  An EDNS DO bit or an upstream AD bit alone is not validation.
+- **DNSSEC validation (active):** DNSKEY/DS/RRSIG RDATA parsing, key-tag
+  calculation, DS matching, canonicalization, signature verification and
+  restricted positive/denial-proof helpers are implemented. The default-off
+  `dnssec-validation` feature provides immutable trust-anchor and algorithm
+  configuration foundations; it does not yet wire full validation into the
+  resolver. The required validation-only matrix is DNSKEY algorithms
+  5/7/8/10/13/14/15 and DS digest types 1/2/4; signing and DS generation are
+  excluded, Ed448 (16) remains an explicit compatibility deviation. Automated
+  record discovery, complete answer validation and resolver/cache integration
+  remain outstanding. `DirectAnchorBackend` validates only direct positive
+  answers at one explicitly trusted key owner, bypasses the shared cache and
+  offers an optional restricted verified-answer cache. An EDNS DO bit or an
+  upstream AD bit alone is not validation.
 
 ## 2.0.0 release scope
 

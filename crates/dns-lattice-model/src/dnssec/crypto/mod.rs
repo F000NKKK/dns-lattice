@@ -2,10 +2,16 @@
 
 #[cfg(feature = "dnssec-ring")]
 mod ring;
+// SHA-1 DS digest uses ring's SHA-1 primitive, so it is gated on ring, not
+// on the separate SHA-2 digest feature.
+#[cfg(feature = "dnssec-ring")]
+mod sha1;
 #[cfg(feature = "dnssec-sha2")]
 mod sha2;
 #[cfg(feature = "dnssec-ring")]
 pub use ring::RingVerifier;
+#[cfg(feature = "dnssec-ring")]
+pub use sha1::Sha1Digest;
 #[cfg(feature = "dnssec-sha2")]
 pub use sha2::{Sha256Digest, Sha384Digest};
 

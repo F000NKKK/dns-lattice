@@ -304,9 +304,13 @@ both providers are enabled, rustls's global default is ambiguous, so use
 `ServerConfig::builder()`.
 
 Unreleased `main` offers `dnssec-sha2` for SHA-256 and SHA-384 DS matching and
-`dnssec-ring` supplies an RSA/SHA-2, Ed25519 and ECDSA P-256/P-384 backend implementing `SignatureVerifier`;
-`Rrsig::verify_at` includes the validity-period check. These do not
-authenticate the DS record or establish a chain of trust.
+`dnssec-ring` for DNSKEY signature verification (algorithms 5, 7, 8, 10, 13,
+14 and 15) plus legacy SHA-1 DS matching (digest type 1). Algorithms 5/7 and
+digest 1 are verification-only; there is no signing or DS-generation API.
+`Rrsig::verify_at` includes the validity-period check. These helpers do not
+authenticate the DS record or establish a chain of trust. The default-off
+`dnssec-validation` feature exposes the anchor/configuration API but does not
+yet wire complete validation into the resolver.
 `Ds::verify_dnskey_rrset` checks a DNSKEY RRset against one DS record the
 caller has already authenticated.
 `dnssec::delegation::verify_ds_rrset` verifies signed child DS records using
@@ -327,6 +331,7 @@ Unreleased NSEC helpers parse bitmaps and compare canonical name ranges.
 `Nsec3NxdomainProof` checks supplied closest-encloser NXDOMAIN evidence.
 `OptOutDelegationProof` checks opt-out evidence for a caller-established
 delegation. General wildcard and complete response validation remain unimplemented.
+
 `DirectAnchorBackend` can validate strict direct positive responses at one
 explicitly trusted DNSKEY owner. It fails closed for other response shapes
 and disables the shared resolver cache. `with_cache` optionally enables a

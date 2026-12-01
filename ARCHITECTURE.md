@@ -184,17 +184,41 @@ rustls configuration; no TLS framing is implemented in the project.
 
 ## DNS model and matching
 
-DNSSEC signature cryptography uses the runtime-independent
-`dns_lattice::model::dnssec::crypto::SignatureVerifier` boundary. Common
+DNSSEC signature cryptography uses the runtime-independent,
+validation-only `dns_lattice::model::dnssec::crypto::SignatureVerifier`
+boundary. It does not expose signing operations; any future signing capability
+must use a separate `SignatureSigner` trait. Common
 RRSIG logic checks the key identity, signer relationship, canonical RRset and
 optionally time; the supplied backend verifies algorithm-specific key and
-signature bytes. The `dnssec-ring` feature provides `RingVerifier`, currently
-supporting RSA/SHA-256, RSA/SHA-512, Ed25519 and ECDSA P-256/P-384.
+signature bytes. The 2.0 validation matrix requires `RingVerifier` to support
+DNSKEY algorithms 5 (RSASHA1), 7 (RSASHA1-NSEC3-SHA1), 8, 10, 13, 14 and 15.
+DS digest implementations must support types 1 (SHA-1), 2 and 4. Algorithms
+5/7 and digest 1 are validation-only; DNS Lattice does not sign zones or
+generate DS records.
+Algorithm 12 (GOST) is unsupported, and Ed448 (16) is an explicit compatibility
+deviation from RFC 9904 recommendations.
 Signature verification alone does not establish a chain
 of trust or validate negative DNS answers.
 The independent `DsDigest` trait selects a DS digest implementation;
-`dnssec-sha2` provides SHA-256 and SHA-384. Comparing a DS digest does not
-authenticate the DS record or the DNSKEY.
+`dnssec-sha2` provides SHA-256 and SHA-384, while `dnssec-ring` provides the
+legacy SHA-1 digest implementation. Comparing a DS digest does not authenticate
+the DS record or the DNSKEY.
+Algorithms 1 (RSAMD5), 3 (DSA), 6 (DSA-NSEC3-SHA1), GOST, Ed448 and
+private/unknown algorithms remain
+unsupported. RSA key sizes are accepted on the 1024–8192-bit boundary; 1024
+bits is kept for compatibility, not recommended.
+The `TrustAnchor` constructor deliberately uses a narrower DNSKEY allowlist
+(8, 10, 13, 14, 15). Legacy algorithms 5/7 are accepted for verifying
+received DNSKEY/RRSIG data, but not for directly configured anchor keys.
+The opt-in `dnssec-validation` feature is the foundation for a future full
+resolver validator and is not enabled by default. It enables `dnssec-sha2` and
+`dnssec-ring`, so the helper features remain helper-only selections. It adds
+`dnssec::anchors::TrustAnchorSet` (an immutable, in-memory set with the current
+root KSKs 20326 and 38696, programmatic add/replace, empty-set rejection, no
+file or network I/O and no RFC 5011 automatic rollover) and
+`dnssec::config::{DnssecConfig, DnssecAlgorithm, DsDigestType}`. These are
+configuration only: chain discovery, answer and denial-proof validation, AD/CD/DO
+handling and resolver/cache integration are not provided by this foundation.
 `delegation::verify_ds_rrset` checks one signed child DS RRset using a
 caller-authenticated parent key; the caller must establish the delegation.
 `Ds::verify_dnskey_rrset` checks a child DNSKEY RRset against one

@@ -101,10 +101,21 @@ operating-system dependency.
   `SplitDnsPolicy`) built on the matcher.
 
 The default build depends only on
-[`dns-lattice-core`](https://crates.io/crates/dns-lattice-core); the
-unreleased `dnssec-sha2` feature also enables `sha2`; `dnssec-ring` enables
-`ring` for RSA, Ed25519 and ECDSA verification. RSA verification accepts
-1024–8192-bit moduli.
+[`dns-lattice-core`](https://crates.io/crates/dns-lattice-core). The
+`dnssec-sha2` helper feature enables SHA-256/SHA-384 DS matching; `dnssec-ring`
+enables ring-based signature verification and the legacy SHA-1 DS digest. The
+default-off `dnssec-validation` feature enables both helpers and exposes the
+`dnssec::anchors` and `dnssec::config` APIs; helper-only features do not enable
+those APIs. Supported validation-only DNSKEY algorithms are RSA/SHA-1 (5, 7),
+RSA/SHA-256 (8), RSA/SHA-512 (10), ECDSA P-256/P-384 (13, 14) and Ed25519
+(15). Supported DS digests are SHA-1 (1), SHA-256 (2) and SHA-384 (4). RSA
+verification accepts 1024–8192-bit moduli; ECDSA uses fixed-width `r||s`
+encoding. RSA/SHA-1 algorithms 5/7 are used only for verification, and digest
+type 1 only for DS matching, never DS generation. Directly configured trust
+anchors accept DNSKEY algorithms 8, 10, 13, 14 and 15; legacy 5/7 apply to
+received validation data, not anchor keys. This crate provides no signing or
+DS-generation API. Digest type 3 and algorithms 1, 3, 6, 12 and 16 are
+unsupported; Ed448 (16) is an explicit compatibility deviation.
 
 ## 📦 Installation
 

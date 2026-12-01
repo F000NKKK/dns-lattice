@@ -1,4 +1,15 @@
-//! DNSSEC RSA/SHA-256 and RSA/SHA-512 (RFC 3110 and RFC 5702).
+//! DNSSEC RSA verification (RFC 3110 key format).
+//!
+//! Supports RSA/SHA-1 (algorithms 5 and 7), RSA/SHA-256 (8) and RSA/SHA-512
+//! (10). Algorithms 5 and 7 are verification-only legacy algorithms:
+//! RFC 9904 keeps them MUST-implement for validation because zones still
+//! publish them, while their use for signing is NOT RECOMMENDED. This crate
+//! never signs; algorithms 5 and 7 are accepted only through the same
+//! `RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY` primitive. Algorithms 5 and
+//! 7 share the identical RSA/SHA-1 signature scheme; the DNSSEC algorithm
+//! number only signals whether the signer also understands NSEC3, so both
+//! dispatch to one verifier while their identity is preserved by the caller
+//! (key tag, RRSIG algorithm field, acceptance policy).
 
 use super::CryptoError;
 
@@ -29,6 +40,9 @@ pub(super) fn verify(
     signature: &[u8],
 ) -> Result<(), CryptoError> {
     let verifier = match algorithm {
+        // Algorithms 5 (RSASHA1) and 7 (RSASHA1-NSEC3-SHA1) are the same
+        // validation-only RSA/SHA-1 primitive (RFC 4034 / RFC 5155 §2).
+        5 | 7 => &ring::signature::RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY,
         8 => &ring::signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY,
         10 => &ring::signature::RSA_PKCS1_1024_8192_SHA512_FOR_LEGACY_USE_ONLY,
         _ => return Err(CryptoError::UnsupportedAlgorithm),
@@ -43,98 +57,5 @@ pub(super) fn verify(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_rsa_wire_exponents_and_rejects_nonminimal_or_truncated_keys() {
-        assert_eq!(
-            components(&[3, 1, 0, 1, 0x80]),
-            Some((&[1, 0, 1][..], &[0x80][..]))
-        );
-        for key in [
-            &[][..],
-            &[0][..],
-            &[0, 1][..],
-            &[0, 0, 3, 1, 0, 1, 0x80][..],
-            &[1, 0, 1][..],
-            &[1, 1, 0][..],
-            &[3, 1, 0][..],
-            &[1, 1][..],
-        ] {
-            assert!(components(key).is_none(), "{key:?}");
-        }
-        let mut long = vec![0, 1, 0];
-        long.extend_from_slice(&[1; 256]);
-        long.push(0x80);
-        assert_eq!(components(&long).unwrap().0.len(), 256);
-    }
-
-    #[test]
-    fn checks_rsa_sha256_and_sha512_and_detects_tampering() {
-        use super::super::RingVerifier;
-        use crate::dnssec::{Dnskey, Rrsig, SignatureError};
-        use crate::{Class, Name, RData, RecordType, ResourceRecord};
-
-        // Independent fixtures were signed with Python cryptography; the
-        // corresponding private key is not stored in the repository.
-        let public = include_bytes!("../../../../tests/data/dnssec-rsa-key.bin");
-        let sig256 = include_bytes!("../../../../tests/data/dnssec-rsa-sha256.bin");
-        let sig512 = include_bytes!("../../../../tests/data/dnssec-rsa-sha512.bin");
-        let owner = Name::from_ascii("www.example.com").unwrap();
-        let signer = Name::from_ascii("example.com").unwrap();
-        for (algorithm, signature) in [(8, &sig256[..]), (10, &sig512[..])] {
-            let mut wire = vec![1, 1, 3, algorithm];
-            wire.extend_from_slice(public);
-            let key = Dnskey::parse(&wire).unwrap();
-            let mut sig = Rrsig {
-                type_covered: 1,
-                algorithm,
-                labels: 3,
-                original_ttl: 300,
-                expiration: 10,
-                inception: 1,
-                key_tag: key.key_tag().unwrap(),
-                signer: signer.clone(),
-                signature,
-            };
-            let mut rr = ResourceRecord {
-                name: owner.clone(),
-                rtype: RecordType::A,
-                class: Class::In,
-                ttl: 1,
-                rdata: RData::A(std::net::Ipv4Addr::new(192, 0, 2, 1)),
-            };
-            assert_eq!(
-                sig.verify_at(
-                    &RingVerifier,
-                    &signer,
-                    &key,
-                    &owner,
-                    Class::In,
-                    std::slice::from_ref(&rr),
-                    1
-                ),
-                Ok(())
-            );
-            sig.signature = &signature[..signature.len() - 1];
-            assert_eq!(
-                sig.verify(
-                    &RingVerifier,
-                    &signer,
-                    &key,
-                    &owner,
-                    Class::In,
-                    std::slice::from_ref(&rr)
-                ),
-                Err(SignatureError::Crypto(CryptoError::InvalidSignature))
-            );
-            sig.signature = signature;
-            rr.rdata = RData::A(std::net::Ipv4Addr::new(192, 0, 2, 2));
-            assert_eq!(
-                sig.verify(&RingVerifier, &signer, &key, &owner, Class::In, &[rr]),
-                Err(SignatureError::Crypto(CryptoError::InvalidSignature))
-            );
-        }
-    }
-}
+#[allow(unused_imports)]
+mod tests;

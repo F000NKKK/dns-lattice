@@ -15,8 +15,15 @@ readme = "README.md"
 [features]
 default = ["tls-aws-lc", "tokio-runtime"]
 tokio-runtime = ["dep:tokio", "dep:async-channel", "dep:futures-channel"]
+# DNSSEC helper selection: SHA-256/SHA-384 DS digests and the ring
+# signature backend, available without enabling validation.
 dnssec-sha2 = ["dns-lattice-model/dnssec-sha2"]
 dnssec-ring = ["dns-lattice-model/dnssec-ring"]
+# Opt-in, default-off DNSSEC validation foundation. Enables the model's trust
+# anchors, configuration and supported-algorithm policy, plus `dnssec-sha2`
+# and `dnssec-ring`. It does not by itself change resolver behavior; resolver
+# validation, discovery and cache integration build on this foundation.
+dnssec-validation = ["dns-lattice-model/dnssec-validation"]
 async-io = ["dep:async-io"]
 tls-stream = ["async-io", "dep:futures-rustls", "dep:futures-lite", "dep:rustls", "dep:rustls-pki-types"]
 tls-aws-lc = ["rustls?/aws-lc-rs", "hyper-rustls?/aws-lc-rs", "quinn?/rustls-aws-lc-rs"]

@@ -11,6 +11,13 @@
   YouTrack issue and linked ADR Articles define task-specific names.
 - Public types, traits, methods, capability/feature flags, and enum
   variants require rustdoc and exports from the intended facade/module.
+- Keep Rust source and test files at or below 800 lines. When modifying an
+  existing oversized source, split cohesive responsibilities so the edited
+  implementation stays within the limit.
+- Put new unit tests in sibling test modules/files or integration-test files;
+  do not add inline test bodies to production sources. When splitting or
+  refactoring a source file with inline tests, move those tests out as part of
+  the same change.
 - Update English and Russian README/architecture/roadmap documents together
   when the changed concept appears in both.
 - Changes to behavior also require CHANGELOG, SUPPORT, SECURITY, and

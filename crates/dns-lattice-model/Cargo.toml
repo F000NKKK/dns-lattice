@@ -15,6 +15,13 @@ readme = "README.md"
 [features]
 dnssec-sha2 = ["dep:sha2"]
 dnssec-ring = ["dep:ring"]
+# Full-validator foundation: trust anchors, configuration and supported-
+# algorithm policy, plus the SHA-2 DS digests and ring signature backend the
+# validator needs. Default off. The helper-only features above stay
+# helper-only. Validation, discovery and resolver integration are not yet
+# enabled by this feature.
+# See the crate README for the supported algorithms and DS digests.
+dnssec-validation = ["dnssec-sha2", "dnssec-ring"]
 
 [dependencies]
 dns-lattice-core = { workspace = true }
