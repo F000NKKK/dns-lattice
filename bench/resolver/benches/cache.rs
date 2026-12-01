@@ -21,9 +21,15 @@
 //!
 //! - `hickory_response_cache/<operation>/<concurrency>/<keys>`:
 //!   `hickory-resolver` 0.26.3's public `ResponseCache` driven directly
-//!   (no resolver, no upstream): `insert` of the same `CONTENDED_ENTRIES`
-//!   key set dns-lattice uses, and `get` of a fully warmed entry. The key
-//!   set and the response message are built by `hickory_query` and
+//!   (no resolver, no upstream): `update` and `get`, both over the same
+//!   `CONTENDED_ENTRIES` (1,024) key set dns-lattice uses. Every key is
+//!   warmed before the group starts and the cache is sized to hold all of
+//!   them without eviction, so:
+//!   - `update` re-inserts a key that is already present: it measures
+//!     replacing a live entry in a full cache (lookup, value replacement,
+//!     TTL bookkeeping), **not** a cold insert of a new key;
+//!   - `get` reads a fully warmed, non-expired entry: it measures hits.
+//!   The key set and the response message are built by `hickory_query` and
 //!   `hickory_answer` from the same `Mix::A.fqdn(...)` strings that the
 //!   dns-lattice `query` helper uses.
 //!   One task runs on a current-thread runtime at concurrency 1, and
@@ -37,7 +43,11 @@
 //! resolver benchmark; the group above measures only the cache itself and
 //! is not comparable with `cache_hit`/`cache_hit_contended` (different
 //! operation: the dns-lattice entries also pay question extraction,
-//! split-DNS routing and the cloned response).
+//! split-DNS routing and the cloned response). It is also not the DL-167
+//! gate: that gate is evaluated on the loopback resolver `cache` rows.
+//! There is no cold-insert row here: `update` never grows the cache, so
+//! insertion cost, including eviction when a cache is over capacity, is
+//! measured nowhere in this group.
 //!
 //! Run with `cargo bench --bench cache` from `bench/resolver`.
 
@@ -283,7 +293,9 @@ fn hickory_query(index: usize) -> Query {
     Query::query(hickory_name(index), HkRecordType::A)
 }
 
-/// A cache holding `entries` distinct warmed keys.
+/// A cache holding `entries` distinct warmed keys, plus the queries for
+/// them. All keys are present before any benchmark runs, so the
+/// `update` rows replace live entries and the `get` rows hit.
 fn hickory_warmed(entries: usize) -> (Arc<ResponseCache>, Arc<Vec<Query>>) {
     let cache = ResponseCache::new(entries as u64, TtlConfig::default());
     let now = Instant::now();
@@ -369,24 +381,26 @@ fn hickory_response_cache(c: &mut Criterion) {
     group.throughput(Throughput::Elements(1));
     for tasks in HICKORY_CONCURRENCY {
         let runtime = if tasks == 1 { &single } else { &multi };
-        let cache_insert = Arc::clone(&cache);
+        let cache_update = Arc::clone(&cache);
         let cache_get = Arc::clone(&cache);
-        let queries_insert = Arc::clone(&queries);
+        let queries_update = Arc::clone(&queries);
         let queries_get = Arc::clone(&queries);
         group.bench_function(
-            BenchmarkId::new(format!("insert/{tasks}"), CONTENDED_ENTRIES),
+            BenchmarkId::new(format!("update/{tasks}"), CONTENDED_ENTRIES),
             |b| {
                 b.iter_custom(|iters| {
                     // `iter_custom` takes an `FnMut`, so clone for this run
                     // instead of moving the captured handles.
-                    let (cache, queries) = (cache_insert.clone(), queries_insert.clone());
+                    let (cache, queries) = (cache_update.clone(), queries_update.clone());
                     hickory_batch(runtime, tasks, iters, move |index| {
-                        // Each insert replaces an already-present warmed
-                        // entry (every key was warmed before the group
-                        // started), measuring the update/insert path on a
-                        // full cache. The response is hoisted, and `now` is
-                        // read per insert so a long run cannot expire entries
-                        // into a later `get`.
+                        // Every key was warmed before the group started and
+                        // the cache holds all of them, so this insert
+                        // *replaces* an existing entry. It measures the
+                        // update/replace path on a full cache, not a cold
+                        // insert of a new key (that would grow the cache and,
+                        // over capacity, evict). The response is hoisted, and
+                        // `now` is read per operation so a long run cannot
+                        // expire an entry into a later `get`.
                         black_box(cache.insert(
                             queries[index].clone(),
                             Ok(hickory_answer(index)),
@@ -402,6 +416,7 @@ fn hickory_response_cache(c: &mut Criterion) {
                 b.iter_custom(|iters| {
                     let (cache, queries) = (cache_get.clone(), queries_get.clone());
                     hickory_batch(runtime, tasks, iters, move |index| {
+                        // A warmed, non-expired key: measures a cache hit.
                         black_box(cache.get(&queries[index], Instant::now()));
                     })
                 })

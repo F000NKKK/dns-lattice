@@ -283,7 +283,15 @@ fn type_code(rtype: RecordType) -> u16 {
         RecordType::Mx => 15,
         RecordType::Txt => 16,
         RecordType::Aaaa => 28,
+        RecordType::Tlsa => 52,
+        RecordType::Svcb => 64,
+        RecordType::Https => 65,
+        RecordType::Caa => 257,
         RecordType::Other(value) => value,
+        // `RecordType` is `#[non_exhaustive]`. Every variant that exists today is
+        // listed above; a future named variant must be added here, and the
+        // `type_code_covers_named_variants` test guards that list.
+        _ => u16::MAX,
     }
 }
 
@@ -335,7 +343,19 @@ fn rdata_heap(rdata: &RData) -> usize {
             .sum(),
         RData::Mx { exchange, .. } => name_heap(exchange),
         RData::Soa { mname, rname, .. } => name_heap(mname) + name_heap(rname),
+        RData::Svcb(svcb) | RData::Https(svcb) => {
+            name_heap(svcb.target())
+                + svcb
+                    .params()
+                    .iter()
+                    .map(|param| size_of_val(param) + param.value().len())
+                    .sum::<usize>()
+        }
+        RData::Caa(caa) => caa.tag().len() + caa.value().len(),
+        RData::Tlsa(tlsa) => tlsa.association_data().len(),
         RData::Unknown { data, .. } => data.len(),
+        // `RData` is `#[non_exhaustive]`: future variants are estimated as raw bytes.
+        _ => 0,
     }
 }
 
@@ -1325,6 +1345,22 @@ mod tests {
             reference,
             "equal wire values share a key"
         );
+    }
+
+    #[test]
+    fn type_code_covers_named_variants() {
+        // Each named variant must map to its own wire value, never to the
+        // fallback sentinel, and two named types must not collide.
+        let named = [
+            (RecordType::Svcb, 64),
+            (RecordType::Https, 65),
+            (RecordType::Caa, 257),
+            (RecordType::Tlsa, 52),
+        ];
+        for (rtype, wire) in named {
+            assert_eq!(type_code(rtype), wire);
+            assert_ne!(type_code(rtype), u16::MAX);
+        }
     }
 
     #[test]

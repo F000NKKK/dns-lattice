@@ -252,7 +252,15 @@ NSEC3, wildcard proof и отрицательное кеширование от�
 `dns-lattice-model` владеет protocol/domain типами, используемыми engine:
 
 - DNS `Message`, `Header`, `Question` и `ResourceRecord` wire model;
-- record/class/RData types, необходимые реализованному engine;
+- record/class/RData types, необходимые реализованному engine, включая
+  типизированный `RData` для SVCB (64), HTTPS (65), CAA (257) и TLSA (52),
+  а также lossless raw fallback (`RecordType::Other` / `RData::Unknown`) для
+  остальных типов записей;
+- декодирование SVCB/HTTPS отклоняет сжатый TargetName в любом месте имени,
+  ограничивает каждое поле RDLENGTH записи и требует строго возрастающих
+  ключей SvcParam; `SvcbRdata::param` ищет параметр по числовому ключу;
+  каноническая форма DNSSEC переводит TargetName в нижний регистр и
+  сохраняет октеты priority и параметров;
 - DNS `Name` и bounded name decompression/encoding;
 - `DomainPattern` и `DomainMatcher<T>` с детерминированным приоритетом
   exact/suffix/wildcard;

@@ -1,5 +1,7 @@
 /target
+bench/resolver/target
 Cargo.lock
+
 **/*.rs.bk
 *.pdb
 .DS_Store

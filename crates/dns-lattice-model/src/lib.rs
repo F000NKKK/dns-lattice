@@ -21,4 +21,4 @@ pub use edns::{Edns, EdnsOption};
 pub use matcher::{DomainMatcher, DomainPattern};
 pub use message::{Header, Message, Name, Opcode, Question, Rcode, ResourceRecord};
 pub use policy::{SplitDnsPolicy, SplitDnsPolicyBuilder, UpstreamGroupId};
-pub use record::{Class, RData, RecordType};
+pub use record::{CaaRdata, Class, RData, RecordType, SvcParam, SvcbRdata, TlsaRdata};

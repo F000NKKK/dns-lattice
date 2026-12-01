@@ -46,14 +46,6 @@ use crate::upstream::{DEFAULT_EDNS_UDP_PAYLOAD_SIZE, UpstreamBackend};
 /// clamped, counted down, or used to compute a cache lifetime.
 const OPT_RTYPE: u16 = 41;
 
-/// The `TYPE` value of the SVCB RR (RFC 9460). The model does not give it a
-/// dedicated [`RecordType`] variant, so it arrives as [`RecordType::Other`].
-const SVCB_RTYPE: u16 = 64;
-
-/// The `TYPE` value of the HTTPS RR (RFC 9460), an SVCB alias. Like SVCB it
-/// arrives as [`RecordType::Other`].
-const HTTPS_RTYPE: u16 = 65;
-
 /// A source of the current time, abstracted so tests can advance it
 /// deterministically instead of relying on real `sleep`.
 ///
@@ -1417,7 +1409,9 @@ fn fake_ip_answer(query: &Message, fake_ip: &FakeIpResolverConfig) -> Result<Opt
     }
 
     match question.qtype {
-        RecordType::Other(SVCB_RTYPE | HTTPS_RTYPE) => Ok(None),
+        // Both alternatives denote the same behaviour as a nested or-pattern;
+        // they are spelled separately for clarity, not as a behaviour change.
+        RecordType::Svcb | RecordType::Https => Ok(None),
         RecordType::A if fake_ip.policy.matches(&question.name) => {
             if !fake_ip.pool.ipv4_enabled() {
                 return Ok(Some(local_response(query, Rcode::NoError)));
@@ -3382,7 +3376,7 @@ mod tests {
 
     /// SVCB and HTTPS never synthesize an address from the Fake IP pool, even
     /// for a policy-matched name: the query must reach the upstream backend.
-    async fn assert_fake_ip_passes_through(qtype: u16) {
+    async fn assert_fake_ip_passes_through(qtype: RecordType) {
         let calls = Arc::new(AtomicUsize::new(0));
         let hook_calls = Arc::new(AtomicUsize::new(0));
         let backend = CountingBackend {
@@ -3406,36 +3400,31 @@ mod tests {
         .build();
 
         let answer = resolver
-            .resolve(&query_for_type(
-                "www.example.test",
-                RecordType::Other(qtype),
-                Class::In,
-                7,
-            ))
+            .resolve(&query_for_type("www.example.test", qtype, Class::In, 7))
             .await
             .unwrap();
 
         assert_eq!(
             calls.load(Ordering::SeqCst),
             1,
-            "qtype {qtype} must be resolved upstream, not synthesized"
+            "qtype {qtype:?} must be resolved upstream, not synthesized"
         );
         assert_eq!(
             hook_calls.load(Ordering::SeqCst),
             1,
-            "qtype {qtype} must run the ordinary pipeline"
+            "qtype {qtype:?} must run the ordinary pipeline"
         );
         assert_eq!(answer.answers, a_answer("example.test", 300).answers);
     }
 
     #[tokio::test]
     async fn fake_ip_https_query_goes_upstream() {
-        assert_fake_ip_passes_through(HTTPS_RTYPE).await;
+        assert_fake_ip_passes_through(RecordType::Https).await;
     }
 
     #[tokio::test]
     async fn fake_ip_svcb_query_goes_upstream() {
-        assert_fake_ip_passes_through(SVCB_RTYPE).await;
+        assert_fake_ip_passes_through(RecordType::Svcb).await;
     }
 
     #[tokio::test]

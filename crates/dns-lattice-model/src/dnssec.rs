@@ -530,6 +530,17 @@ fn canonical_rdata(rdata: &RData, output: &mut Vec<u8>) -> Result<(), CanonicalE
             output.extend_from_slice(data);
         }
         RData::Unknown { .. } => return Err(CanonicalError::UnsupportedType),
+        RData::Svcb(svcb) | RData::Https(svcb) => {
+            // RFC 9460 §2.2 / RFC 4034 §6.2: the TargetName is canonicalized
+            // (lowercased); the priority and parameter octets are kept as encoded.
+            output.extend_from_slice(&svcb.priority().to_be_bytes());
+            canonical_name(svcb.target(), output);
+            for param in svcb.params() {
+                output.extend_from_slice(&param.key().to_be_bytes());
+                output.extend_from_slice(&(param.value().len() as u16).to_be_bytes());
+                output.extend_from_slice(param.value());
+            }
+        }
         other => other
             .encode(output)
             .map_err(|_| CanonicalError::InvalidRecord)?,
@@ -962,6 +973,50 @@ mod tests {
         assert_eq!(
             sig.signed_data(&owner, Class::In, &[unknown]),
             Err(CanonicalError::UnsupportedType)
+        );
+    }
+
+    #[test]
+    fn signed_data_canonicalizes_svcb_target_name() {
+        use crate::{RecordType, SvcParam, SvcbRdata};
+        let owner = Name::from_ascii("example.com").unwrap();
+        let sig = Rrsig {
+            type_covered: 65,
+            algorithm: 8,
+            labels: 2,
+            original_ttl: 5,
+            expiration: 2,
+            inception: 1,
+            key_tag: 3,
+            signer: owner.clone(),
+            signature: &[],
+        };
+        let rdata = SvcbRdata::new(
+            1,
+            Name::from_ascii("SVC.Example.COM").unwrap(),
+            vec![
+                SvcParam::new(1, b"\x02H2".to_vec()),
+                SvcParam::new(65535, vec![0xDE, 0xAD]),
+            ],
+        );
+        let rr = ResourceRecord {
+            name: owner.clone(),
+            rtype: RecordType::Https,
+            class: Class::In,
+            ttl: 5,
+            rdata: RData::Https(rdata),
+        };
+        // priority, lowercased TargetName, then verbatim SvcParam octets.
+        let expected = [
+            0x00, 0x01, 0x03, b's', b'v', b'c', 0x07, b'e', b'x', b'a', b'm', b'p', b'l', b'e',
+            0x03, b'c', b'o', b'm', 0x00, //
+            0x00, 0x01, 0x00, 0x03, 0x02, b'H', b'2', //
+            0xFF, 0xFF, 0x00, 0x02, 0xDE, 0xAD,
+        ];
+        assert!(
+            sig.signed_data(&owner, Class::In, &[rr])
+                .unwrap()
+                .ends_with(&expected)
         );
     }
 

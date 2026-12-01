@@ -45,6 +45,14 @@ pub enum Error {
     /// A question or resource record's class value is not a value this
     /// crate recognizes as well-formed.
     InvalidClass(u16),
+    /// The RDATA of a record type this crate interprets is structurally
+    /// invalid (for example an SVCB parameter list out of key order, a CAA tag
+    /// that is not 1 to 15 alphanumeric bytes, or a record whose type does not
+    /// match its RDATA variant).
+    InvalidRData {
+        /// The wire `RTYPE` value of the record.
+        rtype: u16,
+    },
     /// Encoding a message would exceed the 65535-byte maximum a DNS
     /// message can address.
     MessageTooLong,
@@ -117,6 +125,9 @@ impl fmt::Display for Error {
                 )
             }
             Error::InvalidClass(class) => write!(f, "invalid class value {class}"),
+            Error::InvalidRData { rtype } => {
+                write!(f, "invalid rdata for record type {rtype}")
+            }
             Error::MessageTooLong => write!(f, "encoded message would exceed 65535 bytes"),
             Error::WildcardPosition => {
                 write!(f, "wildcard label may only appear as the leftmost label")
@@ -181,6 +192,10 @@ mod tests {
                 "rdlength 200 does not match available rdata bytes",
             ),
             (Error::InvalidClass(9999), "invalid class value 9999"),
+            (
+                Error::InvalidRData { rtype: 257 },
+                "invalid rdata for record type 257",
+            ),
             (
                 Error::MessageTooLong,
                 "encoded message would exceed 65535 bytes",

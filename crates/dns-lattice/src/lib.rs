@@ -316,9 +316,9 @@ pub mod observability;
 pub mod model {
     pub use dns_lattice_model::dnssec;
     pub use dns_lattice_model::{
-        Class, DomainMatcher, DomainPattern, Edns, EdnsOption, Header, Message, Name, Opcode,
-        Question, RData, Rcode, RecordType, ResourceRecord, SplitDnsPolicy, SplitDnsPolicyBuilder,
-        UpstreamGroupId,
+        CaaRdata, Class, DomainMatcher, DomainPattern, Edns, EdnsOption, Header, Message, Name,
+        Opcode, Question, RData, Rcode, RecordType, ResourceRecord, SplitDnsPolicy,
+        SplitDnsPolicyBuilder, SvcParam, SvcbRdata, TlsaRdata, UpstreamGroupId,
     };
 }
 pub mod server;

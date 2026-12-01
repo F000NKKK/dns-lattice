@@ -249,7 +249,15 @@ NXDOMAIN and wildcard validation remain open.
 `dns-lattice-model` owns the protocol/domain types used throughout the engine:
 
 - DNS `Message`, `Header`, `Question`, and `ResourceRecord` wire model;
-- record/class/RData types required by the implemented engine;
+- record/class/RData types required by the implemented engine, including
+  typed `RData` for SVCB (64), HTTPS (65), CAA (257) and TLSA (52) together
+  with a lossless raw fallback (`RecordType::Other` / `RData::Unknown`) for
+  every other record type;
+- SVCB/HTTPS decoding rejects a compressed TargetName anywhere in the name,
+  bounds every field to the record's RDLENGTH and requires strictly
+  increasing SvcParam keys; `SvcbRdata::param` looks a parameter up by its
+  numeric key; DNSSEC canonical form lowercases the TargetName and keeps the
+  priority and parameter octets;
 - DNS `Name` and bounded name decompression/encoding behavior;
 - `DomainPattern` and `DomainMatcher<T>` with deterministic
   exact/suffix/wildcard precedence;

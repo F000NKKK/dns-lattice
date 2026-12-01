@@ -542,6 +542,13 @@ fn decode_rr(buf: &[u8], pos: &mut usize) -> Result<ResourceRecord> {
 }
 
 fn encode_rr(rr: &ResourceRecord, buf: &mut Vec<u8>) -> Result<()> {
+    // The declared RTYPE must agree with the RDATA variant, otherwise the
+    // packet would contradict the record it was built from.
+    if rr.rtype != rr.rdata.record_type() {
+        return Err(Error::InvalidRData {
+            rtype: rr.rtype.to_u16(),
+        });
+    }
     encode_name(&rr.name, buf)?;
     write_u16(buf, rr.rdata.record_type().to_u16());
     write_u16(buf, rr.class.to_u16());

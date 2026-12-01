@@ -144,6 +144,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default features disabled, TLS transports require one of them explicitly.
   WebPKI-root constructors use the installed process provider, falling back
   to the selected provider (AWS-LC when both are selected).
+- Resolver cache benchmarks now include direct `hickory` `ResponseCache`
+  `update` and `get` rows. The update case replaces an already warmed entry;
+  it is not a cold-insert measurement. This benchmark workspace is outside the
+  published crates and does not change resolver runtime behavior or API.
+
+- `RecordType` and `RData` carry typed SVCB (64), HTTPS (65), CAA (257) and
+  TLSA (52) records via the new `SvcbRdata`, `SvcParam`, `CaaRdata` and
+  `TlsaRdata` types, with `SvcbRdata::param` for key lookup. Both enums are
+  now `#[non_exhaustive]`. Every other record type still round-trips through
+  `RecordType::Other` / `RData::Unknown` byte for byte.
+- SVCB/HTTPS decoding rejects a compressed TargetName, including after one or
+  more labels, bounds every field to the record's RDLENGTH, and keeps
+  unknown SvcParam keys and values verbatim. `Error::InvalidRData` reports the
+  record's actual RTYPE (64 or 65). DNSSEC canonical form lowercases the
+  TargetName while keeping the priority and parameter octets.
 
 ### Changed
 

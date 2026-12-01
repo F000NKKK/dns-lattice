@@ -46,7 +46,7 @@ the final response buffered while a client waits for it.
 | `benches/codec.rs` | Message decode and encode, dns-lattice and hickory-proto on the same bytes. |
 | `benches/name.rs` | Name parsing, hashing (`HashMap` lookups) and case-insensitive equality, both libraries. |
 | `benches/matcher.rs` | `DomainMatcher` and `SplitDnsPolicy` with 10, 1,000 and 100,000 rules (dns-lattice only). |
-| `benches/cache.rs` | Resolver cache hits, single task and contended (dns-lattice only). |
+| `benches/cache.rs` | Resolver cache hits, single task and contended (dns-lattice); hickory's `ResponseCache` `update`/`get` driven directly. |
 | `tests/wire.rs` | Wire-format tests, cross-checked against both libraries' decoders. |
 
 ## Micro-benchmarks
@@ -62,6 +62,7 @@ the final response buffered while a client waits for it.
 | `split_dns_policy/<rules>/<probe>` | `SplitDnsPolicy::resolve_group` over the same rules. |
 | `cache_hit/<entries>` | `Resolver::resolve` hits with 1, 1,024 and 100,000 cached entries, one task. |
 | `cache_hit_contended/<keys>/<tasks>` | 1, 4 and 16 concurrent tasks on 4 worker threads, each on its own keys or all on one key. |
+| `hickory_response_cache/<update\|get>/<concurrency>/<keys>` | hickory 0.26.3 `ResponseCache` used directly, no resolver: `update` replaces a warmed entry in a full 1,024-key cache, `get` hits one; 1/16/64/256 tasks. |
 
 The codec fixtures are responses with an OPT record and compressed answer
 owner names, as an upstream sends them: one A record, one AAAA record, ten A
@@ -79,9 +80,13 @@ Things to keep in mind when reading the numbers:
   (routing, the cache lock and lookup, and the cloned response) against an
   in-process upstream that counts its calls. Each benchmark checks that the
   upstream was never called after warm-up, so every timed call is a hit.
-- **hickory's cache is not in the micro-benchmarks.** It cannot sit behind
-  an in-process upstream; its cache hits belong to the loopback resolver
-  benchmark.
+- **hickory's cache hits belong to the loopback benchmark.** Its resolver
+  cache cannot sit behind an in-process upstream, so its cache-hit numbers
+  come from the loopback resolver `cache` scenarios. `cache.rs` also drives
+  hickory's public `ResponseCache` directly, but those rows are not
+  comparable with `cache_hit`: they measure the cache alone (no question
+  extraction, routing or response cloning), and the `update` rows replace
+  warmed keys, so they do not measure cold insertion or eviction either.
 - **The rule sets are synthetic.** Rule `i` is `r<i>.bench.test`; a third
   of the rules are exact, a third suffix and a third wildcard. The probes
   are taken from the middle of the set.
