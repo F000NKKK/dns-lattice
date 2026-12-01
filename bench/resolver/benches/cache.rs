@@ -48,6 +48,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use dns_lattice::cache::CacheConfig;
 use dns_lattice::core::Result;
 use dns_lattice::engine::Resolver;
 use dns_lattice::model::{
@@ -69,6 +70,17 @@ const ROTATION: usize = 1_024;
 /// Pre-populated entries of the contention benchmarks.
 const CONTENDED_ENTRIES: usize = 1_024;
 const WORKERS: usize = 4;
+/// Byte budget of the resolver cache built by [`warmed`].
+///
+/// The warmed benchmarks assert that *every* post-warm-up resolution is a
+/// cache hit, so the store must hold all `entries` keys: any eviction turns
+/// a timed resolution into an upstream call. The default 16 MiB does not
+/// hold the 100,000 `cache_hit` entries, so `warmed` asks for a budget that
+/// does. The warmed entries are tiny (one-question key, one-A-record answer,
+/// well under a kilobyte each), so 512 MiB leaves the whole 100,000-key set
+/// roughly an order of magnitude of headroom; the exact number does not
+/// affect the measured hit path, only whether an entry survives.
+const WARM_BUDGET_BYTES: usize = 512 * 1024 * 1024;
 
 /// Answers every query with one A record (TTL 3600) and counts its calls.
 struct CountingBackend {
@@ -145,6 +157,10 @@ fn warmed(runtime: &Runtime, entries: usize) -> (Arc<Resolver>, Arc<Vec<Message>
             calls: Arc::clone(&calls),
         },
     )
+    // The store must hold every warmed key, or an eviction would force an
+    // upstream call mid-benchmark; see `WARM_BUDGET_BYTES`. Only the budget
+    // changes: the default TTLs and sharding keep the usual hit path.
+    .cache(CacheConfig::new().max_bytes(WARM_BUDGET_BYTES))
     .build();
     let queries: Vec<Message> = (0..entries).map(query).collect();
     runtime.block_on(async {
