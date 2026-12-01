@@ -29,14 +29,14 @@
 //!     replacing a live entry in a full cache (lookup, value replacement,
 //!     TTL bookkeeping), **not** a cold insert of a new key;
 //!   - `get` reads a fully warmed, non-expired entry: it measures hits.
+//!
 //!   The key set and the response message are built by `hickory_query` and
 //!   `hickory_answer` from the same `Mix::A.fqdn(...)` strings that the
-//!   dns-lattice `query` helper uses.
-//!   One task runs on a current-thread runtime at concurrency 1, and
-//!   16/64/256 tasks on a 256-worker multi-thread runtime otherwise, each
-//!   task rotating over its own balanced, disjoint slice of the key set; the
-//!   time per operation is the wall time of the batch divided by its number
-//!   of operations.
+//!   dns-lattice `query` helper uses. One task runs on a current-thread
+//!   runtime at concurrency 1, and 16/64/256 tasks on a 256-worker
+//!   multi-thread runtime otherwise, each task rotating over its own
+//!   balanced, disjoint slice of the key set; the time per operation is the
+//!   wall time of the batch divided by its number of operations.
 //!
 //! hickory's resolver cache cannot sit behind an in-process upstream, so
 //! hickory's cache-*hit* end-to-end numbers still come from the loopback
@@ -401,11 +401,13 @@ fn hickory_response_cache(c: &mut Criterion) {
                         // over capacity, evict). The response is hoisted, and
                         // `now` is read per operation so a long run cannot
                         // expire an entry into a later `get`.
-                        black_box(cache.insert(
+                        // `insert` returns `()` and mutates the shared cache,
+                        // so the call itself cannot be optimized out.
+                        let _: () = cache.insert(
                             queries[index].clone(),
                             Ok(hickory_answer(index)),
                             Instant::now(),
-                        ));
+                        );
                     })
                 })
             },
