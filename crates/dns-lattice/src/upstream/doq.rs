@@ -939,6 +939,8 @@ mod tests {
     enum Action {
         /// Answers with this message.
         Reply(Message),
+        /// Answers with a frame too short to decode.
+        Garbage,
         /// Echoes the query as an answer after a delay (or until the client
         /// stops the stream).
         ReplyAfter(Duration),
@@ -1072,8 +1074,25 @@ mod tests {
         let now = counters.active.fetch_add(1, Ordering::SeqCst) + 1;
         counters.max_active.fetch_max(now, Ordering::SeqCst);
         let mut close_after = false;
+        let garbage = matches!(
+            script(connection_index, stream_index, &query),
+            Action::Garbage
+        );
+        if garbage {
+            // A 5-byte frame echoes the wire id (0) but is too short to be a
+            // DNS message: a Transport failure that fails only this query.
+            // Finish the send side so the client reads the whole frame, then
+            // keep the connection until the stream is stopped.
+            if send.write_all(&[0, 5, 0, 0, 0, 0, 0]).await.is_ok() {
+                let _ = send.finish();
+                let _ = send.stopped().await;
+            }
+            counters.active.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
         let reply = match script(connection_index, stream_index, &query) {
             Action::Reply(message) => Some(message),
+            Action::Garbage => None,
             Action::ReplyThenClose => {
                 close_after = true;
                 Some(echo(&query))
@@ -1144,6 +1163,57 @@ mod tests {
         let server = serve(server_config, |_, _, _| Action::ReplyAfter(Duration::ZERO));
         let backend = backend_for(server.addr, client_config, server_name, PoolConfig::new());
         (server, backend)
+    }
+
+    #[tokio::test]
+    async fn resolver_fails_over_on_malformed_doq_with_and_without_pool() {
+        use crate::engine::Resolver;
+        use dns_lattice_model::{SplitDnsPolicy, UpstreamGroupId};
+
+        for pooled in [false, true] {
+            let (bad_config, bad_client, bad_name) = self_signed_fixture();
+            let bad_server = serve(bad_config, |_, _, _| Action::Garbage);
+            let (good_config, good_client, good_name) = self_signed_fixture();
+            let good_server = serve(good_config, |_, _, _| Action::ReplyAfter(Duration::ZERO));
+            let pool = || {
+                if pooled {
+                    PoolConfig::new()
+                } else {
+                    PoolConfig::disabled()
+                }
+            };
+            let bad = backend_for(bad_server.addr, bad_client, bad_name, pool());
+            let good = backend_for(good_server.addr, good_client, good_name, pool());
+            let group = UpstreamGroupId::new("default");
+            let policy = SplitDnsPolicy::builder()
+                .default_group(group.clone())
+                .build();
+            let resolver = Resolver::builder(policy)
+                .backend(group.clone(), bad)
+                .backend(group, good)
+                .build();
+            let query = query_for("example.com");
+            let answer = resolver
+                .resolve(&query)
+                .await
+                .expect("the good backend answers");
+            assert_eq!(answer.questions, query.questions);
+            assert_eq!(
+                Counters::get(&bad_server.counters.accepted),
+                1,
+                "the malformed backend must be consulted exactly once, without a local retry"
+            );
+            assert_eq!(
+                Counters::get(&good_server.counters.accepted),
+                1,
+                "the resolver must fail over to the next backend"
+            );
+            // Let the malformed backend see its stream stopped before drop.
+            eventually("the malformed backend saw the stopped stream", || {
+                Counters::get(&bad_server.counters.active) == 0
+            })
+            .await;
+        }
     }
 
     #[tokio::test]
