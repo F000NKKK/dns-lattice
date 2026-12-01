@@ -427,6 +427,17 @@ IPv6 или оба семейства. Для каждого семейства 
 Выбранное, но отключённое address family возвращает local NODATA. DNS TTL
 никогда не превышает remaining lifetime mapping.
 
+Ответы HTTPS (тип 65) и SVCB (тип 64) содержат `ipv4hint`/`ipv6hint` с
+реальными адресами, что раскрыло бы настоящую цель и обошло Fake IP mapping.
+Независимый, по умолчанию выключенный opt-in
+`ResolverBuilder::fake_ip_https_svcb_nodata` отвечает на совпавший IN
+HTTPS/SVCB query локально пустым NOERROR (NODATA). Как и другие terminal
+Fake IP ответы, он формируется до route-hook selection, cache lookup/coalescing
+и upstream и не кешируется; выравнивание EDNS(0) не меняется. Когда опция
+выключена, имя не совпадает или класс не IN, HTTPS/SVCB разрешается обычным
+путём. Остальные типы Fake IP не затрагиваются, а opt-in не зависит от порядка
+в builder chain и не действует без настроенного Fake IP.
+
 Крейт не предоставляет durable persistence или serialization format для
 snapshots.
 

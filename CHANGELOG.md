@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ResolverBuilder::fake_ip_https_svcb_nodata` is an opt-in, default-off
+  policy that answers a Fake-IP-policy-matched IN HTTPS (type 65) or SVCB
+  (type 64) question locally with an empty `NOERROR` (NODATA). The answer is
+  terminal before the route hook, cache/coalescing, and any upstream, so real
+  `ipv4hint`/`ipv6hint` values cannot bypass the Fake IP mapping. It is
+  order-independent in the builder chain, inert unless `.fake_ip` is also
+  configured, and preserves normal resolution when disabled, for
+  non-matching names, and for non-IN questions. `.fake_ip` and `FakeIpPolicy`
+  signatures are unchanged.
+
 - `RequestHandler::serve_datagrams_until` serves UDP queries concurrently
   with an explicit in-flight limit and caller-provided shutdown future. It
   does not spawn tasks and cancels pending work when stopped.

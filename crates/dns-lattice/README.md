@@ -158,8 +158,13 @@ whole-second TTL and expiry, and caller-owned, process-local, in-memory snapshot
 With `ResolverBuilder::fake_ip`, matching IN A/AAAA queries get a local synthetic answer, a
 selected but disabled family gets NODATA, and a canonical PTR inside a configured range gets
 the active mapping or NXDOMAIN. These answers bypass the answer cache and upstreams, and
-their TTL never exceeds the mapping's remaining lifetime. The crate does not serialize
-snapshots or persist Fake IP state durably.
+their TTL never exceeds the mapping's remaining lifetime. HTTPS and SVCB answers carry real
+`ipv4hint`/`ipv6hint` addresses that would bypass the mapping; the default-off opt-in
+`ResolverBuilder::fake_ip_https_svcb_nodata` answers a policy-matched IN HTTPS/SVCB query
+locally with empty NOERROR (NODATA), terminal before the route hook, cache, and any upstream,
+so those hints never leak. When it is off, or the name does not match or the class is not IN,
+those queries resolve normally. EDNS(0) alignment matches other local Fake IP answers. The
+crate does not serialize snapshots or persist Fake IP state durably.
 
 **Observability.** An optional synchronous `ObservabilitySink` receives immutable, bounded
 events for query receipt, Fake IP, route and hook decisions, cache hit/miss, upstream

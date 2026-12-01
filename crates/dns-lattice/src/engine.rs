@@ -188,6 +188,12 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 struct FakeIpResolverConfig {
     pool: Arc<FakeIpPool>,
     policy: FakeIpPolicy,
+    /// Whether a policy-matched IN HTTPS/SVCB question is answered locally
+    /// with terminal empty NOERROR (NODATA) instead of reaching the upstream
+    /// backend. Off unless [`ResolverBuilder::fake_ip_https_svcb_nodata`] was
+    /// called; the builder keeps this separate from the pool/policy so the
+    /// opt-in works regardless of call order.
+    https_svcb_nodata: bool,
 }
 
 impl Resolver {
@@ -203,6 +209,7 @@ impl Resolver {
             executor: None,
             cache: CacheConfig::new(),
             fake_ip: None,
+            fake_ip_https_svcb_nodata: false,
             route_hook: None,
             observability_sink: None,
         }
@@ -1390,16 +1397,19 @@ fn cache_hit_response(query: &Message, cached: &CachedAnswer, now: Instant) -> M
 /// Returns a locally synthesized Fake IP response when `query` is handled by
 /// `fake_ip`, or `None` when the ordinary resolver pipeline must handle it.
 ///
-/// Only IN A, IN AAAA, and canonical IN reverse PTR questions can be handled. A
-/// synthesized response intentionally bypasses the resolver cache and every
-/// upstream backend: its lifetime is the pool mapping lifetime and the pool
-/// is the authority for its reverse range.
+/// Only IN A, IN AAAA, and canonical IN reverse PTR questions can be answered
+/// from the pool. A synthesized response intentionally bypasses the resolver
+/// cache and every upstream backend: its lifetime is the pool mapping
+/// lifetime and the pool is the authority for its reverse range.
 ///
 /// SVCB and HTTPS questions are never answered from the pool, even for a
-/// policy-matched name: they advertise transport parameters, not an address,
-/// so they must always reach the upstream backend. This is guarded explicitly
-/// rather than left to the wildcard arm so a later edit that broadens address
-/// synthesis cannot silently leak a synthetic address into them.
+/// policy-matched name: they advertise transport parameters, not an address.
+/// By default they follow normal resolution. When the resolver opted in via
+/// [`ResolverBuilder::fake_ip_https_svcb_nodata`], a policy-matched IN
+/// SVCB/HTTPS question is instead answered locally with terminal empty NOERROR
+/// (NODATA), so an upstream `ipv4hint`/`ipv6hint` cannot bypass the Fake IP
+/// mapping. The NODATA branch returns before the route hook, cache, and any
+/// upstream. Non-matching names and non-IN questions always pass through.
 fn fake_ip_answer(query: &Message, fake_ip: &FakeIpResolverConfig) -> Result<Option<Message>> {
     let Some(question) = query.questions.first() else {
         return Ok(None);
@@ -1409,9 +1419,13 @@ fn fake_ip_answer(query: &Message, fake_ip: &FakeIpResolverConfig) -> Result<Opt
     }
 
     match question.qtype {
-        // Both alternatives denote the same behaviour as a nested or-pattern;
-        // they are spelled separately for clarity, not as a behaviour change.
-        RecordType::Svcb | RecordType::Https => Ok(None),
+        RecordType::Svcb | RecordType::Https => {
+            if fake_ip.https_svcb_nodata && fake_ip.policy.matches(&question.name) {
+                Ok(Some(local_response(query, Rcode::NoError)))
+            } else {
+                Ok(None)
+            }
+        }
         RecordType::A if fake_ip.policy.matches(&question.name) => {
             if !fake_ip.pool.ipv4_enabled() {
                 return Ok(Some(local_response(query, Rcode::NoError)));
@@ -1767,6 +1781,11 @@ pub struct ResolverBuilder {
     executor: Option<Arc<dyn BackgroundExecutor>>,
     cache: CacheConfig,
     fake_ip: Option<FakeIpResolverConfig>,
+    /// Opt-in Fake IP HTTPS/SVCB NODATA. Stored on the builder so the choice
+    /// survives `.fake_ip()` being called before or after the opt-in:
+    /// `.fake_ip()` copies the flag into the config, while the opt-in method
+    /// updates an already configured Fake IP policy.
+    fake_ip_https_svcb_nodata: bool,
     route_hook: Option<Box<dyn RouteHook>>,
     observability_sink: Option<Arc<dyn ObservabilitySink>>,
 }
@@ -1810,8 +1829,45 @@ impl ResolverBuilder {
     /// one of the pool's ranges are likewise handled locally: live mappings
     /// return PTR, and an unmapped address returns NXDOMAIN. All other
     /// questions follow normal split-DNS resolution.
+    ///
+    /// A matching IN HTTPS/SVCB question follows normal resolution unless
+    /// [`ResolverBuilder::fake_ip_https_svcb_nodata`] is also called; see that
+    /// method for the opt-in local NODATA behavior.
     pub fn fake_ip(mut self, pool: Arc<FakeIpPool>, policy: FakeIpPolicy) -> Self {
-        self.fake_ip = Some(FakeIpResolverConfig { pool, policy });
+        self.fake_ip = Some(FakeIpResolverConfig {
+            pool,
+            policy,
+            https_svcb_nodata: self.fake_ip_https_svcb_nodata,
+        });
+        self
+    }
+
+    /// Opts in to answering a policy-matched IN HTTPS or SVCB question locally
+    /// with an empty NOERROR (NODATA) response instead of resolving it.
+    ///
+    /// When enabled and the name matches the Fake IP policy configured by
+    /// [`ResolverBuilder::fake_ip`], an IN HTTPS (`TYPE65`) or SVCB
+    /// (`TYPE64`) question is answered terminally: `NOERROR` with no answer,
+    /// authority, or additional records and no synthetic address or
+    /// `ipv4hint`/`ipv6hint`. The response is produced before route-hook
+    /// selection, cache lookup, coalescing, and any upstream backend, so the
+    /// real service-binding hints never reach the client and never enter the
+    /// cache. EDNS(0) OPT alignment matches other local Fake IP answers: no
+    /// OPT when the query had none, otherwise one aligned OPT (including the
+    /// DO bit), which is protocol metadata rather than an address hint.
+    ///
+    /// The setting is off by default. It is order-independent in the builder
+    /// chain (it works whether called before or after
+    /// [`ResolverBuilder::fake_ip`]) and has no effect when Fake IP is not
+    /// configured. When disabled, when the name does not match the policy, or
+    /// when the question is not in the IN class, HTTPS/SVCB and every other
+    /// type keep their normal resolution behavior; other Fake IP types are
+    /// unchanged.
+    pub fn fake_ip_https_svcb_nodata(mut self) -> Self {
+        self.fake_ip_https_svcb_nodata = true;
+        if let Some(fake_ip) = self.fake_ip.as_mut() {
+            fake_ip.https_svcb_nodata = true;
+        }
         self
     }
 
@@ -2506,6 +2562,10 @@ mod tests {
             clock: base.clock,
             executor: base.executor,
             cache: CacheConfig::new(),
+            fake_ip_https_svcb_nodata: base
+                .fake_ip
+                .as_ref()
+                .is_some_and(|config| config.https_svcb_nodata),
             fake_ip: base.fake_ip,
             route_hook: base.route_hook,
             observability_sink: Some(sink.clone()),
@@ -3374,16 +3434,20 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
 
-    /// SVCB and HTTPS never synthesize an address from the Fake IP pool, even
-    /// for a policy-matched name: the query must reach the upstream backend.
-    async fn assert_fake_ip_passes_through(qtype: RecordType) {
+    /// A resolver with one default group, a counting backend and a counting
+    /// route hook, optional Fake IP (pool + policy), the HTTPS/SVCB NODATA
+    /// opt-in applied after `.fake_ip()` (or not), and an enabled cache, so a
+    /// test can observe the whole downstream pipeline.
+    fn fake_ip_https_resolver(
+        enable_nodata: bool,
+    ) -> (Resolver, Arc<AtomicUsize>, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         let hook_calls = Arc::new(AtomicUsize::new(0));
         let backend = CountingBackend {
             answer: a_answer("example.test", 300),
             calls: calls.clone(),
         };
-        let resolver = Resolver::builder(
+        let mut builder = Resolver::builder(
             SplitDnsPolicy::builder()
                 .default_group(UpstreamGroupId::new("g"))
                 .build(),
@@ -3396,35 +3460,281 @@ mod tests {
         .route_hook(FixedHook {
             decision: Ok(RouteDecision::Use(UpstreamGroupId::new("g"))),
             calls: hook_calls.clone(),
-        })
-        .build();
+        });
+        if enable_nodata {
+            builder = builder.fake_ip_https_svcb_nodata();
+        }
+        (builder.build(), calls, hook_calls)
+    }
 
+    /// Enabled + matched IN HTTPS/SVCB is terminal local NODATA: empty
+    /// NOERROR, no route hook, no backend, no cache lookup/store, and no
+    /// synthetic address or hints. Repeated queries are equally terminal.
+    async fn assert_fake_ip_https_svcb_nodata_terminal(qtype: RecordType) {
+        let (resolver, calls, hook_calls) = fake_ip_https_resolver(true);
+
+        for id in [71_u16, 72] {
+            let answer = resolver
+                .resolve(&query_for_type("www.example.test", qtype, Class::In, id))
+                .await
+                .unwrap();
+            assert_eq!(id, answer.header.id);
+            assert!(answer.header.qr);
+            assert_eq!(answer.header.rcode, Rcode::NoError);
+            assert!(
+                answer.answers.is_empty(),
+                "qtype {qtype:?} NODATA must carry no answers"
+            );
+            assert!(answer.authorities.is_empty());
+            assert!(answer.additionals.is_empty());
+            assert_eq!(
+                answer.questions,
+                query_for_type("www.example.test", qtype, Class::In, id).questions
+            );
+        }
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "qtype {qtype:?} must not reach the backend"
+        );
+        assert_eq!(
+            hook_calls.load(Ordering::SeqCst),
+            0,
+            "qtype {qtype:?} must be terminal before the route hook"
+        );
+        let stats = resolver.cache_stats();
+        assert_eq!(stats.hits(), 0, "NODATA must not be served from cache");
+        assert_eq!(stats.misses(), 0, "NODATA must skip cache lookup");
+        assert_eq!(stats.inserts(), 0, "NODATA must not be cached");
+        assert_eq!(stats.coalesced(), 0, "NODATA must not coalesce");
+    }
+
+    #[tokio::test]
+    async fn fake_ip_https_nodata_is_terminal() {
+        assert_fake_ip_https_svcb_nodata_terminal(RecordType::Https).await;
+    }
+
+    #[tokio::test]
+    async fn fake_ip_svcb_nodata_is_terminal() {
+        assert_fake_ip_https_svcb_nodata_terminal(RecordType::Svcb).await;
+    }
+
+    /// Disabled (the default) preserves normal upstream resolution for a
+    /// matched IN HTTPS/SVCB question.
+    async fn assert_fake_ip_https_svcb_default_passthrough(qtype: RecordType) {
+        let (resolver, calls, hook_calls) = fake_ip_https_resolver(false);
         let answer = resolver
             .resolve(&query_for_type("www.example.test", qtype, Class::In, 7))
             .await
             .unwrap();
-
         assert_eq!(
             calls.load(Ordering::SeqCst),
             1,
-            "qtype {qtype:?} must be resolved upstream, not synthesized"
+            "qtype {qtype:?} must be resolved upstream when the option is off"
         );
         assert_eq!(
             hook_calls.load(Ordering::SeqCst),
             1,
-            "qtype {qtype:?} must run the ordinary pipeline"
+            "qtype {qtype:?} must run the ordinary pipeline when the option is off"
         );
         assert_eq!(answer.answers, a_answer("example.test", 300).answers);
     }
 
     #[tokio::test]
-    async fn fake_ip_https_query_goes_upstream() {
-        assert_fake_ip_passes_through(RecordType::Https).await;
+    async fn fake_ip_https_default_passes_through_upstream() {
+        assert_fake_ip_https_svcb_default_passthrough(RecordType::Https).await;
     }
 
     #[tokio::test]
-    async fn fake_ip_svcb_query_goes_upstream() {
-        assert_fake_ip_passes_through(RecordType::Svcb).await;
+    async fn fake_ip_svcb_default_passes_through_upstream() {
+        assert_fake_ip_https_svcb_default_passthrough(RecordType::Svcb).await;
+    }
+
+    /// Enabled, but the name does not match the Fake IP policy: normal
+    /// upstream resolution, proving the NODATA is policy-gated rather than a
+    /// blanket answer.
+    #[tokio::test]
+    async fn fake_ip_https_nodata_enabled_non_matching_name_goes_upstream() {
+        let (resolver, calls, hook_calls) = fake_ip_https_resolver(true);
+        let answer = resolver
+            .resolve(&query_for_type(
+                "other.test",
+                RecordType::Https,
+                Class::In,
+                8,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(answer.answers, a_answer("example.test", 300).answers);
+    }
+
+    /// Enabled, matched, but the question class is not IN: normal upstream
+    /// resolution, proving the NODATA honors the IN-only contract.
+    #[tokio::test]
+    async fn fake_ip_https_nodata_enabled_non_in_class_goes_upstream() {
+        let (resolver, calls, hook_calls) = fake_ip_https_resolver(true);
+        let answer = resolver
+            .resolve(&query_for_type(
+                "www.example.test",
+                RecordType::Https,
+                Class::Ch,
+                9,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(answer.answers, a_answer("example.test", 300).answers);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+    }
+
+    /// The opt-in is order-independent: even when it is called before
+    /// `.fake_ip()`, a matched IN HTTPS query is still terminal NODATA.
+    #[tokio::test]
+    async fn fake_ip_https_nodata_is_order_independent() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::new(AtomicUsize::new(0));
+        let resolver = Resolver::builder(
+            SplitDnsPolicy::builder()
+                .default_group(UpstreamGroupId::new("g"))
+                .build(),
+        )
+        .backend(
+            UpstreamGroupId::new("g"),
+            CountingBackend {
+                answer: a_answer("example.test", 300),
+                calls: calls.clone(),
+            },
+        )
+        .fake_ip_https_svcb_nodata()
+        .fake_ip(
+            fake_ip_pool(PoolClock::new()),
+            fake_ip_policy("example.test"),
+        )
+        .route_hook(FixedHook {
+            decision: Ok(RouteDecision::Use(UpstreamGroupId::new("g"))),
+            calls: hook_calls.clone(),
+        })
+        .build();
+
+        let answer = resolver
+            .resolve(&query_for_type(
+                "www.example.test",
+                RecordType::Svcb,
+                Class::In,
+                12,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(answer.header.rcode, Rcode::NoError);
+        assert!(answer.answers.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// The opt-in has no effect when Fake IP is not configured: an IN HTTPS
+    /// query resolves normally even though the method was called.
+    #[tokio::test]
+    async fn fake_ip_https_nodata_without_fake_ip_config_has_no_effect() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let resolver = Resolver::builder(
+            SplitDnsPolicy::builder()
+                .default_group(UpstreamGroupId::new("g"))
+                .build(),
+        )
+        .backend(
+            UpstreamGroupId::new("g"),
+            CountingBackend {
+                answer: a_answer("example.test", 300),
+                calls: calls.clone(),
+            },
+        )
+        .fake_ip_https_svcb_nodata()
+        .build();
+
+        let answer = resolver
+            .resolve(&query_for_type(
+                "www.example.test",
+                RecordType::Https,
+                Class::In,
+                13,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(answer.answers, a_answer("example.test", 300).answers);
+    }
+
+    /// Enabled + matched: EDNS(0) alignment matches other local Fake IP
+    /// answers. No OPT in the query yields no OPT; a valid OPT is aligned,
+    /// preserving the DO bit, while answers stay empty and the pipeline is
+    /// untouched.
+    async fn assert_fake_ip_https_svcb_edns_alignment(qtype: RecordType) {
+        let (resolver, calls, hook_calls) = fake_ip_https_resolver(true);
+
+        let no_opt = resolver
+            .resolve(&query_for_type("www.example.test", qtype, Class::In, 60))
+            .await
+            .unwrap();
+        assert_eq!(no_opt.edns().unwrap(), None);
+        assert!(no_opt.answers.is_empty());
+
+        for dnssec_ok in [false, true] {
+            let mut query = edns_query_for("www.example.test", 4096, dnssec_ok);
+            query.questions[0].qtype = qtype;
+            let aligned = resolver.resolve(&query).await.unwrap();
+            let mut expected = Edns::new(1232);
+            expected.set_dnssec_ok(dnssec_ok);
+            assert_eq!(
+                aligned.edns().unwrap(),
+                Some(expected),
+                "qtype {qtype:?} must align OPT with DO={dnssec_ok}"
+            );
+            assert!(aligned.answers.is_empty());
+            assert_eq!(
+                aligned.additionals.len(),
+                1,
+                "the single aligned OPT is the only additional record"
+            );
+            assert_eq!(aligned.additionals[0].rtype, RecordType::Other(41));
+        }
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn fake_ip_https_nodata_aligns_edns() {
+        assert_fake_ip_https_svcb_edns_alignment(RecordType::Https).await;
+    }
+
+    #[tokio::test]
+    async fn fake_ip_svcb_nodata_aligns_edns() {
+        assert_fake_ip_https_svcb_edns_alignment(RecordType::Svcb).await;
+    }
+
+    /// Enabling the HTTPS/SVCB NODATA opt-in leaves A/AAAA local synthesis
+    /// intact: a matched IN A question still returns a pool address with no
+    /// upstream call.
+    #[tokio::test]
+    async fn fake_ip_https_nodata_opt_in_preserves_a_synthesis() {
+        let (resolver, calls, hook_calls) = fake_ip_https_resolver(true);
+        let answer = resolver
+            .resolve(&query_for_type(
+                "www.example.test",
+                RecordType::A,
+                Class::In,
+                14,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(answer.header.rcode, Rcode::NoError);
+        assert_eq!(answer.answers.len(), 1);
+        assert_eq!(answer.answers[0].rtype, RecordType::A);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

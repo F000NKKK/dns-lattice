@@ -421,6 +421,17 @@ return the active mapping or NXDOMAIN. A selected but disabled address family
 returns local NODATA. Emitted DNS TTL never exceeds the mapping's remaining
 lifetime.
 
+HTTPS (type 65) and SVCB (type 64) answers carry `ipv4hint`/`ipv6hint`
+addresses that would expose the real target and bypass the Fake IP mapping.
+The independent, default-off `ResolverBuilder::fake_ip_https_svcb_nodata`
+opt-in answers a policy-matched IN HTTPS/SVCB question locally with an empty
+NOERROR (NODATA). Like other Fake IP terminal answers it is produced before
+route-hook selection, cache lookup/coalescing, and upstream, and it is not
+cached; EDNS(0) OPT alignment is unchanged. When the option is off, the name
+does not match, or the class is not IN, HTTPS/SVCB resolves through the
+ordinary pipeline. Other Fake IP types are unaffected, and the opt-in is
+order-independent in the builder chain and inert without Fake IP configured.
+
 The crate supplies no durable persistence or serialization format for
 snapshots.
 

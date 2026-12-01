@@ -117,6 +117,11 @@ Reports involving any of the following are in scope:
 - Fake IP allocation, eviction, reverse lookup, snapshot restoration, or
   TTL/expiry behavior that can corrupt mappings or consume resources without
   bound;
+- a Fake IP address-hint leak through HTTPS/SVCB answers, i.e. a way to make
+  an enabled `ResolverBuilder::fake_ip_https_svcb_nodata` configuration return
+  a real `ipv4hint`/`ipv6hint` (or a route-hook, cache, or upstream interaction)
+  for a policy-matched name. The protection is an explicit opt-in, default-off
+  policy and only covers policy-matched IN HTTPS/SVCB names;
 - route-hook behavior that leaks a query through unintended static fallback,
   shares cache entries across effective groups, bypasses terminal Fake IP
   handling, fails cancellation isolation, or enables same-resolver re-entry;

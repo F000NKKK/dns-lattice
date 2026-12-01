@@ -87,7 +87,9 @@ composable.
 - ✅ **Ordered failover**: backends in one group are tried in registration
   order; timeout, transport, and TLS failures move on to the next one
 - ✅ **Fake IP synthesis**: matching A/AAAA and in-range PTR questions are
-  answered locally from a `FakeIpPool`
+  answered locally from a `FakeIpPool`; an optional opt-in answers
+  policy-matched HTTPS/SVCB questions with local NODATA to block address-hint
+  leakage
 
 ### Transports
 - ✅ **UDP and TCP** in the default build, with UDP → TCP fallback on `TC=1`
@@ -636,6 +638,24 @@ state:
 
 Fake IP answers are terminal before static routing, hooks, ordinary cache, and
 upstream calls. Their DNS TTL never exceeds the mapping's remaining lifetime.
+
+HTTPS (type 65) and SVCB (type 64) answers carry `ipv4hint`/`ipv6hint`
+addresses, not synthetic ones, so a client could reach the real address and
+bypass the Fake IP mapping. `ResolverBuilder::fake_ip_https_svcb_nodata` is an
+independent, **default-off** opt-in that closes this hole:
+
+- when enabled and the name matches the Fake IP policy, an IN HTTPS or SVCB
+  question is answered locally with an empty `NOERROR` (NODATA) — no answers,
+  no hints, no synthetic address;
+- this answer is terminal before the route hook, cache/coalescing, and any
+  upstream, and it is not stored in the cache;
+- EDNS(0) alignment matches other local Fake IP answers (no OPT when the query
+  had none, otherwise one aligned OPT including the DO bit);
+- when disabled (the default), for a non-matching name, or for a non-IN
+  question, HTTPS/SVCB resolves normally through hooks, cache, and upstream.
+
+The opt-in is order-independent in the builder chain and has no effect unless
+Fake IP is also configured.
 
 DNS Lattice intentionally does **not** define durable Fake IP persistence or a
 snapshot serialization format.

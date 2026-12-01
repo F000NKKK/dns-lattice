@@ -55,6 +55,14 @@
 //! mapping's remaining lifetime; pools remain caller-owned and have no
 //! durable persistence built in.
 //!
+//! [`engine::ResolverBuilder::fake_ip_https_svcb_nodata`] is an independent,
+//! default-off opt-in that suppresses address-hint leakage: when enabled, a
+//! policy-matched IN HTTPS (or SVCB) question is answered locally with an
+//! empty NOERROR (NODATA) before the route hook, cache, and any upstream, so
+//! real `ipv4hint`/`ipv6hint` values never bypass the Fake IP mapping. When
+//! it is off (the default), or the name does not match or the class is not
+//! IN, those questions resolve normally.
+//!
 //! # Dynamic routing hooks
 //!
 //! [`hooks::RouteHook`] is an opt-in, selection-only extension point for an

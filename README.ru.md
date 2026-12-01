@@ -88,7 +88,9 @@ application-specific routing. DNS Lattice разделяет эти ответс
 - ✅ **Упорядоченный failover**: backends одной группы пробуются в порядке
   регистрации; timeout-, transport- и TLS-ошибки переводят на следующий
 - ✅ **Синтез Fake IP**: подходящие A/AAAA и PTR из диапазона отвечаются
-  локально из `FakeIpPool`
+  локально из `FakeIpPool`; опциональный opt-in отвечает HTTPS/SVCB
+  именам, подпадающим под политику, локальным NODATA, блокируя утечку
+  address hints
 
 ### Транспорты
 - ✅ **UDP и TCP** в сборке по умолчанию, с переходом UDP → TCP при `TC=1`
@@ -642,6 +644,26 @@ IPv4/IPv6 state:
 Fake IP answers terminal: они выполняются до static routing, hooks, ordinary
 cache и upstream calls. Их DNS TTL никогда не превышает remaining lifetime
 mapping.
+
+Ответы HTTPS (тип 65) и SVCB (тип 64) содержат `ipv4hint`/`ipv6hint` с
+реальными адресами, а не синтетическими, поэтому клиент мог бы достучаться до
+настоящего адреса в обход Fake IP mapping. `ResolverBuilder::fake_ip_https_svcb_nodata`
+— независимый, **по умолчанию выключенный** opt-in, закрывающий эту дыру:
+
+- когда он включён и имя подпадает под Fake IP policy, IN HTTPS или SVCB
+  вопрос отвечается локально пустым `NOERROR` (NODATA) — без ответов, без
+  hints, без синтетического адреса;
+- этот ответ terminal до route hook, cache/coalescing и любого upstream, и он
+  не сохраняется в cache;
+- выравнивание EDNS(0) совпадает с другими локальными Fake IP ответами (без
+  OPT, если его не было в запросе, иначе один выровненный OPT с сохранением
+  бита DO);
+- когда он выключен (по умолчанию), для неподходящего имени или для вопроса не
+  в классе IN HTTPS/SVCB разрешается обычным путём через hooks, cache и
+  upstream.
+
+Opt-in не зависит от порядка в builder chain и не действует, если Fake IP не
+настроен.
 
 DNS Lattice намеренно **не** определяет durable Fake IP persistence и формат
 сериализации snapshots.
