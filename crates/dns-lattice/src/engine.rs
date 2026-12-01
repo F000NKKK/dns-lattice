@@ -46,6 +46,14 @@ use crate::upstream::{DEFAULT_EDNS_UDP_PAYLOAD_SIZE, UpstreamBackend};
 /// clamped, counted down, or used to compute a cache lifetime.
 const OPT_RTYPE: u16 = 41;
 
+/// The `TYPE` value of the SVCB RR (RFC 9460). The model does not give it a
+/// dedicated [`RecordType`] variant, so it arrives as [`RecordType::Other`].
+const SVCB_RTYPE: u16 = 64;
+
+/// The `TYPE` value of the HTTPS RR (RFC 9460), an SVCB alias. Like SVCB it
+/// arrives as [`RecordType::Other`].
+const HTTPS_RTYPE: u16 = 65;
+
 /// A source of the current time, abstracted so tests can advance it
 /// deterministically instead of relying on real `sleep`.
 ///
@@ -1394,6 +1402,12 @@ fn cache_hit_response(query: &Message, cached: &CachedAnswer, now: Instant) -> M
 /// synthesized response intentionally bypasses the resolver cache and every
 /// upstream backend: its lifetime is the pool mapping lifetime and the pool
 /// is the authority for its reverse range.
+///
+/// SVCB and HTTPS questions are never answered from the pool, even for a
+/// policy-matched name: they advertise transport parameters, not an address,
+/// so they must always reach the upstream backend. This is guarded explicitly
+/// rather than left to the wildcard arm so a later edit that broadens address
+/// synthesis cannot silently leak a synthetic address into them.
 fn fake_ip_answer(query: &Message, fake_ip: &FakeIpResolverConfig) -> Result<Option<Message>> {
     let Some(question) = query.questions.first() else {
         return Ok(None);
@@ -1403,6 +1417,7 @@ fn fake_ip_answer(query: &Message, fake_ip: &FakeIpResolverConfig) -> Result<Opt
     }
 
     match question.qtype {
+        RecordType::Other(SVCB_RTYPE | HTTPS_RTYPE) => Ok(None),
         RecordType::A if fake_ip.policy.matches(&question.name) => {
             if !fake_ip.pool.ipv4_enabled() {
                 return Ok(Some(local_response(query, Rcode::NoError)));
@@ -3363,6 +3378,64 @@ mod tests {
         assert_eq!(answer.header.rcode, Rcode::NoError);
         assert!(answer.answers.is_empty());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    /// SVCB and HTTPS never synthesize an address from the Fake IP pool, even
+    /// for a policy-matched name: the query must reach the upstream backend.
+    async fn assert_fake_ip_passes_through(qtype: u16) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls = Arc::new(AtomicUsize::new(0));
+        let backend = CountingBackend {
+            answer: a_answer("example.test", 300),
+            calls: calls.clone(),
+        };
+        let resolver = Resolver::builder(
+            SplitDnsPolicy::builder()
+                .default_group(UpstreamGroupId::new("g"))
+                .build(),
+        )
+        .backend(UpstreamGroupId::new("g"), backend)
+        .fake_ip(
+            fake_ip_pool(PoolClock::new()),
+            fake_ip_policy("example.test"),
+        )
+        .route_hook(FixedHook {
+            decision: Ok(RouteDecision::Use(UpstreamGroupId::new("g"))),
+            calls: hook_calls.clone(),
+        })
+        .build();
+
+        let answer = resolver
+            .resolve(&query_for_type(
+                "www.example.test",
+                RecordType::Other(qtype),
+                Class::In,
+                7,
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "qtype {qtype} must be resolved upstream, not synthesized"
+        );
+        assert_eq!(
+            hook_calls.load(Ordering::SeqCst),
+            1,
+            "qtype {qtype} must run the ordinary pipeline"
+        );
+        assert_eq!(answer.answers, a_answer("example.test", 300).answers);
+    }
+
+    #[tokio::test]
+    async fn fake_ip_https_query_goes_upstream() {
+        assert_fake_ip_passes_through(HTTPS_RTYPE).await;
+    }
+
+    #[tokio::test]
+    async fn fake_ip_svcb_query_goes_upstream() {
+        assert_fake_ip_passes_through(SVCB_RTYPE).await;
     }
 
     #[tokio::test]
