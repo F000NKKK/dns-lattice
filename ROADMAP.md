@@ -57,6 +57,9 @@ In scope:
   validation, and integration with the resolver and its response cache. The
   currently implemented restricted DNSSEC helpers become building blocks of
   this work and must not be described as complete validation on their own.
+  In 2.x, validation and targeted discovery use the configured upstream group;
+  this remains a forwarding resolver and does not iteratively walk root,
+  TLD and authoritative servers.
 - Reach exhaustive Hickory test-coverage parity and run a dedicated fuzz/soak
   program; normal correctness/security review and cross-platform CI remain
   release gates.
@@ -74,3 +77,12 @@ In scope:
 - Rule-syntax compilation — tracked in `flow-lattice`.
 - TUN/TAP device management and packet forwarding.
 - Cross-crate composition and application wiring — tracked in `sdk-lattice`.
+
+## Future direction: 3.0.0 (planned, not yet scoped)
+
+- Add an iterative recursive resolver that can walk delegations from root
+  through TLD to authoritative servers, with configurable resolution/route
+  overrides and related recursion controls.
+- This is a planned product direction only. The 3.0 release scope, ADRs,
+  acceptance criteria and schedule will be defined after 2.0; no 3.0 tasks or
+  release date are committed yet.
