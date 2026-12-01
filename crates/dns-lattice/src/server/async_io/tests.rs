@@ -195,6 +195,144 @@ fn concurrent_datagrams_with_tokio_executor() {
     concurrent_datagrams(true);
 }
 
+fn concurrent_streams(tokio: bool) {
+    use dns_lattice_model::UpstreamGroupId;
+    use std::num::NonZeroUsize;
+    let group = UpstreamGroupId::new("test");
+    let policy = SplitDnsPolicy::builder()
+        .default_group(group.clone())
+        .build();
+    let resolver = Resolver::builder(policy)
+        .backend(
+            group,
+            TwoRequestBarrier {
+                count: std::sync::atomic::AtomicUsize::new(0),
+                event: event_listener::Event::new(),
+            },
+        )
+        .build();
+    let handler = RequestHandler::new(Arc::new(resolver));
+    let listener = AsyncIoStreamListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = Arc::new(event_listener::Event::new());
+    let shutdown_task = shutdown.clone();
+    let thread = run_server(tokio, async move {
+        handler
+            .serve_streams_until(
+                &listener,
+                NonZeroUsize::new(2).unwrap(),
+                Duration::from_secs(3),
+                async move {
+                    shutdown_task.listen().await;
+                },
+            )
+            .await
+            .unwrap();
+    });
+    let mut clients = Vec::new();
+    for (id, name) in [(41, "one.example"), (42, "two.example")] {
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut message = Message::decode(&query(id)).unwrap();
+        message.questions[0].name = Name::from_ascii(name).unwrap();
+        let data = message.encode().unwrap();
+        client
+            .write_all(&(data.len() as u16).to_be_bytes())
+            .unwrap();
+        client.write_all(&data).unwrap();
+        clients.push(client);
+    }
+    let mut ids = Vec::new();
+    for client in &mut clients {
+        let mut prefix = [0; 2];
+        client.read_exact(&mut prefix).unwrap();
+        let mut data = vec![0; u16::from_be_bytes(prefix) as usize];
+        client.read_exact(&mut data).unwrap();
+        ids.push(Message::decode(&data).unwrap().header.id);
+    }
+    ids.sort_unstable();
+    assert_eq!(ids, [41, 42]);
+    shutdown.notify(usize::MAX);
+    thread.join().unwrap();
+}
+#[test]
+fn concurrent_streams_with_async_io_executor() {
+    concurrent_streams(false);
+}
+#[test]
+fn concurrent_streams_with_tokio_executor() {
+    concurrent_streams(true);
+}
+
+#[test]
+fn stream_limit_and_shutdown_cancel_pending_connection() {
+    use dns_lattice_model::UpstreamGroupId;
+    use std::{
+        num::NonZeroUsize,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+    };
+    let (started, observed) = mpsc::channel();
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let group = UpstreamGroupId::new("test");
+    let policy = SplitDnsPolicy::builder()
+        .default_group(group.clone())
+        .build();
+    let resolver = Resolver::builder(policy)
+        .backend(
+            group,
+            PendingBackend {
+                started,
+                dropped: dropped.clone(),
+            },
+        )
+        .build();
+    let handler = RequestHandler::new(Arc::new(resolver));
+    let listener = AsyncIoStreamListener::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = listener.local_addr().unwrap();
+    let shutdown = Arc::new(event_listener::Event::new());
+    let shutdown_task = shutdown.clone();
+    let thread = run_server(false, async move {
+        handler
+            .serve_streams_until(
+                &listener,
+                NonZeroUsize::new(1).unwrap(),
+                Duration::from_secs(3),
+                async move {
+                    shutdown_task.listen().await;
+                },
+            )
+            .await
+            .unwrap();
+    });
+    let mut client = TcpStream::connect(address).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let data = query(31);
+    client
+        .write_all(&(data.len() as u16).to_be_bytes())
+        .unwrap();
+    client.write_all(&data).unwrap();
+    observed.recv_timeout(Duration::from_secs(3)).unwrap();
+    // The listener pauses accepting at the connection limit, so a second
+    // connection stays in the accept backlog and never reaches the resolver.
+    let mut second = TcpStream::connect(address).unwrap();
+    let data = query(32);
+    second
+        .write_all(&(data.len() as u16).to_be_bytes())
+        .unwrap();
+    second.write_all(&data).unwrap();
+    assert!(observed.recv_timeout(Duration::from_millis(100)).is_err());
+    shutdown.notify(usize::MAX);
+    thread.join().unwrap();
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+}
+
 struct PendingBackend {
     started: std::sync::mpsc::Sender<()>,
     dropped: Arc<std::sync::atomic::AtomicUsize>,

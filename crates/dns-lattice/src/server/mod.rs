@@ -10,6 +10,7 @@ mod answer;
 mod datagram_loop;
 mod handler;
 mod listener;
+mod stream_loop;
 pub use handler::RequestHandler;
 pub use listener::{DatagramListener, StreamListener};
 

@@ -47,7 +47,8 @@ modules; flat root aliases are intentionally not exposed:
 - `server`: `RequestHandler` for runtime-independent handling of UDP and stream messages;
   `DatagramListener` / `StreamListener` and optional `async-io` listeners supply UDP and TCP I/O;
   `RawStreamListener` / `TlsAcceptor` add DNS-over-TLS with `tls-stream`;
-  `serve_datagrams_until` polls bounded concurrent requests without spawning;
+  `serve_datagrams_until` and `serve_streams_until` poll bounded concurrent
+  requests and connections without spawning;
   the application controls scheduling and shutdown. `Server` / `ServerBuilder` provide the existing Tokio-based inbound listeners over a shared
   `Arc<Resolver>`, with `serve` and `serve_until`;
 - `fakeip`: `FakeIpPool` / `FakeIpPolicy`; `hooks`: the `RouteHook` dynamic route-selection

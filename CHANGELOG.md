@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with an explicit in-flight limit and caller-provided shutdown future. It
   does not spawn tasks and cancels pending work when stopped.
 
+- `RequestHandler::serve_streams_until` serves stream connections
+  concurrently with an explicit connection limit, per-connection I/O
+  timeouts and a caller-provided shutdown future. It does not spawn tasks;
+  per-connection errors do not stop the listener and pending connections
+  are cancelled when stopped.
+
 - `HttpBackend` validates DNS-over-HTTPS responses received through a
   caller-provided `DohTransport`. HTTP connection management, TLS policy,
   timeouts and bounded body reading are the transport implementation’s responsibility.
