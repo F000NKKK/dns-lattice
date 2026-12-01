@@ -19,8 +19,25 @@
 //!   of the whole batch (including spawning the tasks) divided by the
 //!   number of resolutions.
 //!
-//! hickory's cache cannot sit behind an in-process upstream, so its
-//! cache-hit numbers come from the loopback resolver benchmark instead.
+//! - `hickory_response_cache/<operation>/<concurrency>/<keys>`:
+//!   `hickory-resolver` 0.26.3's public `ResponseCache` driven directly
+//!   (no resolver, no upstream): `insert` of the same `CONTENDED_ENTRIES`
+//!   key set dns-lattice uses, and `get` of a fully warmed entry. The key
+//!   set and the response message are built by `hickory_query` and
+//!   `hickory_answer` from the same `Mix::A.fqdn(...)` strings that the
+//!   dns-lattice `query` helper uses.
+//!   One task runs on a current-thread runtime at concurrency 1, and
+//!   16/64/256 tasks on a 256-worker multi-thread runtime otherwise, each
+//!   task rotating over its own balanced, disjoint slice of the key set; the
+//!   time per operation is the wall time of the batch divided by its number
+//!   of operations.
+//!
+//! hickory's resolver cache cannot sit behind an in-process upstream, so
+//! hickory's cache-*hit* end-to-end numbers still come from the loopback
+//! resolver benchmark; the group above measures only the cache itself and
+//! is not comparable with `cache_hit`/`cache_hit_contended` (different
+//! operation: the dns-lattice entries also pay question extraction,
+//! split-DNS routing and the cloned response).
 //!
 //! Run with `cargo bench --bench cache` from `bench/resolver`.
 
@@ -39,6 +56,12 @@ use dns_lattice::model::{
 };
 use dns_lattice::upstream::UpstreamBackend;
 use dns_lattice_bench_resolver::wire::Mix;
+use hickory_resolver::proto::op::{Message as HkMessage, MessageType, OpCode as HkOpCode, Query};
+use hickory_resolver::proto::rr::rdata::A as HkA;
+use hickory_resolver::proto::rr::{
+    Name as HkName, RData as HkRData, Record as HkRecord, RecordType as HkRecordType,
+};
+use hickory_resolver::{ResponseCache, TtlConfig};
 use tokio::runtime::{Builder, Runtime};
 
 /// Keys a single-task benchmark rotates over.
@@ -212,5 +235,165 @@ fn contended(c: &mut Criterion) {
     assert_all_hits(&calls, CONTENDED_ENTRIES);
 }
 
-criterion_group!(benches, single_task, contended);
+/// Worker threads of the hickory concurrency runs: one per task at the
+/// highest concurrency, so the tasks do not queue on the runtime.
+const HICKORY_WORKERS: usize = 256;
+/// Concurrencies of the hickory group: tasks spawned on the runtime.
+const HICKORY_CONCURRENCY: [usize; 4] = [1, 16, 64, 256];
+/// The hickory versions this group is measuring; printed at start-up so a
+/// run is traceable without a committed lockfile.
+const HICKORY_VERSION: &str = "hickory-resolver 0.26.3 / hickory-proto 0.26.3";
+
+/// The name of key `index`: the same `Mix::A.fqdn(0, index)` string [`query`]
+/// parses, so the hickory key set is identical to the dns-lattice one.
+fn hickory_name(index: usize) -> HkName {
+    HkName::from_ascii(Mix::A.fqdn(0, index as u32)).expect("bench name is valid ASCII")
+}
+
+/// The response the dns-lattice `CountingBackend` returns for `query:
+/// A, IN, TTL 3600` built directly as a hickory message.
+fn hickory_answer(index: usize) -> HkMessage {
+    let mut response = HkMessage::new(index as u16, MessageType::Response, HkOpCode::Query);
+    response.add_answer(HkRecord::from_rdata(
+        hickory_name(index),
+        3600,
+        HkRData::A(HkA::new(192, 0, 2, 1)),
+    ));
+    response
+}
+
+/// The hickory key for `index`: the same `A, IN` question as [`query`].
+fn hickory_query(index: usize) -> Query {
+    Query::query(hickory_name(index), HkRecordType::A)
+}
+
+/// A cache holding `entries` distinct warmed keys.
+fn hickory_warmed(entries: usize) -> (Arc<ResponseCache>, Arc<Vec<Query>>) {
+    let cache = ResponseCache::new(entries as u64, TtlConfig::default());
+    let now = Instant::now();
+    let queries: Vec<_> = (0..entries).map(hickory_query).collect();
+    for (index, query) in queries.iter().enumerate() {
+        cache.insert(query.clone(), Ok(hickory_answer(index)), now);
+    }
+    for query in &queries {
+        assert!(
+            cache.get(query, now).is_some(),
+            "a warmed hickory key was not a hit: bad key set or expired entry"
+        );
+    }
+    (Arc::new(cache), Arc::new(queries))
+}
+
+/// The `task`-th range of `len` distinct keys: contiguous, disjoint and
+/// balanced (one extra key for the first `len % tasks` tasks), so every task
+/// touches its own keys and all `[0, len)` are covered.
+fn hickory_keys(task: usize, tasks: usize, len: usize) -> std::ops::Range<usize> {
+    let base = len / tasks;
+    let extra = len % tasks;
+    let start = task * base + task.min(extra);
+    start..start + base + usize::from(task < extra)
+}
+
+/// Runs `operation` on `tasks` spawned tasks and returns the wall time of
+/// `iters` operations, scaled from the operations actually performed. The
+/// cache API is synchronous, so `operation` receives the key index it should
+/// touch; the runtime only gives the tasks threads (a current-thread one at
+/// concurrency 1).
+fn hickory_batch(
+    runtime: &Runtime,
+    tasks: usize,
+    iters: u64,
+    operation: impl Fn(usize) + Send + Sync + 'static,
+) -> Duration {
+    if iters == 0 || tasks == 0 {
+        return Duration::ZERO;
+    }
+    let per_task = iters.div_ceil(tasks as u64);
+    let operation = Arc::new(operation);
+    let start = Instant::now();
+    let mut done = 0u64;
+    runtime.block_on(async {
+        let mut handles = Vec::with_capacity(tasks);
+        for task in 0..tasks {
+            let operation = Arc::clone(&operation);
+            let keys = hickory_keys(task, tasks, CONTENDED_ENTRIES);
+            done += per_task;
+            handles.push(tokio::spawn(async move {
+                let mut index = keys.start;
+                for _ in 0..per_task {
+                    operation(index);
+                    index += 1;
+                    if index == keys.end {
+                        index = keys.start;
+                    }
+                }
+            }));
+        }
+        for handle in handles {
+            handle.await.unwrap();
+        }
+    });
+    let elapsed = start.elapsed();
+    if done == 0 {
+        return Duration::ZERO;
+    }
+    // Scale to exactly `iters` operations.
+    Duration::from_secs_f64(elapsed.as_secs_f64() * iters as f64 / done as f64)
+}
+
+fn hickory_response_cache(c: &mut Criterion) {
+    eprintln!("hickory_response_cache: measured against {HICKORY_VERSION}");
+    let single = Builder::new_current_thread().build().unwrap();
+    let multi = Builder::new_multi_thread()
+        .worker_threads(HICKORY_WORKERS)
+        .build()
+        .unwrap();
+    let (cache, queries) = hickory_warmed(CONTENDED_ENTRIES);
+    let mut group = c.benchmark_group("hickory_response_cache");
+    group.throughput(Throughput::Elements(1));
+    for tasks in HICKORY_CONCURRENCY {
+        let runtime = if tasks == 1 { &single } else { &multi };
+        let cache_insert = Arc::clone(&cache);
+        let cache_get = Arc::clone(&cache);
+        let queries_insert = Arc::clone(&queries);
+        let queries_get = Arc::clone(&queries);
+        group.bench_function(
+            BenchmarkId::new(format!("insert/{tasks}"), CONTENDED_ENTRIES),
+            |b| {
+                b.iter_custom(|iters| {
+                    // `iter_custom` takes an `FnMut`, so clone for this run
+                    // instead of moving the captured handles.
+                    let (cache, queries) = (cache_insert.clone(), queries_insert.clone());
+                    hickory_batch(runtime, tasks, iters, move |index| {
+                        // Each insert replaces an already-present warmed
+                        // entry (every key was warmed before the group
+                        // started), measuring the update/insert path on a
+                        // full cache. The response is hoisted, and `now` is
+                        // read per insert so a long run cannot expire entries
+                        // into a later `get`.
+                        black_box(cache.insert(
+                            queries[index].clone(),
+                            Ok(hickory_answer(index)),
+                            Instant::now(),
+                        ));
+                    })
+                })
+            },
+        );
+        group.bench_function(
+            BenchmarkId::new(format!("get/{tasks}"), CONTENDED_ENTRIES),
+            |b| {
+                b.iter_custom(|iters| {
+                    let (cache, queries) = (cache_get.clone(), queries_get.clone());
+                    hickory_batch(runtime, tasks, iters, move |index| {
+                        black_box(cache.get(&queries[index], Instant::now()));
+                    })
+                })
+            },
+        );
+    }
+    group.finish();
+}
+
+criterion_group!(benches, single_task, contended, hickory_response_cache);
 criterion_main!(benches);
