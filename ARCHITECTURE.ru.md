@@ -161,6 +161,15 @@ executor интерфейсов `DatagramProvider` и `DatagramSocket`. Прил
 `StreamBackend` выполняет DNS-запросы через независимые от executor интерфейсы
 `StreamProvider` и `ByteStream`. Необязательный ограниченный пул повторно
 использует соединения последовательно; pipelining пока не реализован.
+Backend'ы TCP, DoT, DoH (HTTP/1.1 и HTTP/2), DoH3 и DoQ по умолчанию повторно
+используют upstream-соединения: ограниченный пул соединений (или пул QUIC-
+соединений на одном общем endpoint) настраивается через `PoolConfig` методом
+`with_pool`, а `pool_stats` возвращает снимок счётчиков `PoolStats`.
+`PoolConfig::disabled` возвращает одно соединение на запрос, а у отключённого
+пула статистика нулевая. Backend'ы с pool, получившие observability sink,
+сообщают события жизненного цикла соединений и повторов как `PoolEvent` через
+`ObservabilitySink::record_upstream_pool`; резолвер по-прежнему показывает
+такой пул как один backend.
 Необязательная feature `async-io` предоставляет `AsyncIoProvider` для обоих
 интерфейсов; его reactor не привязан к executor, который выполняет futures.
 Прежние Tokio backends и сервер изолированы default feature `tokio-runtime`.

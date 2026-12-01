@@ -163,6 +163,15 @@ fallback; the backend owns DNS matching and optional EDNS retry.
 `StreamBackend` supplies framed DNS through the executor-neutral
 `StreamProvider` and `ByteStream` interfaces. An optional bounded idle pool
 reuses completed connections sequentially; pipelining is not implemented.
+The TCP, DoT, DoH (HTTP/1.1 and HTTP/2), DoH3 and DoQ backends reuse upstream
+connections by default: a bounded pool of connections (or of QUIC connections
+on one shared endpoint) is configured through `PoolConfig` with `with_pool`,
+and `pool_stats` returns a `PoolStats` snapshot of its counters.
+`PoolConfig::disabled` restores one connection per query, and a disabled pool
+reports zeroed statistics. Pooled backends that were given an observability
+sink report connection lifecycle and retry signals as `PoolEvent` values
+through `ObservabilitySink::record_upstream_pool`; the pool is still
+reported as one backend, its events carrying the upstream's address.
 The optional `async-io` feature supplies `AsyncIoProvider` for both interfaces;
 its reactor is independent of the executor polling the backend futures.
 The previous Tokio-based backends and server are isolated by the default
