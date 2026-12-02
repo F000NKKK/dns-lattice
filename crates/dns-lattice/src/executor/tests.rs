@@ -176,7 +176,7 @@ fn non_tokio_timer_and_task_cancellation_work() {
         Duration::from_millis(10),
         std::future::pending::<()>(),
     ));
-    assert_eq!(result, Err(()));
+    assert_eq!(result, Err(Elapsed));
     let ready = async_io::block_on(timeout(&executor, Duration::from_secs(1), async { 7 }));
     assert_eq!(ready, Ok(7));
 }
