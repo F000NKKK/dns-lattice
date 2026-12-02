@@ -216,9 +216,11 @@ resolver validator and is not enabled by default. It enables `dnssec-sha2` and
 `dnssec::anchors::TrustAnchorSet` (an immutable, in-memory set with the current
 root KSKs 20326 and 38696, programmatic add/replace, empty-set rejection, no
 file or network I/O and no RFC 5011 automatic rollover) and
-`dnssec::config::{DnssecConfig, DnssecAlgorithm, DsDigestType}`. These are
-configuration only: chain discovery, answer and denial-proof validation, AD/CD/DO
-handling and resolver/cache integration are not provided by this foundation.
+`dnssec::config::{DnssecConfig, DnssecAlgorithm, DsDigestType}`.
+`DnssecConfig` is non-exhaustive and additionally carries the effective NSEC3
+iteration limit and the per-validation record, canonical-byte and work budgets;
+additive builder methods set them, and the only NSEC3 bound is the 16-bit wire
+field (no fixed application ceiling).
 `delegation::verify_ds_rrset` checks one signed child DS RRset using a
 caller-authenticated parent key; the caller must establish the delegation.
 `Ds::verify_dnskey_rrset` checks a child DNSKEY RRset against one
@@ -267,8 +269,28 @@ present and DS, SOA, CNAME and DNAME absent. This helper does not handle NSEC3.
 `ApexNxdomainProof` checks next-closer and wildcard NSEC coverage only when
 the closest encloser is the authenticated zone apex, rejecting potential
 empty nonterminals. `EncloserNxdomainProof` also accepts a closest encloser
-authenticated by its own NSEC, excluding DNAME and delegation points. General
-NXDOMAIN and wildcard validation remain open.
+authenticated by its own NSEC, excluding DNAME and delegation points.
+
+`validator::validate_response` composes these helpers into one complete offline
+classification over already-received evidence: `ValidationState` returns
+`Secure`/`Insecure`/`Bogus`/`Indeterminate` with a deterministic coarse reason,
+supplied chain and DNSKEY/DNAME/Wildcard answer handling, and authenticated
+NSEC/NSEC3 NXDOMAIN/NODATA and opt-out. The caller supplies the message, its
+positive delegation path, the denial proofs and the shared time instant; the
+validator never fetches records, mutates flags or touches a cache. DNAME RDATA
+(type 39) stays `RData::Unknown` but is decoded strictly before use, and
+malformed or compressed targets are rejected. Structural caps are fixed
+(8 RRSIGs per RRset, 2 DNSKEY key-tag candidates, 32-zone chain, 64 aliases);
+the configurable per-validation budgets default to 512 DNSSEC records, 1 MiB of
+canonical DNSSEC bytes and 4096 work units and bound one operation only, never
+cache or network capacity. A supplied NSEC3 iteration count above the effective
+limit is rejected before hashing and classified `Indeterminate`, never
+`Insecure`. Records and bytes are checked before canonicalization or signature
+work and work units before each verifier or digest call. Authenticated secure
+and negative TTLs are bounded by the RRset and RRSIG, the supplied chain and, for
+negative answers, the SOA and proof lifetimes. This is the complete offline
+validator; automatic discovery through the selected upstream group, AD/CD/DO
+handling and resolver/cache integration remain future work.
 
 `dns-lattice-model` owns the protocol/domain types used throughout the engine:
 

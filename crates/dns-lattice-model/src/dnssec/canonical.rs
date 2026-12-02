@@ -4,7 +4,7 @@
 //! for the model's supported record types. They are crate-private and are
 //! only meaningful in the context of signature verification.
 
-use super::{nsec, nsec3};
+use super::{dname, nsec, nsec3};
 use crate::{Name, RData};
 
 /// Why a DNSSEC RRset cannot be converted to supported canonical form.
@@ -66,6 +66,10 @@ pub(super) fn canonical_rdata(rdata: &RData, output: &mut Vec<u8>) -> Result<(),
             rtype: 43 | 48,
             data,
         } => output.extend_from_slice(data),
+        RData::Unknown { rtype: 39, data } => {
+            let target = dname::DnameTarget::parse(data).ok_or(CanonicalError::InvalidRecord)?;
+            canonical_name(target.name(), output);
+        }
         RData::Unknown { rtype: 47, data } => {
             // RFC 6840 section 5.1 keeps the original case of the NSEC next
             // name; validate the uncompressed form and retain its bytes.

@@ -8,6 +8,18 @@
 
 use crate::dnssec::anchors::TrustAnchorSet;
 
+/// Default effective NSEC3 additional-iteration limit (RFC 5155 §10.3
+/// conservative recommendation).
+pub const DEFAULT_NSEC3_ITERATIONS: u16 = 100;
+/// Default maximum DNSSEC records processed during one validation.
+pub const DEFAULT_MAX_DNSSEC_RECORDS: usize = 512;
+/// Default maximum canonical DNSSEC bytes processed during one validation
+/// (1 MiB).
+pub const DEFAULT_MAX_DNSSEC_BYTES: usize = 1 << 20;
+/// Default maximum work units (signature verifications, DNSKEY candidate
+/// trials and NSEC3 digest invocations) for one validation.
+pub const DEFAULT_MAX_WORK_UNITS: usize = 4096;
+
 /// A DNSSEC signature algorithm this crate can validate.
 ///
 /// The set is fixed to the algorithms verified by the bundled ring backend.
@@ -145,6 +157,20 @@ pub struct DnssecConfig {
     pub algorithms: Vec<DnssecAlgorithm>,
     /// DS digest types accepted as secure.
     pub digest_types: Vec<DsDigestType>,
+    /// Effective NSEC3 iteration limit (default [`DEFAULT_NSEC3_ITERATIONS`]).
+    ///
+    /// A supplied NSEC3 record whose iteration count exceeds this value is
+    /// rejected before hashing and classified as indeterminate, never
+    /// insecure. The only upper bound is the 16-bit wire field (65535); a
+    /// configured `0` accepts only zero-iteration records. There is no fixed
+    /// application ceiling.
+    pub nsec3_iterations: u16,
+    /// Maximum number of DNSSEC records processed per validation.
+    pub max_records: usize,
+    /// Maximum aggregate canonical DNSSEC bytes processed per validation.
+    pub max_bytes: usize,
+    /// Maximum work units per validation.
+    pub max_work_units: usize,
 }
 
 impl DnssecConfig {
@@ -159,7 +185,53 @@ impl DnssecConfig {
             anchors,
             algorithms: DnssecAlgorithm::ALL.to_vec(),
             digest_types: DsDigestType::ALL.to_vec(),
+            nsec3_iterations: DEFAULT_NSEC3_ITERATIONS,
+            max_records: DEFAULT_MAX_DNSSEC_RECORDS,
+            max_bytes: DEFAULT_MAX_DNSSEC_BYTES,
+            max_work_units: DEFAULT_MAX_WORK_UNITS,
         }
+    }
+
+    /// Sets the effective NSEC3 iteration limit.
+    ///
+    /// Any `u16` is representable and accepted; there is no fixed ceiling.
+    /// Records above the configured value become indeterminate before
+    /// hashing. See [`Self::nsec3_iterations`].
+    #[must_use]
+    pub fn with_nsec3_iterations(mut self, iterations: u16) -> Self {
+        self.nsec3_iterations = iterations;
+        self
+    }
+
+    /// Sets the per-validation DNSSEC record budget.
+    ///
+    /// `records` must be nonzero; a zero budget could never validate an
+    /// answer and is rejected so the failure is a configuration error rather
+    /// than a permanent indeterminate result.
+    pub fn with_validation_record_budget(mut self, records: usize) -> Result<Self, ConfigError> {
+        if records == 0 {
+            return Err(ConfigError::ZeroBudget);
+        }
+        self.max_records = records;
+        Ok(self)
+    }
+
+    /// Sets the per-validation canonical-byte budget (nonzero).
+    pub fn with_validation_byte_budget(mut self, bytes: usize) -> Result<Self, ConfigError> {
+        if bytes == 0 {
+            return Err(ConfigError::ZeroBudget);
+        }
+        self.max_bytes = bytes;
+        Ok(self)
+    }
+
+    /// Sets the per-validation work-unit budget (nonzero).
+    pub fn with_validation_work_budget(mut self, units: usize) -> Result<Self, ConfigError> {
+        if units == 0 {
+            return Err(ConfigError::ZeroBudget);
+        }
+        self.max_work_units = units;
+        Ok(self)
     }
 
     /// Replaces the accepted signature algorithms.
@@ -231,6 +303,8 @@ pub enum ConfigError {
     NoAlgorithms,
     /// No DS digest type remained after filtering.
     NoDigestTypes,
+    /// A per-validation record, byte or work budget was set to zero.
+    ZeroBudget,
 }
 
 impl std::fmt::Display for ConfigError {

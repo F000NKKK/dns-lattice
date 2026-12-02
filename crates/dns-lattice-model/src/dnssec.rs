@@ -1,5 +1,7 @@
-//! DNSSEC wire-record and limited proof helpers. These do not implement a
-//! complete DNSSEC response validator or establish zone authority on their own.
+//! DNSSEC wire-record and limited proof helpers. The opt-in
+//! `dnssec-validation` feature additionally provides the complete offline
+//! validator in [`validator`], which composes these helpers over supplied
+//! evidence; the helpers alone do not establish zone authority.
 //!
 //! DNSKEY, DS, RRSIG, NSEC and NSEC3 remain `RData::Unknown` in the message
 //! model. The views retain raw data and own decoded domain names where needed.
@@ -24,6 +26,8 @@ pub mod config;
 pub mod crypto;
 /// Verification of signed delegation records with an authenticated parent key.
 pub mod delegation;
+/// Strict DNAME target decoding (crate-private; `RData` stays unchanged).
+mod dname;
 /// NSEC record parsing and canonical name-range helpers.
 pub mod nsec;
 /// NSEC3 wire-record parsing; parsing does not authenticate denial proofs.
@@ -40,6 +44,17 @@ mod test_support;
 #[cfg(test)]
 mod tests;
 mod type_bitmap;
+/// Complete offline validation of supplied DNSSEC evidence (opt-in
+/// `dnssec-validation`).
+///
+/// Consumes an already-received message, its supplied trust chain and its
+/// denial-of-existence proofs, and classifies the result as
+/// [`validator::ValidationState::Secure`], `Insecure`, `Bogus` or
+/// `Indeterminate`. It performs no network I/O, no record discovery, no
+/// resolver flag handling and no cache integration; those are separate
+/// integrations. See [`validator::validate_response`].
+#[cfg(feature = "dnssec-validation")]
+pub mod validator;
 
 pub use self::canonical::CanonicalError;
 pub(crate) use self::canonical::canonical_name;

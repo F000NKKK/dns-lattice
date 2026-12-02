@@ -26,15 +26,19 @@ roadmap records the current release scope and its high-level status.
   calculation, DS matching, canonicalization, signature verification and
   restricted positive/denial-proof helpers are implemented. The default-off
   `dnssec-validation` feature provides immutable trust-anchor and algorithm
-  configuration foundations; it does not yet wire full validation into the
-  resolver. The required validation-only matrix is DNSKEY algorithms
+  configuration foundations plus the complete offline `dnssec::validator` over
+  supplied evidence: non-exhaustive Secure/Insecure/Bogus/Indeterminate results,
+  positive and wildcard CNAME/DNAME answers, authenticated NSEC/NSEC3
+  NXDOMAIN/NODATA and opt-out, and fixed caps with configurable per-validation
+  budgets. Automatic record discovery through the selected upstream group and
+  resolver/cache integration are not wired yet, so full resolver validation is
+  not claimed. The required validation-only matrix is DNSKEY algorithms
   5/7/8/10/13/14/15 and DS digest types 1/2/4; signing and DS generation are
-  excluded, Ed448 (16) remains an explicit compatibility deviation. Automated
-  record discovery, complete answer validation and resolver/cache integration
-  remain outstanding. `DirectAnchorBackend` validates only direct positive
-  answers at one explicitly trusted key owner, bypasses the shared cache and
-  offers an optional restricted verified-answer cache. An EDNS DO bit or an
-  upstream AD bit alone is not validation.
+  excluded, Ed448 (16) remains an explicit compatibility deviation.
+  `DirectAnchorBackend` validates only direct positive answers at one
+  explicitly trusted key owner, bypasses the shared cache and offers an
+  optional restricted verified-answer cache. An EDNS DO bit or an upstream AD
+  bit alone is not validation.
 
 ## 2.0.0 release scope
 

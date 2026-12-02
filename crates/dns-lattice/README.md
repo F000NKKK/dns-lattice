@@ -309,8 +309,12 @@ Unreleased `main` offers `dnssec-sha2` for SHA-256 and SHA-384 DS matching and
 digest 1 are verification-only; there is no signing or DS-generation API.
 `Rrsig::verify_at` includes the validity-period check. These helpers do not
 authenticate the DS record or establish a chain of trust. The default-off
-`dnssec-validation` feature exposes the anchor/configuration API but does not
-yet wire complete validation into the resolver.
+`dnssec-validation` feature exposes the anchor/configuration API and the
+complete offline `dnssec::validator` over supplied evidence (Secure/Insecure/
+Bogus/Indeterminate, positive and wildcard CNAME/DNAME, NSEC/NSEC3
+NXDOMAIN/NODATA and opt-out, fixed caps and configurable per-validation budgets).
+It does not yet discover records or wire validation, AD/CD/DO handling or cache
+integration into the resolver, so full resolver validation is not claimed.
 `Ds::verify_dnskey_rrset` checks a DNSKEY RRset against one DS record the
 caller has already authenticated.
 `dnssec::delegation::verify_ds_rrset` verifies signed child DS records using

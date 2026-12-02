@@ -28,6 +28,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   helper-only. Chain discovery, answer/denial-proof validation and
   resolver/cache integration are not included.
 
+- `dnssec::validator`: the opt-in `dnssec-validation` feature now exposes a
+  complete offline validator over supplied evidence. `validate_response`
+  returns a non-exhaustive `ValidationState` (`Secure`/`Insecure`/`Bogus`/
+  `Indeterminate`) with a deterministic coarse `ValidationReason` and an
+  authenticated lifetime. It composes the existing chain/signature/DS/NSEC/
+  NSEC3 helpers to authenticate a supplied positive chain and DNSKEY RRsets,
+  positive and wildcard CNAME/DNAME answers, and NSEC/NSEC3 NXDOMAIN/NODATA
+  and opt-out delegations. Authenticated DS absence and valid opt-out are
+  `Insecure`; invalid signatures/chains or conflicting proofs are `Bogus`;
+  unsupported, missing or incomplete evidence and exceeded budgets are
+  `Indeterminate`. DNAME RDATA (type 39) stays a raw unknown record but is
+  decoded strictly before alias synthesis. Fixed caps are 8 RRSIGs per RRset,
+  2 DNSKEY key-tag candidates, 32-zone chains and 64 aliases. Non-exhaustive
+  `DnssecConfig` builder methods set the effective NSEC3 iteration limit
+  (default 100, any `u16`, no fixed application ceiling) and per-validation
+  record (512), canonical-byte (1 MiB) and work-unit (4096) budgets; zero
+  budgets are rejected. A record above the NSEC3 limit is `Indeterminate`
+  before hashing, never `Insecure`. The validator performs no network I/O,
+  record discovery, resolver flag handling or cache insertion.
+
 - `ResolverBuilder::fake_ip_https_svcb_nodata` is an opt-in, default-off
   policy that answers a Fake-IP-policy-matched IN HTTPS (type 65) or SVCB
   (type 64) question locally with an empty `NOERROR` (NODATA). The answer is

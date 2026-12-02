@@ -72,6 +72,20 @@ operating-system dependency.
   inputs and applying local cache policy remain the caller's responsibility.
   `authenticated_chain_ttl` calculates the minimum lifetime of previously
   authenticated DS and DNSKEY steps and their signatures.
+  With `dnssec-validation`, `dnssec::validator::validate_response` composes the
+  helpers into one complete offline classification over evidence the caller
+  already holds: non-exhaustive `Secure`/`Insecure`/`Bogus`/`Indeterminate`
+  with a deterministic coarse reason, supplied chain, positive and wildcard
+  CNAME/DNAME answers, and authenticated NSEC/NSEC3 NXDOMAIN/NODATA and opt-out.
+  It performs no discovery, flag handling or caching. DNAME RDATA remains a raw
+  unknown record but is decoded strictly before alias substitution. Fixed caps
+  are 8 RRSIGs per RRset, 2 DNSKEY key-tag candidates, 32-zone chains and 64
+  aliases; configurable per-validation budgets default to 512 DNSSEC records,
+  1 MiB of canonical DNSSEC bytes and 4096 work units. The NSEC3 iteration limit
+  defaults to 100, is configurable up to the 16-bit wire maximum with no fixed
+  application ceiling, and an over-limit record is `Indeterminate`, never
+  `Insecure`. Validating resolver discovery, AD/CD/DO handling and cache
+  integration are not part of this crate.
   A `SignatureVerifier` trait allows
   alternative implementations; the `dnssec-ring` backend verifies RSA/SHA-256,
   RSA/SHA-512, Ed25519 and ECDSA P-256/P-384
@@ -105,8 +119,8 @@ The default build depends only on
 `dnssec-sha2` helper feature enables SHA-256/SHA-384 DS matching; `dnssec-ring`
 enables ring-based signature verification and the legacy SHA-1 DS digest. The
 default-off `dnssec-validation` feature enables both helpers and exposes the
-`dnssec::anchors` and `dnssec::config` APIs; helper-only features do not enable
-those APIs. Supported validation-only DNSKEY algorithms are RSA/SHA-1 (5, 7),
+`dnssec::anchors`, `dnssec::config` and complete offline `dnssec::validator`
+APIs; helper-only features do not enable those APIs. Supported validation-only DNSKEY algorithms are RSA/SHA-1 (5, 7),
 RSA/SHA-256 (8), RSA/SHA-512 (10), ECDSA P-256/P-384 (13, 14) and Ed25519
 (15). Supported DS digests are SHA-1 (1), SHA-256 (2) and SHA-384 (4). RSA
 verification accepts 1024–8192-bit moduli; ECDSA uses fixed-width `r||s`
