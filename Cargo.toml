@@ -15,7 +15,7 @@ keywords = ["cross-platform","rust","networking","dns","systems"]
 
 [workspace.dependencies]
 # Temporary exact revision until the shared runtime API is published.
-async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "3f4dc4b7f4a0efb1318405fa3802df723058a591", version = "0.1.0" }
+async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "8d67acdd8dc9e07f51e66a8e00fc3ea784f7a597", version = "0.1.0" }
 dns-lattice-core = { path = "crates/dns-lattice-core", version = "1.2.0" }
 
 dns-lattice-model = { path = "crates/dns-lattice-model", version = "1.2.0" }
