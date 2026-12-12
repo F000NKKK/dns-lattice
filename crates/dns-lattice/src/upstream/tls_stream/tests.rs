@@ -12,6 +12,8 @@ fn configs() -> (ServerConfig, ClientConfig) {
     let cert: CertificateDer<'static> = cert.der().clone();
     let key = PrivateKeyDer::try_from(signing_key.serialize_der()).unwrap();
     #[cfg(feature = "tls-ring")]
+    // Exercise the explicitly selected ring provider, which has no PQ groups.
+    #[allow(deprecated)]
     let crypto = Arc::new(rustls::crypto::ring::default_provider());
     #[cfg(all(not(feature = "tls-ring"), feature = "tls-aws-lc"))]
     let crypto = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
