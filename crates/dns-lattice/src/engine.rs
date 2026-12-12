@@ -1426,7 +1426,7 @@ fn fake_ip_answer(query: &Message, fake_ip: &FakeIpResolverConfig) -> Result<Opt
             }
             fake_ip_ttl(fake_ip.pool.ttl())?;
             let mut answer = local_response(query, Rcode::NoError);
-            match fake_ip.pool.allocate_ipv4_with_ttl(question.name.clone()) {
+            match fake_ip.pool.allocate_ipv4_borrowed(&question.name) {
                 Ok((address, lifetime)) => answer.answers.push(ResourceRecord {
                     name: question.name.clone(),
                     rtype: RecordType::A,
@@ -1445,7 +1445,7 @@ fn fake_ip_answer(query: &Message, fake_ip: &FakeIpResolverConfig) -> Result<Opt
             }
             fake_ip_ttl(fake_ip.pool.ttl())?;
             let mut answer = local_response(query, Rcode::NoError);
-            match fake_ip.pool.allocate_ipv6_with_ttl(question.name.clone()) {
+            match fake_ip.pool.allocate_ipv6_borrowed(&question.name) {
                 Ok((address, lifetime)) => answer.answers.push(ResourceRecord {
                     name: question.name.clone(),
                     rtype: RecordType::Aaaa,
