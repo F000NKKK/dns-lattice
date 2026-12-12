@@ -204,6 +204,45 @@ mod tests {
     }
 
     #[test]
+    fn expired_lifetime_is_detected_before_reuse_even_with_recent_idle_time() {
+        let pool = Arc::new(
+            IdlePool::new(1, Duration::from_secs(60)).with_max_lifetime(Duration::from_secs(30)),
+        );
+        let drops = Arc::new(AtomicUsize::new(0));
+        pool.put(Connection::new(Box::new(DropProbe {
+            pool: Arc::downgrade(&pool),
+            drops: drops.clone(),
+        })));
+        pool.streams.lock().unwrap()[0].connection.opened_at = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .unwrap();
+        assert!(pool.take().is_none());
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn zero_lifetime_disables_reuse_in_either_configuration_order() {
+        let pools = [
+            IdlePool::disabled()
+                .with_max_lifetime(Duration::ZERO)
+                .with_idle_config(1, Duration::from_secs(30)),
+            IdlePool::disabled()
+                .with_idle_config(1, Duration::from_secs(30))
+                .with_max_lifetime(Duration::ZERO),
+        ];
+        for pool in pools {
+            let pool = Arc::new(pool);
+            let drops = Arc::new(AtomicUsize::new(0));
+            pool.put(Connection::new(Box::new(DropProbe {
+                pool: Arc::downgrade(&pool),
+                drops: drops.clone(),
+            })));
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+            assert!(pool.take().is_none());
+        }
+    }
+
+    #[test]
     fn expired_and_rejected_streams_drop_without_holding_pool_lock() {
         let pool = Arc::new(IdlePool::new(1, Duration::from_secs(30)));
         let drops = Arc::new(AtomicUsize::new(0));
