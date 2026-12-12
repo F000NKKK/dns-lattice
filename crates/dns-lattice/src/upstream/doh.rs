@@ -333,15 +333,19 @@ fn build_doh_request(
             .body(Full::new(Bytes::from(payload)))
             .map_err(|err| Error::Transport(err.to_string())),
         DohMethod::Get => {
-            let encoded = URL_SAFE_NO_PAD.encode(&payload);
             let mut parts = uri.clone().into_parts();
             let path = parts
                 .path_and_query
                 .as_ref()
                 .map(|pq| pq.path())
                 .unwrap_or("/");
-            let separator = if path.contains('?') { '&' } else { '?' };
-            let path_and_query = format!("{path}{separator}dns={encoded}");
+            // Write the base64url representation directly into its URI
+            // string rather than allocating a separate encoded String.
+            let mut path_and_query =
+                String::with_capacity(path.len() + 5 + payload.len().div_ceil(3) * 4);
+            path_and_query.push_str(path);
+            path_and_query.push_str("?dns=");
+            URL_SAFE_NO_PAD.encode_string(&payload, &mut path_and_query);
             parts.path_and_query = Some(
                 http::uri::PathAndQuery::from_str(&path_and_query)
                     .map_err(|err| Error::Transport(err.to_string()))?,
@@ -546,12 +550,7 @@ impl Doh3Backend {
             .map_err(|_| Error::Timeout)?
             .map_err(|err| Error::Transport(err.to_string()))?
         {
-            if body.len().saturating_add(chunk.remaining()) > MAX_DNS_BODY {
-                return Err(Error::Transport(
-                    "DNS response body exceeds 65535 bytes".into(),
-                ));
-            }
-            body.extend_from_slice(chunk.chunk());
+            append_dns_body(&mut body, chunk)?;
         }
         endpoint.close(0u32.into(), b"request complete");
         driver_task.abort();
@@ -565,6 +564,25 @@ const H3_NO_ERROR: u32 = 0x100;
 
 /// The largest DNS message a response body may carry.
 const MAX_DNS_BODY: usize = 65_535;
+
+/// Append all segments of a bounded response directly from their borrowed
+/// slices. Reject oversize chunks before altering the destination.
+fn append_dns_body(body: &mut Vec<u8>, mut chunk: impl Buf) -> Result<()> {
+    let remaining = chunk.remaining();
+    if body.len().saturating_add(remaining) > MAX_DNS_BODY {
+        return Err(Error::Transport(
+            "DNS response body exceeds 65535 bytes".into(),
+        ));
+    }
+    body.reserve(remaining);
+    while chunk.has_remaining() {
+        let bytes = chunk.chunk();
+        let len = bytes.len();
+        body.extend_from_slice(bytes);
+        chunk.advance(len);
+    }
+    Ok(())
+}
 
 /// Opens the HTTP/3 connections of one [`Doh3Backend`] pool.
 struct Doh3Connector {
@@ -796,7 +814,8 @@ impl Doh3Pool {
             self.pool.acquire(deadline).await
         }
         .map_err(H3Failure::local)?;
-        let conn = Arc::clone(lease.conn());
+        // The lease owns the connection until the exchange finishes.
+        let conn = lease.conn();
         let mut sender = conn
             .sender
             .lock()
@@ -853,15 +872,10 @@ impl Doh3Pool {
                 guard.reading = true;
                 let next = guard.stream.recv_data().await;
                 guard.reading = false;
-                let Some(mut chunk) = next.map_err(Exchange::from_stream)? else {
+                let Some(chunk) = next.map_err(Exchange::from_stream)? else {
                     break;
                 };
-                if data.len().saturating_add(chunk.remaining()) > MAX_DNS_BODY {
-                    return Err(Exchange::local(Error::Transport(
-                        "doh HTTP/3 response body is larger than a DNS message".to_string(),
-                    )));
-                }
-                data.extend_from_slice(&chunk.copy_to_bytes(chunk.remaining()));
+                append_dns_body(&mut data, chunk).map_err(Exchange::local)?;
             }
             // The response was read to its end: nothing is left to cancel.
             guard.done = true;
