@@ -36,6 +36,7 @@ impl Name {
             return Err(Error::InvalidName);
         }
         let mut labels = Vec::new();
+        let mut wire_len = 1;
         for part in trimmed.split('.') {
             if part.is_empty() {
                 return Err(Error::InvalidName);
@@ -46,11 +47,13 @@ impl Name {
             if part.len() > 63 {
                 return Err(Error::LabelTooLong { offset: 0 });
             }
+            wire_len += part.len() + 1;
+            if wire_len > 255 {
+                return Err(Error::NameTooLong);
+            }
             labels.push(part.as_bytes().to_vec());
         }
-        let name = Name(labels);
-        name.check_total_length()?;
-        Ok(name)
+        Ok(Name(labels))
     }
 
     /// Iterates over this name's labels, most specific first.
@@ -69,13 +72,6 @@ impl Name {
             return Err(Error::NameTooLong);
         }
         Ok(())
-    }
-
-    fn lowercased_labels(&self) -> Vec<Vec<u8>> {
-        self.0
-            .iter()
-            .map(|label| label.to_ascii_lowercase())
-            .collect()
     }
 
     /// The number of labels in this name (0 for the root name).
@@ -99,7 +95,7 @@ impl Name {
 
 impl PartialEq for Name {
     fn eq(&self, other: &Self) -> bool {
-        self.lowercased_labels() == other.lowercased_labels()
+        self.0.len() == other.0.len() && self.ends_with(other)
     }
 }
 
@@ -107,7 +103,21 @@ impl Eq for Name {}
 
 impl std::hash::Hash for Name {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.lowercased_labels().hash(state);
+        // Hash canonical wire labels, including boundaries, without heap
+        // allocation or changing the case-preserving owned name.
+        let mut canonical = [0_u8; 63];
+        state.write_usize(self.0.len());
+        for label in &self.0 {
+            state.write_usize(label.len());
+            // The chunks also keep hashing safe for internally constructed
+            // invalid names; valid DNS labels occupy at most one chunk.
+            for chunk in label.chunks(canonical.len()) {
+                for (out, byte) in canonical.iter_mut().zip(chunk) {
+                    *out = byte.to_ascii_lowercase();
+                }
+                state.write(&canonical[..chunk.len()]);
+            }
+        }
     }
 }
 
@@ -293,19 +303,22 @@ impl Message {
         let mut pos = 0;
         let (header, qc, ac, nsc, arc) = decode_header(bytes, &mut pos)?;
 
-        let mut questions = Vec::with_capacity(qc as usize);
+        // A root question occupies at least five bytes; a resource
+        // record at least eleven. Untrusted header counts must never
+        // trigger a reservation disproportionate to the received data.
+        let mut questions = Vec::with_capacity(usize::from(qc).min((bytes.len() - pos) / 5));
         for _ in 0..qc {
             questions.push(decode_question(bytes, &mut pos)?);
         }
-        let mut answers = Vec::with_capacity(ac as usize);
+        let mut answers = Vec::with_capacity(usize::from(ac).min((bytes.len() - pos) / 11));
         for _ in 0..ac {
             answers.push(decode_rr(bytes, &mut pos)?);
         }
-        let mut authorities = Vec::with_capacity(nsc as usize);
+        let mut authorities = Vec::with_capacity(usize::from(nsc).min((bytes.len() - pos) / 11));
         for _ in 0..nsc {
             authorities.push(decode_rr(bytes, &mut pos)?);
         }
-        let mut additionals = Vec::with_capacity(arc as usize);
+        let mut additionals = Vec::with_capacity(usize::from(arc).min((bytes.len() - pos) / 11));
         for _ in 0..arc {
             additionals.push(decode_rr(bytes, &mut pos)?);
         }
@@ -327,7 +340,19 @@ impl Message {
     }
 
     /// Encodes this message into an existing buffer, appending to it.
+    ///
+    /// The length limit applies to this message, not the existing prefix.
+    /// On error the original contents and length are preserved.
     pub fn encode_into(&self, buf: &mut Vec<u8>) -> Result<()> {
+        let start = buf.len();
+        let result = self.append_message(buf, start);
+        if result.is_err() {
+            buf.truncate(start);
+        }
+        result
+    }
+
+    fn append_message(&self, buf: &mut Vec<u8>, start: usize) -> Result<()> {
         let qc = to_u16_count(self.questions.len())?;
         let ac = to_u16_count(self.answers.len())?;
         let nsc = to_u16_count(self.authorities.len())?;
@@ -336,6 +361,9 @@ impl Message {
         encode_header(&self.header, (qc, ac, nsc, arc), buf);
         for question in &self.questions {
             encode_question(question, buf)?;
+            if buf.len() - start > u16::MAX as usize {
+                return Err(Error::MessageTooLong);
+            }
         }
         for rr in self
             .answers
@@ -344,10 +372,9 @@ impl Message {
             .chain(&self.additionals)
         {
             encode_rr(rr, buf)?;
-        }
-
-        if buf.len() > u16::MAX as usize {
-            return Err(Error::MessageTooLong);
+            if buf.len() - start > u16::MAX as usize {
+                return Err(Error::MessageTooLong);
+            }
         }
         Ok(())
     }
@@ -572,6 +599,7 @@ pub(crate) fn decode_name(buf: &[u8], pos: &mut usize) -> Result<Name> {
     let mut cur = *pos;
     let mut jumped = false;
     let mut real_end = 0usize;
+    let mut wire_len = 1;
 
     loop {
         if cur >= buf.len() {
@@ -608,14 +636,16 @@ pub(crate) fn decode_name(buf: &[u8], pos: &mut usize) -> Result<Name> {
         if cur + len > buf.len() {
             return Err(Error::Truncated { len: buf.len() });
         }
+        wire_len += len + 1;
+        if wire_len > 255 {
+            return Err(Error::NameTooLong);
+        }
         labels.push(buf[cur..cur + len].to_vec());
         cur += len;
     }
 
-    let name = Name(labels);
-    name.check_total_length()?;
     *pos = if jumped { real_end } else { cur };
-    Ok(name)
+    Ok(Name(labels))
 }
 
 /// Encodes a DNS name without compression (RFC 1035 §4.1.4 compression is
