@@ -691,8 +691,27 @@ pub(crate) async fn framed_query<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
+    framed_query_with_id(stream, budget, query, id_check, query.header.id).await
+}
+
+/// Exchanges a framed query with a transport-specific wire ID without
+/// cloning the decoded message. Response validation uses the original query.
+#[cfg(feature = "tokio-runtime")]
+async fn framed_query_with_id<S>(
+    stream: &mut S,
+    budget: Duration,
+    query: &Message,
+    id_check: IdCheck,
+    wire_id: u16,
+) -> Result<Message>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     timeout(budget, async {
-        write_framed(stream, budget, query).await?;
+        {
+            let frame = encode_frame_with_id(query, wire_id)?;
+            write_encoded_frame(stream, budget, &frame).await?;
+        }
         let response = decode_upstream_response(&read_framed_bytes(stream, budget).await?)?;
         validate_response(query, &response, id_check)?;
         Ok(response)
@@ -704,11 +723,24 @@ where
 /// Encodes directly after the TCP/DoT length prefix. The frame owns the
 /// wire bytes from their creation; no intermediate payload is copied.
 fn encode_frame(message: &Message) -> Result<Vec<u8>> {
+    encode_frame_with_id(message, message.header.id)
+}
+
+/// Encodes the DNS message once and overwrites just its transaction ID.
+fn encode_frame_with_id(message: &Message, id: u16) -> Result<Vec<u8>> {
     let mut frame = vec![0; 2];
     message.encode_into(&mut frame)?;
     let len = u16::try_from(frame.len() - 2).map_err(|_| Error::MessageTooLong)?;
     frame[..2].copy_from_slice(&len.to_be_bytes());
+    frame[2..4].copy_from_slice(&id.to_be_bytes());
     Ok(frame)
+}
+
+/// Encodes an unframed DNS query with the HTTP transport's zero wire ID.
+fn encode_zero_id_query(query: &Message) -> Result<Vec<u8>> {
+    let mut wire = query.encode()?;
+    wire[..2].copy_from_slice(&0_u16.to_be_bytes());
+    Ok(wire)
 }
 
 /// Writes `message` to `stream` using RFC 1035 §4.2.2's 2-byte big-endian
@@ -729,8 +761,15 @@ where
     S: tokio::io::AsyncWrite + Unpin,
 {
     let framed = encode_frame(message)?;
+    write_encoded_frame(stream, budget, &framed).await
+}
 
-    timeout(budget, stream.write_all(&framed))
+#[cfg(feature = "tokio-runtime")]
+async fn write_encoded_frame<S>(stream: &mut S, budget: Duration, frame: &[u8]) -> Result<()>
+where
+    S: tokio::io::AsyncWrite + Unpin,
+{
+    timeout(budget, stream.write_all(frame))
         .await
         .map_err(|_| Error::Timeout)?
         .map_err(|err| Error::Transport(err.to_string()))?;
