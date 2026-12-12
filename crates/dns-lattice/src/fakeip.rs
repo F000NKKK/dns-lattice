@@ -171,13 +171,13 @@ impl FakeIpPool {
         let ipv4_range = self.ipv4.as_ref().map(|state| {
             let mut state = state.lock().expect("fake ip ipv4 mutex poisoned");
             state.purge_expired(now);
-            state.snapshot(now, |address| IpAddr::V4(Ipv4Addr::from(address)), &mut mappings);
+            state.snapshot(now, Ipv4Addr::from, &mut mappings);
             (Ipv4Addr::from(state.start), Ipv4Addr::from(state.end))
         });
         let ipv6_range = self.ipv6.as_ref().map(|state| {
             let mut state = state.lock().expect("fake ip ipv6 mutex poisoned");
             state.purge_expired(now);
-            state.snapshot(now, |address| IpAddr::V6(Ipv6Addr::from(address)), &mut mappings);
+            state.snapshot(now, Ipv6Addr::from, &mut mappings);
             (Ipv6Addr::from(state.start), Ipv6Addr::from(state.end))
         });
         FakeIpPoolSnapshot {
@@ -891,6 +891,104 @@ mod tests {
         assert_eq!(state.next_expiry, Some(late + Duration::from_secs(10)));
         assert_eq!(state.purge_expired(late + Duration::from_secs(10)), 1);
         assert_eq!(state.next_expiry, None);
+    }
+
+    #[test]
+    fn linked_recency_matches_reference_model_through_expiry_and_reuse() {
+        let start = 1_u32;
+        let end = 16_u32;
+        let ttl = Duration::from_secs(31);
+        let epoch = Instant::now();
+        let names: Vec<_> = (0..32)
+            .map(|index| name(&format!("host-{index}.test")))
+            .collect();
+        let mut state = FamilyState::new((start, end)).unwrap();
+        let mut reference: Vec<(usize, u32, Instant)> = Vec::new();
+        let mut random = 17_u64;
+
+        for step in 0..2048 {
+            let now = epoch + Duration::from_secs(step / 8);
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let index = ((random >> 32) as usize) % names.len();
+            reference.retain(|entry| entry.2 > now);
+            if random & 3 == 0 {
+                let address = start + ((random >> 40) as u32) % (end - start + 1);
+                let expected = reference
+                    .iter()
+                    .position(|entry| entry.1 == address)
+                    .map(|at| {
+                        let entry = reference.remove(at);
+                        reference.push(entry);
+                        (&names[entry.0], entry.2 - now)
+                    });
+                let actual = state.lookup_with_ttl(address, now);
+                assert_eq!(actual.as_ref().map(|(name, ttl)| (name, *ttl)), expected);
+            } else {
+                let entry = if let Some(at) = reference.iter().position(|entry| entry.0 == index) {
+                    reference.remove(at)
+                } else {
+                    if reference.len() == (end - start + 1) as usize {
+                        reference.remove(0);
+                    }
+                    // Independent reference: always probe, even after eviction.
+                    let mut address =
+                        u32::candidate(start, end, fnv1a(&names[index], IPV4_HASH_SALT));
+                    while reference.iter().any(|entry| entry.1 == address) {
+                        address = if address == end { start } else { address + 1 };
+                    }
+                    (index, address, now + ttl)
+                };
+                reference.push(entry);
+                assert_eq!(
+                    state
+                        .allocate_with_ttl(Cow::Borrowed(&names[index]), IPV4_HASH_SALT, now, ttl)
+                        .unwrap(),
+                    (entry.1, entry.2 - now)
+                );
+            }
+            let mut snapshot = Vec::new();
+            state.snapshot(now, Ipv4Addr::from, &mut snapshot);
+            assert_eq!(snapshot.len(), reference.len());
+            assert_eq!(state.forward.len(), reference.len());
+            assert_eq!(state.reverse.len(), reference.len());
+            for (mapping, &(index, address, expires)) in snapshot.iter().zip(&reference) {
+                assert_eq!(mapping.name, names[index]);
+                assert_eq!(mapping.address, IpAddr::V4(Ipv4Addr::from(address)));
+                assert_eq!(mapping.remaining_lifetime, expires - now);
+            }
+            assert_eq!(state.oldest, reference.first().map(|entry| entry.1));
+            assert_eq!(state.newest, reference.last().map(|entry| entry.1));
+        }
+    }
+
+    #[test]
+    fn saturated_ipv6_range_reuses_lru_address_at_integer_boundary() {
+        let now = Instant::now();
+        let ttl = Duration::from_secs(30);
+        let mut state = FamilyState::new((u128::MAX - 2, u128::MAX)).unwrap();
+        let a = name("a.test");
+        let b = name("b.test");
+        let c = name("c.test");
+        let d = name("d.test");
+        let allocate = |state: &mut FamilyState<u128>, name: &Name| {
+            state
+                .allocate_with_ttl(Cow::Borrowed(name), IPV6_HASH_SALT, now, ttl)
+                .unwrap()
+                .0
+        };
+        let first = allocate(&mut state, &a);
+        let second = allocate(&mut state, &b);
+        let third = allocate(&mut state, &c);
+        assert_ne!(first, second);
+        assert_ne!(second, third);
+        assert_ne!(first, third);
+        assert_eq!(allocate(&mut state, &a), first);
+        assert_eq!(allocate(&mut state, &d), second);
+        assert!(!state.forward.contains_key(&b));
+        assert_eq!(state.oldest, Some(third));
+        assert_eq!(state.newest, Some(second));
+        assert_eq!(state.purge_expired(now + ttl), 3);
+        assert_eq!((state.oldest, state.newest), (None, None));
     }
 
     #[test]
