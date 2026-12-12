@@ -18,7 +18,7 @@ impl RequestHandler {
     ///
     /// Accepting pauses at `max_connections`; accepted connections are
     /// polled within this future, without spawning tasks. Each connection
-    /// uses `io_timeout` for each framed read or write and is closed on an
+    /// uses `io_timeout` for each complete frame read or write and is closed on an
     /// I/O error, timeout, malformed query or EOF. Such per-connection errors
     /// do not stop the listener; an accept error is returned to the caller.
     /// Dropping this future or completing `shutdown` cancels all connections.
