@@ -26,6 +26,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use async_lattice::runtime::{
+    completion::Completion,
+    semaphore::{OwnedPermit, Semaphore, TryAcquireError},
+};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -41,7 +45,6 @@ use hyper_util::client::legacy::connect::{Connected, Connection, HttpConnector};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use rustls::ClientConfig;
 use tokio::net::TcpStream;
-use tokio::sync::{Notify, Semaphore, TryAcquireError};
 use tokio::time::{Instant, timeout, timeout_at};
 use tower_service::Service;
 
@@ -972,11 +975,9 @@ struct GenState {
     shutdown: AtomicBool,
     /// Connections of this generation that are currently open.
     open: AtomicU64,
-    /// Set when a connection of this generation negotiated HTTP/1.1.
-    http1: AtomicBool,
-    /// Notified when `http1` is set.
-    http1_seen: Notify,
-    gate: tokio::sync::Mutex<()>,
+    /// Completed once a connection of this generation negotiates HTTP/1.1.
+    http1_seen: Completion<()>,
+    gate: Arc<Semaphore>,
 }
 
 impl GenState {
@@ -985,9 +986,8 @@ impl GenState {
             retired: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             open: AtomicU64::new(0),
-            http1: AtomicBool::new(false),
-            http1_seen: Notify::new(),
-            gate: tokio::sync::Mutex::new(()),
+            http1_seen: Completion::new(),
+            gate: Semaphore::new(1),
         }
     }
 
@@ -997,17 +997,7 @@ impl GenState {
 
     /// Resolves once a connection of this generation negotiated HTTP/1.1.
     async fn wait_for_http1(&self) {
-        loop {
-            let seen = self.http1_seen.notified();
-            tokio::pin!(seen);
-            // Registering before the check cannot miss a connection that is
-            // established in between.
-            seen.as_mut().enable();
-            if self.http1.load(Ordering::Acquire) {
-                return;
-            }
-            seen.await;
-        }
+        self.http1_seen.wait().await;
     }
 
     /// Runs `request` against this generation until `deadline`. While the
@@ -1022,9 +1012,10 @@ impl GenState {
         let guard = if self.has_connection() {
             None
         } else {
-            let guard = timeout_at(deadline, self.gate.lock())
+            let guard = timeout_at(deadline, self.gate.acquire())
                 .await
-                .map_err(|_| Error::Timeout)?;
+                .map_err(|_| Error::Timeout)?
+                .map_err(|_| Error::Transport("doh connection gate closed".into()))?;
             // A call ahead of this one may have connected while it waited.
             (!self.has_connection()).then_some(guard)
         };
@@ -1063,8 +1054,7 @@ impl CountedIo {
         counters.observer.opened();
         generation.open.fetch_add(1, Ordering::AcqRel);
         if !io.connected().is_negotiated_h2() {
-            generation.http1.store(true, Ordering::Release);
-            generation.http1_seen.notify_waiters();
+            let _ = generation.http1_seen.complete(());
         }
         CountedIo {
             io,
@@ -1207,7 +1197,7 @@ struct Current {
 /// caller's future is cancelled.
 struct Admission {
     counters: Arc<DohCounters>,
-    _permit: tokio::sync::OwnedSemaphorePermit,
+    _permit: OwnedPermit,
 }
 
 impl Drop for Admission {
@@ -1262,7 +1252,7 @@ impl DohPool {
         let keep_alive_timeout = config
             .timeout
             .clamp(Duration::from_secs(1), H2_KEEP_ALIVE_TIMEOUT_MAX);
-        let admission = Arc::new(Semaphore::new(pool.capacity()));
+        let admission = Semaphore::new(pool.capacity());
         let tls_config = Arc::clone(&config.tls_config);
         let first = Self::build_generation(&tls_config, &pool, keep_alive_timeout, &counters);
         DohPool {
@@ -1364,11 +1354,11 @@ impl DohPool {
     /// Waits for room for one more query, in arrival order, until `deadline`.
     async fn admit(&self, deadline: Instant) -> Result<Admission> {
         let closed = || Error::Transport("doh connection pool closed".to_string());
-        let permit = match Arc::clone(&self.admission).try_acquire_owned() {
+        let permit = match self.admission.try_acquire_owned() {
             Ok(permit) => permit,
             Err(TryAcquireError::NoPermits) => {
                 DohCounters::bump(&self.counters.queued);
-                timeout_at(deadline, Arc::clone(&self.admission).acquire_owned())
+                timeout_at(deadline, self.admission.acquire_owned())
                     .await
                     .map_err(|_| Error::Timeout)?
                     .map_err(|_| closed())?
@@ -2288,7 +2278,7 @@ mod tests {
 
     use super::super::pool::recorder::Recorder;
     use crate::observability::{ObservabilitySink, PoolEvent};
-    use tokio::sync::watch;
+    use tokio::sync::{Notify, Semaphore as TestSemaphore, watch};
     use tokio::task::JoinSet;
 
     type BoxFut<T> = Pin<Box<dyn Future<Output = T> + Send>>;
@@ -2321,7 +2311,7 @@ mod tests {
         /// Drops the connection without answering.
         Hangup,
         /// Waits for a permit of the semaphore, then replies.
-        Hold(Arc<Semaphore>, Message),
+        Hold(Arc<TestSemaphore>, Message),
     }
 
     fn handler<F, Fut>(f: F) -> Handler
@@ -2703,7 +2693,7 @@ mod tests {
         );
         drop(backend);
 
-        let hold = Arc::new(Semaphore::new(0));
+        let hold = Arc::new(TestSemaphore::new(0));
         let server = TestServer::start(Proto::H1, {
             let hold = hold.clone();
             handler(move |ctx| {
@@ -2952,7 +2942,7 @@ mod tests {
 
     #[tokio::test]
     async fn pooled_doh2_does_not_retry_a_timeout_and_the_connection_survives() {
-        let never = Arc::new(Semaphore::new(0));
+        let never = Arc::new(TestSemaphore::new(0));
         let server = TestServer::start(
             Proto::H2,
             handler(move |ctx| {
@@ -3113,7 +3103,7 @@ mod tests {
 
     #[tokio::test]
     async fn pooled_doh2_replaces_the_client_at_the_maximum_lifetime() {
-        let slow = Arc::new(Semaphore::new(0));
+        let slow = Arc::new(TestSemaphore::new(0));
         let server = TestServer::start(
             Proto::H2,
             handler({
@@ -3194,7 +3184,7 @@ mod tests {
 
     #[tokio::test]
     async fn pooled_doh2_admits_in_arrival_order_within_the_bound() {
-        let hold = Arc::new(Semaphore::new(0));
+        let hold = Arc::new(TestSemaphore::new(0));
         let server = TestServer::start(
             Proto::H2,
             handler({
@@ -3263,7 +3253,7 @@ mod tests {
 
     #[tokio::test]
     async fn pooled_doh2_cancelled_calls_release_their_capacity() {
-        let hold = Arc::new(Semaphore::new(0));
+        let hold = Arc::new(TestSemaphore::new(0));
         let server = TestServer::start(
             Proto::H2,
             handler({
@@ -3317,7 +3307,7 @@ mod tests {
 
     #[tokio::test]
     async fn pooled_doh2_a_call_waiting_for_capacity_times_out_instead_of_waiting_forever() {
-        let never = Arc::new(Semaphore::new(0));
+        let never = Arc::new(TestSemaphore::new(0));
         let server = TestServer::start(
             Proto::H2,
             handler(move |ctx| {
