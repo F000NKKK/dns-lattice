@@ -19,6 +19,8 @@ fn configs() -> (Arc<ServerConfig>, Arc<ClientConfig>) {
     let CertifiedKey { cert, signing_key } =
         generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     #[cfg(feature = "tls-ring")]
+    // Exercise the explicitly selected ring provider, which has no PQ groups.
+    #[allow(deprecated)]
     let crypto = Arc::new(rustls::crypto::ring::default_provider());
     #[cfg(all(not(feature = "tls-ring"), feature = "tls-aws-lc"))]
     let crypto = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
