@@ -1,6 +1,6 @@
 //! DNS wire-ID reservation and bounded cancelled-query tombstones.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
 
@@ -16,9 +16,16 @@ const MAX_TABLE_CAPACITY: usize = u16::MAX as usize;
 enum Slot<T> {
     /// A query waiting for its answer.
     Pending(T),
-    /// A cancelled query whose id is still reserved; the number identifies
-    /// the tombstone in the expiry queue.
-    Orphan(u64),
+    /// A cancelled query whose ID is still reserved.
+    Orphan(Tombstone),
+}
+
+/// Links refer to IDs of live orphan slots in the same table. No extra
+/// allocation, generation counter or stale expiry entries are necessary.
+struct Tombstone {
+    prev: Option<u16>,
+    next: Option<u16>,
+    until: Instant,
 }
 
 /// What [`PendingTable::take`] found for an id.
@@ -47,10 +54,10 @@ pub(crate) enum Taken<T> {
 /// refused.
 pub(crate) struct PendingTable<T> {
     slots: HashMap<u16, Slot<T>>,
-    /// Tombstones in creation order: (id, tombstone number, expiry).
-    tombstones: VecDeque<(u16, u64, Instant)>,
+    /// Intrusive FIFO of live tombstones in creation order.
+    oldest: Option<u16>,
+    newest: Option<u16>,
     next_id: u16,
-    next_tombstone: u64,
     capacity: usize,
     tombstone_ttl: Duration,
 }
@@ -70,9 +77,9 @@ impl<T> PendingTable<T> {
     pub(crate) fn with_start(capacity: usize, tombstone_ttl: Duration, start: u16) -> Self {
         PendingTable {
             slots: HashMap::new(),
-            tombstones: VecDeque::new(),
+            oldest: None,
+            newest: None,
             next_id: start,
-            next_tombstone: 0,
             capacity: capacity.clamp(1, MAX_TABLE_CAPACITY),
             tombstone_ttl,
         }
@@ -101,26 +108,47 @@ impl<T> PendingTable<T> {
 
     /// Drops the tombstones that expired at or before `now`.
     pub(crate) fn sweep(&mut self, now: Instant) {
-        while let Some(&(id, number, until)) = self.tombstones.front() {
-            if until > now {
+        while let Some(id) = self.oldest {
+            let Some(Slot::Orphan(node)) = self.slots.get(&id) else {
+                unreachable!("oldest must refer to a live tombstone");
+            };
+            if node.until > now {
                 break;
             }
-            self.tombstones.pop_front();
-            if matches!(self.slots.get(&id), Some(Slot::Orphan(n)) if *n == number) {
-                self.slots.remove(&id);
-            }
+            self.evict_oldest_tombstone();
+        }
+    }
+
+    /// Updates adjacent live links after a tombstone is removed.
+    fn unlink(&mut self, node: Tombstone) {
+        if let Some(prev) = node.prev {
+            let Some(Slot::Orphan(previous)) = self.slots.get_mut(&prev) else {
+                unreachable!("previous tombstone must exist");
+            };
+            previous.next = node.next;
+        } else {
+            self.oldest = node.next;
+        }
+        if let Some(next) = node.next {
+            let Some(Slot::Orphan(following)) = self.slots.get_mut(&next) else {
+                unreachable!("next tombstone must exist");
+            };
+            following.prev = node.prev;
+        } else {
+            self.newest = node.prev;
         }
     }
 
     /// Evicts the oldest live tombstone; `false` when there is none.
     fn evict_oldest_tombstone(&mut self) -> bool {
-        while let Some((id, number, _)) = self.tombstones.pop_front() {
-            if matches!(self.slots.get(&id), Some(Slot::Orphan(n)) if *n == number) {
-                self.slots.remove(&id);
-                return true;
-            }
-        }
-        false
+        let Some(id) = self.oldest else {
+            return false;
+        };
+        let Some(Slot::Orphan(node)) = self.slots.remove(&id) else {
+            unreachable!("oldest must refer to a live tombstone");
+        };
+        self.unlink(node);
+        true
     }
 
     /// Reserves a fresh wire id for `value`. Gives `value` back when the
@@ -160,36 +188,37 @@ impl<T> PendingTable<T> {
         now: Instant,
         owned: impl FnOnce(&T) -> bool,
     ) -> Option<T> {
-        match self.slots.get(&id) {
-            Some(Slot::Pending(value)) if owned(value) => {}
+        let slot = self.slots.get_mut(&id)?;
+        match slot {
+            Slot::Pending(value) if owned(value) => {}
             _ => return None,
         }
-        let number = self.next_tombstone;
-        self.next_tombstone += 1;
-        let until = after(now, self.tombstone_ttl).unwrap_or(now);
-        match self.slots.insert(id, Slot::Orphan(number)) {
-            Some(Slot::Pending(value)) => {
-                self.tombstones.push_back((id, number, until));
-                Some(value)
-            }
-            _ => None,
+        let node = Tombstone {
+            prev: self.newest,
+            next: None,
+            until: after(now, self.tombstone_ttl).unwrap_or(now),
+        };
+        let Slot::Pending(value) = std::mem::replace(slot, Slot::Orphan(node)) else {
+            unreachable!("pending slot was checked");
+        };
+        if let Some(tail) = self.newest {
+            let Some(Slot::Orphan(previous)) = self.slots.get_mut(&tail) else {
+                unreachable!("newest must refer to a live tombstone");
+            };
+            previous.next = Some(id);
+        } else {
+            self.oldest = Some(id);
         }
+        self.newest = Some(id);
+        Some(value)
     }
 
     /// Removes the slot for an answer that arrived with `id`.
     pub(crate) fn take(&mut self, id: u16) -> Taken<T> {
         match self.slots.remove(&id) {
             Some(Slot::Pending(value)) => Taken::Pending(value),
-            Some(Slot::Orphan(number)) => {
-                // Drop the now-meaningless expiry entry so the queue stays
-                // bounded by the slots in use.
-                if let Some(pos) = self
-                    .tombstones
-                    .iter()
-                    .position(|&(i, n, _)| i == id && n == number)
-                {
-                    self.tombstones.remove(pos);
-                }
+            Some(Slot::Orphan(node)) => {
+                self.unlink(node);
                 Taken::Orphaned
             }
             None => Taken::Unknown,
@@ -198,15 +227,17 @@ impl<T> PendingTable<T> {
 
     /// Removes every slot, returning the pending values (the connection is
     /// closing and all its waiters must be failed).
-    pub(crate) fn drain_pending(&mut self) -> Vec<T> {
-        self.tombstones.clear();
-        self.slots
-            .drain()
-            .filter_map(|(_, slot)| match slot {
+    pub(crate) fn drain_pending(&mut self) -> impl Iterator<Item = T> + use<T> {
+        self.oldest = None;
+        self.newest = None;
+        // Transfer the entire map out of the locked connection. Iteration
+        // and destruction happen outside that lock, with no second buffer.
+        std::mem::take(&mut self.slots)
+            .into_values()
+            .filter_map(|slot| match slot {
                 Slot::Pending(value) => Some(value),
                 Slot::Orphan(_) => None,
             })
-            .collect()
     }
 }
 
