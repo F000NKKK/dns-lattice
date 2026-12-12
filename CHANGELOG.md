@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Runtime-neutral sequential stream connections reuse their receive buffers;
+  retained idle capacity is capped at 4096 bytes per connection, with larger
+  allocations released before returning to the pool. Applications can call
+  `StreamBackend::purge_expired_connections` to remove expired idle entries in
+  one pass without starting background tasks or running stream destructors
+  under the pool mutex.
+
 - Runtime-neutral streams can set an independent maximum connection lifetime
   via `StreamBackend::with_max_connection_lifetime`. The original connection
   age survives idle reuse, expired connections are not returned to the pool,
