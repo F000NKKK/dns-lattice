@@ -593,7 +593,8 @@ fn encode_rr(rr: &ResourceRecord, buf: &mut Vec<u8>) -> Result<()> {
 
 /// Decodes a DNS name at `*pos`, following compression pointers
 /// (RFC 1035 §4.1.4). A pointer must reference a strictly earlier offset
-/// than its own, which both rejects loops and bounds the decode.
+/// than its own. The expanded 255-byte name limit also bounds cycles
+/// involving ordinary labels between compression pointers.
 pub(crate) fn decode_name(buf: &[u8], pos: &mut usize) -> Result<Name> {
     let mut labels = Vec::new();
     let mut cur = *pos;
@@ -923,6 +924,89 @@ mod tests {
     fn from_ascii_rejects_empty_label() {
         assert_eq!(Name::from_ascii("a..b").unwrap_err(), Error::InvalidName);
         assert_eq!(Name::from_ascii(".a").unwrap_err(), Error::InvalidName);
+    }
+
+    #[test]
+    fn name_hash_and_equality_preserve_case_and_label_boundaries() {
+        use std::collections::HashMap;
+        use std::hash::{BuildHasher, RandomState};
+
+        let original = Name::from_ascii("EXAMPLE.Com").unwrap();
+        let lower = Name::from_ascii("example.com").unwrap();
+        let state = RandomState::new();
+        assert_eq!(state.hash_one(&original), state.hash_one(&lower));
+        let mut names = HashMap::new();
+        names.insert(original, 7);
+        assert_eq!(names.get(&lower), Some(&7));
+        assert_eq!(names.get(&Name::from_ascii("exam.plecom").unwrap()), None);
+        assert_eq!(names.keys().next().unwrap().to_string(), "EXAMPLE.Com.");
+        assert_ne!(Name(vec![vec![0xff]]), Name(vec![vec![0xfe]]));
+        assert_ne!(Name::root(), lower);
+    }
+
+    #[test]
+    fn huge_section_counts_in_a_short_header_are_rejected() {
+        for offset in [4, 6, 8, 10] {
+            let mut wire = [0; 12];
+            wire[offset..offset + 2].copy_from_slice(&u16::MAX.to_be_bytes());
+            assert_eq!(
+                Message::decode(&wire),
+                Err(Error::Truncated { len: wire.len() })
+            );
+        }
+    }
+
+    #[test]
+    fn backward_pointer_with_a_label_cycle_is_bounded() {
+        // The pointer is backward, but the label leads back to the pointer.
+        // Expansion must stop at the DNS name-length bound.
+        let wire = [1, b'a', 0xc0, 0];
+        let mut pos = 0;
+        assert_eq!(decode_name(&wire, &mut pos), Err(Error::NameTooLong));
+        assert_eq!(pos, 0);
+    }
+
+    #[test]
+    fn append_encoding_preserves_prefix_and_uses_per_message_length() {
+        let message = Message {
+            header: base_header(),
+            questions: vec![],
+            answers: vec![],
+            authorities: vec![],
+            additionals: vec![],
+        };
+        let mut wire = vec![0x5a; usize::from(u16::MAX)];
+        let start = wire.len();
+        message.encode_into(&mut wire).unwrap();
+        assert!(wire[..start].iter().all(|byte| *byte == 0x5a));
+        assert_eq!(Message::decode(&wire[start..]).unwrap(), message);
+    }
+
+    #[test]
+    fn append_encoding_rolls_back_partial_writes_on_error() {
+        let mut message = Message {
+            header: base_header(),
+            questions: vec![],
+            answers: vec![ResourceRecord {
+                name: Name::root(),
+                rtype: RecordType::A,
+                class: Class::In,
+                ttl: 30,
+                rdata: RData::Aaaa(Ipv6Addr::LOCALHOST),
+            }],
+            authorities: vec![],
+            additionals: vec![],
+        };
+        let mut wire = vec![1, 2, 3];
+        assert!(message.encode_into(&mut wire).is_err());
+        assert_eq!(wire, [1, 2, 3]);
+        message.answers[0].rtype = RecordType::Other(65000);
+        message.answers[0].rdata = RData::Unknown {
+            rtype: 65000,
+            data: vec![0; usize::from(u16::MAX)],
+        };
+        assert_eq!(message.encode_into(&mut wire), Err(Error::MessageTooLong));
+        assert_eq!(wire, [1, 2, 3]);
     }
 
     #[test]
