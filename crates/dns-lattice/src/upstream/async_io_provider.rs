@@ -32,6 +32,13 @@ use std::{
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AsyncIoProvider;
 
+pub(crate) fn sleep(duration: Duration) -> crate::executor::BoxTask {
+    let timer = async_io::Timer::after(duration);
+    Box::pin(async move {
+        timer.await;
+    })
+}
+
 pub(crate) async fn bounded<T>(
     duration: Duration,
     operation: impl Future<Output = std::io::Result<T>>,
@@ -84,10 +91,7 @@ impl DatagramSocket for Udp {
 #[async_trait]
 impl DatagramProvider for AsyncIoProvider {
     fn sleep(&self, duration: Duration) -> crate::executor::BoxTask {
-        let timer = async_io::Timer::after(duration);
-        Box::pin(async move {
-            timer.await;
-        })
+        sleep(duration)
     }
 
     async fn connect(
@@ -157,6 +161,10 @@ impl ByteStream for Tcp {
 
 #[async_trait]
 impl StreamProvider for AsyncIoProvider {
+    fn sleep(&self, duration: Duration) -> crate::executor::BoxTask {
+        sleep(duration)
+    }
+
     async fn connect(&self, server: SocketAddr, timeout: Duration) -> Result<Box<dyn ByteStream>> {
         let stream = bounded(timeout, async_io::Async::<TcpStream>::connect(server)).await?;
         Ok(Box::new(Tcp(stream)))
