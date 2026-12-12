@@ -164,6 +164,9 @@ retry and the fallback; expiry drops the outstanding operation.
 `StreamBackend` supplies framed DNS through the executor-neutral
 `StreamProvider` and `ByteStream` interfaces. An optional bounded idle pool
 reuses completed connections sequentially; pipelining is not implemented.
+The provider supplies a cancellation-safe timer for connect and frame exchange.
+Both phases and a single stale-connection retry share the original call budget
+(`connect_timeout + read_timeout`); an expired stream is never reused.
 The TCP, DoT, DoH (HTTP/1.1 and HTTP/2), DoH3 and DoQ backends reuse upstream
 connections by default: a bounded pool of connections (or of QUIC connections
 on one shared endpoint) is configured through `PoolConfig` with `with_pool`,
