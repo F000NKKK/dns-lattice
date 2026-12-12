@@ -8,17 +8,17 @@ use super::record::{Class, RData, RecordType};
 
 /// An owned, case-preserving DNS domain name.
 ///
-/// Equality and hashing compare ASCII-lowercased labels (DNS names are
-/// case-insensitive per RFC 1035 §2.3.3), but the original case is kept
-/// internally so encoding preserves the case of each label. Wire compression
-/// pointers are expanded on decoding and are not preserved on encoding.
-#[derive(Debug, Clone)]
-pub struct Name(pub(crate) Vec<Vec<u8>>);
+/// Equality and hashing compare ASCII-lowercased labels, while encoding
+/// preserves the original case. Non-root names own one contiguous allocation:
+/// a label count followed by uncompressed length-prefixed labels (the root
+/// terminator is implicit). The root owns no allocation.
+#[derive(Clone)]
+pub struct Name(Box<[u8]>);
 
 impl Name {
     /// The root name (zero labels).
     pub fn root() -> Self {
-        Name(Vec::new())
+        Self(Box::default())
     }
 
     /// Parses a name from its ASCII presentation form (e.g.
@@ -29,36 +29,31 @@ impl Name {
     /// encoded length over 255 bytes are rejected.
     pub fn from_ascii(s: &str) -> Result<Self> {
         if s.is_empty() || s == "." {
-            return Ok(Name::root());
+            return Ok(Self::root());
         }
         let trimmed = s.strip_suffix('.').unwrap_or(s);
-        if trimmed.is_empty() {
-            return Err(Error::InvalidName);
-        }
-        let mut labels = Vec::new();
-        let mut wire_len = 1;
+        let mut builder = NameBuilder::new();
         for part in trimmed.split('.') {
-            if part.is_empty() {
-                return Err(Error::InvalidName);
-            }
-            if !part.is_ascii() {
+            if part.is_empty() || !part.is_ascii() {
                 return Err(Error::InvalidName);
             }
             if part.len() > 63 {
                 return Err(Error::LabelTooLong { offset: 0 });
             }
-            wire_len += part.len() + 1;
-            if wire_len > 255 {
-                return Err(Error::NameTooLong);
-            }
-            labels.push(part.as_bytes().to_vec());
+            builder.push(part.as_bytes())?;
         }
-        Ok(Name(labels))
+        Ok(builder.finish())
     }
 
     /// Iterates over this name's labels, most specific first.
     pub fn labels(&self) -> impl Iterator<Item = &[u8]> {
-        self.0.iter().map(|label| label.as_slice())
+        let mut remaining = self.wire_labels();
+        std::iter::from_fn(move || {
+            let (&len, rest) = remaining.split_first()?;
+            let (label, tail) = rest.split_at(usize::from(len));
+            remaining = tail;
+            Some(label)
+        })
     }
 
     /// Whether this is the root name (zero labels).
@@ -66,36 +61,71 @@ impl Name {
         self.0.is_empty()
     }
 
-    fn check_total_length(&self) -> Result<()> {
-        let total: usize = self.0.iter().map(|label| label.len() + 1).sum::<usize>() + 1;
-        if total > 255 {
-            return Err(Error::NameTooLong);
-        }
-        Ok(())
+    fn wire_labels(&self) -> &[u8] {
+        self.0.get(1..).unwrap_or_default()
     }
 
     /// The number of labels in this name (0 for the root name).
     pub(crate) fn label_count(&self) -> usize {
-        self.0.len()
+        usize::from(self.0.first().copied().unwrap_or(0))
     }
 
     /// Whether this name's rightmost labels equal `suffix` (case-insensitive).
     /// A name is always its own suffix.
     pub(crate) fn ends_with(&self, suffix: &Name) -> bool {
-        if suffix.0.len() > self.0.len() {
+        let Some(skip) = self.label_count().checked_sub(suffix.label_count()) else {
             return false;
+        };
+        let mut tail = self.wire_labels();
+        for _ in 0..skip {
+            tail = &tail[usize::from(tail[0]) + 1..];
         }
-        let offset = self.0.len() - suffix.0.len();
-        self.0[offset..]
-            .iter()
-            .zip(suffix.0.iter())
-            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        tail.eq_ignore_ascii_case(suffix.wire_labels())
+    }
+}
+
+/// A bounded construction buffer. Validation happens before ownership is
+/// established, so no partially parsed name can allocate on the heap.
+struct NameBuilder {
+    bytes: [u8; 255],
+    len: usize,
+}
+
+impl NameBuilder {
+    fn new() -> Self {
+        Self {
+            bytes: [0; 255],
+            len: 1,
+        }
+    }
+
+    fn push(&mut self, label: &[u8]) -> Result<()> {
+        debug_assert!(!label.is_empty() && label.len() <= 63);
+        let end = self.len + 1 + label.len();
+        if end > self.bytes.len() {
+            return Err(Error::NameTooLong);
+        }
+        self.bytes[0] += 1;
+        self.bytes[self.len] = label.len() as u8;
+        self.bytes[self.len + 1..end].copy_from_slice(label);
+        self.len = end;
+        Ok(())
+    }
+
+    fn finish(self) -> Name {
+        if self.len == 1 {
+            Name::root()
+        } else {
+            Name(self.bytes[..self.len].into())
+        }
     }
 }
 
 impl PartialEq for Name {
     fn eq(&self, other: &Self) -> bool {
-        self.0.len() == other.0.len() && self.ends_with(other)
+        // Length prefixes are <=63, outside the ASCII uppercase range.
+        // Folding the whole wire-label sequence cannot change boundaries.
+        self.wire_labels().eq_ignore_ascii_case(other.wire_labels())
     }
 }
 
@@ -103,21 +133,19 @@ impl Eq for Name {}
 
 impl std::hash::Hash for Name {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        // Hash canonical wire labels, including boundaries, without heap
-        // allocation or changing the case-preserving owned name.
-        let mut canonical = [0_u8; 63];
-        state.write_usize(self.0.len());
-        for label in &self.0 {
-            state.write_usize(label.len());
-            // The chunks also keep hashing safe for internally constructed
-            // invalid names; valid DNS labels occupy at most one chunk.
-            for chunk in label.chunks(canonical.len()) {
-                for (out, byte) in canonical.iter_mut().zip(chunk) {
-                    *out = byte.to_ascii_lowercase();
-                }
-                state.write(&canonical[..chunk.len()]);
-            }
-        }
+        let wire = self.wire_labels();
+        let mut canonical = [0_u8; 254];
+        let canonical = &mut canonical[..wire.len()];
+        canonical.copy_from_slice(wire);
+        canonical.make_ascii_lowercase();
+        state.write_usize(wire.len());
+        state.write(canonical);
+    }
+}
+
+impl std::fmt::Debug for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.labels()).finish()
     }
 }
 
@@ -126,7 +154,7 @@ impl std::fmt::Display for Name {
         if self.is_root() {
             return write!(f, ".");
         }
-        for label in &self.0 {
+        for label in self.labels() {
             write!(f, "{}.", String::from_utf8_lossy(label))?;
         }
         Ok(())
@@ -596,11 +624,10 @@ fn encode_rr(rr: &ResourceRecord, buf: &mut Vec<u8>) -> Result<()> {
 /// than its own. The expanded 255-byte name limit also bounds cycles
 /// involving ordinary labels between compression pointers.
 pub(crate) fn decode_name(buf: &[u8], pos: &mut usize) -> Result<Name> {
-    let mut labels = Vec::new();
+    let mut builder = NameBuilder::new();
     let mut cur = *pos;
     let mut jumped = false;
     let mut real_end = 0usize;
-    let mut wire_len = 1;
 
     loop {
         if cur >= buf.len() {
@@ -637,30 +664,23 @@ pub(crate) fn decode_name(buf: &[u8], pos: &mut usize) -> Result<Name> {
         if cur + len > buf.len() {
             return Err(Error::Truncated { len: buf.len() });
         }
-        wire_len += len + 1;
-        if wire_len > 255 {
-            return Err(Error::NameTooLong);
-        }
-        labels.push(buf[cur..cur + len].to_vec());
+        builder.push(&buf[cur..cur + len])?;
         cur += len;
     }
 
     *pos = if jumped { real_end } else { cur };
-    Ok(Name(labels))
+    Ok(builder.finish())
 }
 
 /// Encodes a DNS name without compression (RFC 1035 §4.1.4 compression is
 /// a size optimization for messages this crate builds itself and is not
 /// implemented here).
 pub(crate) fn encode_name(name: &Name, buf: &mut Vec<u8>) -> Result<()> {
-    name.check_total_length()?;
-    for label in &name.0 {
-        if label.len() > 63 {
-            return Err(Error::LabelTooLong { offset: buf.len() });
-        }
-        buf.push(label.len() as u8);
-        buf.extend_from_slice(label);
+    let wire = name.wire_labels();
+    if wire.len() > 254 {
+        return Err(Error::NameTooLong);
     }
+    buf.extend_from_slice(wire);
     buf.push(0);
     Ok(())
 }
@@ -872,14 +892,11 @@ mod tests {
     }
 
     #[test]
-    fn label_length_over_63_is_rejected_on_encode() {
-        // `Name::from_ascii` already rejects labels over 63 bytes; this
-        // exercises `encode_name`'s own guard for a `Name` built by other
-        // means (e.g. a future non-ASCII constructor).
-        let name = Name(vec![vec![b'a'; 64]]);
-        let mut buf = Vec::new();
-        let err = encode_name(&name, &mut buf).unwrap_err();
-        assert_eq!(err, Error::LabelTooLong { offset: 0 });
+    fn label_length_over_63_is_rejected_at_construction() {
+        assert_eq!(
+            Name::from_ascii(&"a".repeat(64)),
+            Err(Error::LabelTooLong { offset: 0 })
+        );
     }
 
     #[test]
@@ -904,13 +921,10 @@ mod tests {
     }
 
     #[test]
-    fn name_over_255_bytes_is_rejected_on_encode() {
-        let label = vec![b'a'; 63];
-        let labels = vec![label; 5];
-        let name = Name(labels);
-        let mut buf = Vec::new();
-        let err = encode_name(&name, &mut buf).unwrap_err();
-        assert_eq!(err, Error::NameTooLong);
+    fn name_over_255_bytes_is_rejected_at_construction() {
+        let label = "a".repeat(63);
+        let input = format!("{label}.{label}.{label}.{label}.{label}");
+        assert_eq!(Name::from_ascii(&input), Err(Error::NameTooLong));
     }
 
     #[test]
@@ -940,7 +954,9 @@ mod tests {
         assert_eq!(names.get(&lower), Some(&7));
         assert_eq!(names.get(&Name::from_ascii("exam.plecom").unwrap()), None);
         assert_eq!(names.keys().next().unwrap().to_string(), "EXAMPLE.Com.");
-        assert_ne!(Name(vec![vec![0xff]]), Name(vec![vec![0xfe]]));
+        let a = decode_name(&[1, 0xff, 0], &mut 0).unwrap();
+        let b = decode_name(&[1, 0xfe, 0], &mut 0).unwrap();
+        assert_ne!(a, b);
         assert_ne!(Name::root(), lower);
     }
 
