@@ -203,22 +203,7 @@ impl KeyBuf {
         bytes[4..6].copy_from_slice(&type_code(rtype).to_be_bytes());
         bytes[6..8].copy_from_slice(&class_code(class).to_be_bytes());
         bytes[8] = u8::from(recursion_desired) | (u8::from(dnssec_ok) << 1);
-        let mut len = 9;
-        for label in name.labels() {
-            let label_len = u8::try_from(label.len()).ok().filter(|len| *len <= 63)?;
-            // Keep one byte for the root label.
-            if len + 1 + label.len() + 1 > MAX_KEY_LEN {
-                return None;
-            }
-            bytes[len] = label_len;
-            len += 1;
-            for byte in label {
-                bytes[len] = byte.to_ascii_lowercase();
-                len += 1;
-            }
-        }
-        bytes[len] = 0;
-        len += 1;
+        let len = KEY_NAME_OFFSET + wire_name(name, &mut bytes[KEY_NAME_OFFSET..])?.len();
         Some(KeyBuf { bytes, len })
     }
 
@@ -233,15 +218,23 @@ const KEY_NAME_OFFSET: usize = 9;
 
 /// The lowercased, uncompressed wire form of `name`, as laid out in a key, or
 /// `None` for a name that does not fit the wire limits.
-fn wire_name(name: &Name) -> Option<Vec<u8>> {
-    let mut wire = Vec::new();
+fn wire_name<'a>(name: &Name, wire: &'a mut [u8]) -> Option<&'a [u8]> {
+    let mut at = 0;
     for label in name.labels() {
         let len = u8::try_from(label.len()).ok().filter(|len| *len <= 63)?;
-        wire.push(len);
-        wire.extend(label.iter().map(u8::to_ascii_lowercase));
+        // Reserve room for the final root label and enforce the DNS limit.
+        if at + 1 + label.len() + 1 > wire.len().min(255) {
+            return None;
+        }
+        wire[at] = len;
+        at += 1;
+        for byte in label {
+            wire[at] = byte.to_ascii_lowercase();
+            at += 1;
+        }
     }
-    wire.push(0);
-    (wire.len() <= 255).then_some(wire)
+    *wire.get_mut(at)? = 0;
+    Some(&wire[..at + 1])
 }
 
 /// The name part of a key.
@@ -612,9 +605,14 @@ impl Shard {
         // The newer answer replaces whatever the hash maps to; a key that was
         // reused stays in main across a refresh.
         let mut reused = false;
+        let mut owned_key = None;
         if let Some(&old_index) = self.map.get(&hash) {
             let old = self.remove_slot(old_index);
-            reused = *old.key == *key && (old.freq > 0 || old.queue == Queue::Main);
+            if *old.key == *key {
+                reused = old.freq > 0 || old.queue == Queue::Main;
+                // The bytes are identical: transfer the existing allocation.
+                owned_key = Some(old.key);
+            }
         }
         if cost > self.budget / OVERSIZE_DIVISOR {
             self.counters.oversized += 1;
@@ -628,7 +626,7 @@ impl Shard {
         };
 
         let slot = Slot {
-            key: key.into(),
+            key: owned_key.unwrap_or_else(|| key.into()),
             hash,
             expires: entry.stale_until,
             entry,
@@ -676,20 +674,20 @@ impl Shard {
 
     /// Removes every entry whose key satisfies `matches`; returns how many.
     fn remove_matching(&mut self, matches: &impl Fn(&[u8]) -> bool) -> usize {
-        let doomed: Vec<u32> = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter_map(|(index, slot)| {
-                let slot = slot.as_ref()?;
-                matches(&slot.key).then(|| u32::try_from(index).unwrap_or(NIL))
-            })
-            .filter(|index| *index != NIL)
-            .collect();
-        for index in &doomed {
-            self.remove_slot(*index);
+        let mut removed = 0;
+        // Removing a slot leaves its index vacant without moving other
+        // slots, so no temporary list of matching indices is necessary.
+        for index in 0..self.slots.len() {
+            if self.slots[index]
+                .as_ref()
+                .is_some_and(|slot| matches(&slot.key))
+            {
+                let index = u32::try_from(index).expect("live slot index fits u32");
+                self.remove_slot(index);
+                removed += 1;
+            }
         }
-        doomed.len()
+        removed
     }
 
     /// Evicts until the shard is back within its budget.
@@ -848,12 +846,13 @@ impl Store {
     /// Removes the entries for exactly `name`, for every group, class and
     /// query shape, restricted to `rtype` when given. Returns the count.
     pub(crate) fn purge(&self, name: &Name, rtype: Option<RecordType>) -> usize {
-        let Some(wire) = wire_name(name) else {
+        let mut buffer = [0; 255];
+        let Some(wire) = wire_name(name, &mut buffer) else {
             return 0;
         };
         let rtype = rtype.map(type_code);
         self.remove_where(|key| {
-            key_name(key) == Some(wire.as_slice())
+            key_name(key) == Some(wire)
                 && rtype.is_none_or(|code| key_type(key) == Some(code))
         })
     }
@@ -861,10 +860,11 @@ impl Store {
     /// Removes the entries for `zone` and every name below it, at label
     /// boundaries only. Returns the count.
     pub(crate) fn purge_subtree(&self, zone: &Name) -> usize {
-        let Some(wire) = wire_name(zone) else {
+        let mut buffer = [0; 255];
+        let Some(wire) = wire_name(zone, &mut buffer) else {
             return 0;
         };
-        self.remove_where(|key| key_name(key).is_some_and(|name| in_subtree(name, &wire)))
+        self.remove_where(|key| key_name(key).is_some_and(|name| in_subtree(name, wire)))
     }
 
     fn remove_where(&self, matches: impl Fn(&[u8]) -> bool) -> usize {
@@ -1397,7 +1397,10 @@ mod tests {
 
     #[test]
     fn subtree_matching_compares_whole_labels_only() {
-        let wire = |text: &str| wire_name(&name(text)).unwrap();
+        let wire = |text: &str| {
+            let mut buffer = [0; 255];
+            wire_name(&name(text), &mut buffer).unwrap().to_vec()
+        };
         let zone = wire("ample.com");
         assert!(in_subtree(&wire("ample.com"), &zone));
         assert!(in_subtree(&wire("www.ample.com"), &zone));
@@ -1407,7 +1410,7 @@ mod tests {
         assert!(!in_subtree(&wire("ample.com.evil.org"), &zone));
         assert!(in_subtree(
             &wire("anything.example"),
-            &wire_name(&Name::root()).unwrap()
+            wire_name(&Name::root(), &mut [0; 255]).unwrap()
         ));
         assert!(in_subtree(&[0], &[0]));
         assert_eq!(wire("WwW.Example.COM."), wire("www.example.com"));
