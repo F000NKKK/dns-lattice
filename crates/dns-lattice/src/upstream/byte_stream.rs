@@ -108,6 +108,18 @@ async fn exchange(
 #[async_trait]
 impl UpstreamBackend for StreamBackend {
     async fn resolve(&self, query: &Message) -> Result<Message> {
+        let total = self.config.connect_timeout.saturating_add(self.config.read_timeout);
+        let deadline = Instant::now().checked_add(total).ok_or_else(|| {
+            Error::Transport("stream timeout exceeds clock range".into())
+        })?;
+        let remaining = |limit: Duration| -> Result<Duration> {
+            let budget = deadline.saturating_duration_since(Instant::now()).min(limit);
+            if budget.is_zero() {
+                Err(Error::Timeout)
+            } else {
+                Ok(budget)
+            }
+        };
         let payload = query.encode()?;
         let length = u16::try_from(payload.len()).map_err(|_| Error::MessageTooLong)?;
         let mut frame = Vec::with_capacity(payload.len() + 2);
@@ -119,11 +131,11 @@ impl UpstreamBackend for StreamBackend {
             Some(stream) => stream,
             None => {
                 self.provider
-                    .connect(self.config.server, self.config.connect_timeout)
+                    .connect(self.config.server, remaining(self.config.connect_timeout)?)
                     .await?
             }
         };
-        match exchange(stream.as_mut(), &frame, query, self.config.read_timeout).await {
+        match exchange(stream.as_mut(), &frame, query, remaining(self.config.read_timeout)?).await {
             Ok(response) => {
                 self.pool.put(stream);
                 Ok(response)
@@ -134,9 +146,9 @@ impl UpstreamBackend for StreamBackend {
                 drop(stream);
                 let mut fresh = self
                     .provider
-                    .connect(self.config.server, self.config.connect_timeout)
+                    .connect(self.config.server, remaining(self.config.connect_timeout)?)
                     .await?;
-                match exchange(fresh.as_mut(), &frame, query, self.config.read_timeout).await {
+                match exchange(fresh.as_mut(), &frame, query, remaining(self.config.read_timeout)?).await {
                     Ok(response) => {
                         self.pool.put(fresh);
                         Ok(response)
