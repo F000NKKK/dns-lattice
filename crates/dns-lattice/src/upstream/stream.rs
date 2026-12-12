@@ -752,6 +752,68 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cancelled_waiter_wakes_its_receiver_outside_connection_lock() {
+        use std::sync::Weak;
+        use std::task::{Context, Poll, Wake, Waker};
+
+        struct LockProbe {
+            shared: Weak<ConnShared>,
+            unlocked: AtomicBool,
+        }
+        impl Wake for LockProbe {
+            fn wake(self: Arc<Self>) {
+                let shared = self.shared.upgrade().unwrap();
+                self.unlocked
+                    .store(shared.state.try_lock().is_ok(), Ordering::Release);
+            }
+        }
+
+        let (tx, rx) = oneshot::channel();
+        let mut table = PendingTable::with_start(1, Duration::from_secs(5), 0);
+        let id = table
+            .register(Waiter { serial: 0, tx }, Instant::now())
+            .ok()
+            .unwrap();
+        let shared = Arc::new(ConnShared {
+            state: Mutex::new(ConnState {
+                table,
+                closed: false,
+                slack: 0,
+                slack_cap: 1,
+            }),
+            dead: AtomicBool::new(false),
+            peer_closed: AtomicBool::new(false),
+            answered: AtomicBool::new(false),
+            next_serial: AtomicU64::new(1),
+            closed: Completion::new(),
+        });
+        let probe = Arc::new(LockProbe {
+            shared: Arc::downgrade(&shared),
+            unlocked: AtomicBool::new(false),
+        });
+        let waker = Waker::from(Arc::clone(&probe));
+        let mut rx = std::pin::pin!(rx);
+        assert!(matches!(
+            rx.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Pending
+        ));
+
+        drop(PendingGuard {
+            shared: Arc::clone(&shared),
+            id,
+            serial: 0,
+            armed: true,
+        });
+
+        assert!(probe.unlocked.load(Ordering::Acquire));
+        assert!(matches!(
+            rx.as_mut().poll(&mut Context::from_waker(&waker)),
+            Poll::Ready(Err(_))
+        ));
+        assert_eq!(lock(&shared.state).slack, 1);
+    }
+
     // ---- wire helpers ---------------------------------------------------------
 
     fn query_for(name: &str) -> Message {
