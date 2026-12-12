@@ -239,3 +239,109 @@ fn exchanges_real_udp_with_async_io_without_tokio() {
     assert!(answer.header.qr);
     worker.join().unwrap();
 }
+
+#[test]
+fn deadline_cancels_pending_stream_fallback_without_tokio() {
+    struct ExpiredTimerProvider(Arc<MockSocket>);
+    #[async_trait]
+    impl DatagramProvider for ExpiredTimerProvider {
+        fn sleep(&self, _: Duration) -> crate::executor::BoxTask {
+            Box::pin(std::future::ready(()))
+        }
+        async fn connect(
+            &self,
+            _: SocketAddr,
+            _: SocketAddr,
+            _: Duration,
+        ) -> Result<Box<dyn DatagramSocket>> {
+            Ok(Box::new(self.0.clone()))
+        }
+    }
+
+    struct PendingFallback {
+        started: AtomicUsize,
+        dropped: AtomicUsize,
+    }
+
+    struct DropGuard<'a>(&'a AtomicUsize);
+    impl Drop for DropGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait]
+    impl UpstreamBackend for PendingFallback {
+        async fn resolve(&self, _: &Message) -> Result<Message> {
+            self.started.fetch_add(1, Ordering::SeqCst);
+            let _guard = DropGuard(&self.dropped);
+            std::future::pending().await
+        }
+    }
+
+    let query = query();
+    let mut truncated = query.clone();
+    truncated.header.qr = true;
+    truncated.header.truncated = true;
+    let socket = Arc::new(MockSocket::default());
+    socket
+        .received
+        .lock()
+        .unwrap()
+        .push_back(truncated.encode().unwrap());
+    let fallback = Arc::new(PendingFallback {
+        started: AtomicUsize::new(0),
+        dropped: AtomicUsize::new(0),
+    });
+    let backend = DatagramBackend::new(
+        UdpBackendConfig {
+            server: "127.0.0.1:53".parse().unwrap(),
+            timeout: Duration::from_secs(60),
+            bind_addr: None,
+        },
+        Arc::new(ExpiredTimerProvider(socket)),
+        fallback.clone(),
+    );
+    // The test timer models the deadline firing while the fallback is pending.
+    assert!(matches!(
+        async_io::block_on(backend.resolve(&query)),
+        Err(Error::Timeout)
+    ));
+    assert_eq!(fallback.started.load(Ordering::SeqCst), 1);
+    assert_eq!(fallback.dropped.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn zero_udp_budget_does_not_open_socket_or_call_fallback() {
+    struct NoIo;
+    #[async_trait]
+    impl DatagramProvider for NoIo {
+        fn sleep(&self, _: Duration) -> crate::executor::BoxTask {
+            panic!("zero budget must not create a timer")
+        }
+        async fn connect(
+            &self,
+            _: SocketAddr,
+            _: SocketAddr,
+            _: Duration,
+        ) -> Result<Box<dyn DatagramSocket>> {
+            panic!("zero budget must not open a socket")
+        }
+    }
+
+    let fallback = Arc::new(Fallback(AtomicUsize::new(0)));
+    let backend = DatagramBackend::new(
+        UdpBackendConfig {
+            server: "127.0.0.1:53".parse().unwrap(),
+            timeout: Duration::ZERO,
+            bind_addr: None,
+        },
+        Arc::new(NoIo),
+        fallback.clone(),
+    );
+    assert!(matches!(
+        async_io::block_on(backend.resolve(&query())),
+        Err(Error::Timeout)
+    ));
+    assert_eq!(fallback.0.load(Ordering::SeqCst), 0);
+}
