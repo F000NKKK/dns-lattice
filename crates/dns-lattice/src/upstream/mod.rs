@@ -285,9 +285,8 @@ pub use validated::{DirectAnchorBackend, SystemUnixClock, UnixClock};
 pub struct UdpBackendConfig {
     /// The upstream DNS server's socket address (IPv4 or IPv6).
     pub server: SocketAddr,
-    /// Applied independently to each socket operation (bind, send, recv)
-    /// and, on TC-bit fallback, reused as both the TCP connect and read
-    /// timeout.
+    /// Total budget for socket setup, datagram exchange and EDNS retry.
+    /// The built-in Tokio backend also includes TCP fallback in this budget.
     pub timeout: Duration,
     /// The local address to bind the UDP socket to. `None` binds to the
     /// unspecified address (`0.0.0.0`/`::`, matching `server`'s address
