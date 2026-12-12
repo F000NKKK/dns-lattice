@@ -319,11 +319,10 @@ impl Hasher for PassThrough {
 
 type PassThroughBuild = BuildHasherDefault<PassThrough>;
 
-/// Estimated heap bytes of `name`: its label vector plus every label.
+/// A non-root name owns one packed allocation (label count plus wire
+/// labels); the root uses an empty box and owns no heap bytes.
 fn name_heap(name: &Name) -> usize {
-    name.labels()
-        .map(|label| size_of::<Vec<u8>>() + label.len())
-        .sum()
+    if name.is_root() { 0 } else { name.wire_len() }
 }
 
 fn rdata_heap(rdata: &RData) -> usize {
@@ -1420,6 +1419,14 @@ mod tests {
         let name = Name::from_ascii(&long).unwrap();
         let key = KeyBuf::new(0, RecordType::A, Class::In, true, false, &name).unwrap();
         assert_eq!(key.as_bytes().len(), MAX_KEY_LEN);
+    }
+
+    #[test]
+    fn name_cost_reflects_compact_owned_storage() {
+        assert_eq!(name_heap(&Name::root()), 0);
+        let name = Name::from_ascii("a.example.test").unwrap();
+        assert_eq!(name_heap(&name), 16);
+        assert_eq!(name_heap(&name), name.wire_len());
     }
 
     #[test]
