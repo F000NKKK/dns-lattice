@@ -98,6 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `StreamProvider`/`ByteStream`, with optional bounded sequential idle
   connection reuse. A reused connection with an I/O failure is retried once
   for QUERY messages; pipelining is not yet available in this backend.
+  `StreamProvider` now requires a cancellation-safe `sleep` timer. Connect,
+  exchange and retry share `connect_timeout + read_timeout`, with phase caps.
+  A timed-out connection is discarded, not pooled or retried.
 - The optional `async-io` feature provides a runtime-independent socket and
   timer driver for `DatagramBackend` and `StreamBackend`.
 - The optional `tls-stream` feature adds `TlsStreamProvider` using
