@@ -752,20 +752,22 @@ pub(crate) async fn read_framed_bytes<S>(stream: &mut S, budget: Duration) -> Re
 where
     S: tokio::io::AsyncRead + Unpin,
 {
-    let mut len_buf = [0u8; 2];
-    timeout(budget, stream.read_exact(&mut len_buf))
-        .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(|err| Error::Transport(err.to_string()))?;
-    let response_len = u16::from_be_bytes(len_buf) as usize;
-
-    let mut response_buf = vec![0u8; response_len];
-    timeout(budget, stream.read_exact(&mut response_buf))
-        .await
-        .map_err(|_| Error::Timeout)?
-        .map_err(|err| Error::Transport(err.to_string()))?;
-
-    Ok(response_buf)
+    timeout(budget, async {
+        let mut len_buf = [0u8; 2];
+        stream
+            .read_exact(&mut len_buf)
+            .await
+            .map_err(|err| Error::Transport(err.to_string()))?;
+        let response_len = u16::from_be_bytes(len_buf) as usize;
+        let mut response_buf = vec![0u8; response_len];
+        stream
+            .read_exact(&mut response_buf)
+            .await
+            .map_err(|err| Error::Transport(err.to_string()))?;
+        Ok(response_buf)
+    })
+    .await
+    .map_err(|_| Error::Timeout)?
 }
 
 /// A malformed response is an upstream failure, not a caller-input error.
@@ -1695,6 +1697,22 @@ mod tests {
             bad_responder.await.unwrap();
             good_responder.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn framed_read_shares_one_budget_between_prefix_and_payload() {
+        let (mut reader, mut writer) = tokio::io::duplex(64);
+        let sender = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            writer.write_all(&[0, 1]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let _ = writer.write_all(&[0]).await;
+        });
+        assert_eq!(
+            read_framed_bytes(&mut reader, Duration::from_millis(250)).await,
+            Err(Error::Timeout)
+        );
+        sender.abort();
     }
 
     #[tokio::test]
