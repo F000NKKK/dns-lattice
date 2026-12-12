@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- TCP/DoT/DoQ/DoH/DoH3 pooled query admission and the DoH cold-start gate
+  use Async Lattice FIFO semaphores. The permanent HTTP/1.1 negotiation
+  signal is a shared completion instead of a Tokio notification.
+
 - Cache flights, pooled connection completion and stream closure use the
   shared broadcast completion primitive. The async-io adapter uses the
   shared strict deadline race; `event-listener` is test-only.

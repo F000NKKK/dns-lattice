@@ -165,7 +165,9 @@ Shared executor contracts, timers, task ownership and semaphores come from
 `async-lattice`; DNS Lattice re-exports the same types.
 Cache flight completion, connection establishment and stream closure also
 use shared `Completion<T>`; the async-io adapter delegates strict deadline
-racing to the common library.
+racing to the common library. Upstream pool admission (TCP, DoT, DoQ,
+DoH and DoH3) and the DoH cold-start gate use its FIFO semaphore; HTTP/1.1
+negotiation is a one-shot shared completion.
 `StreamBackend` supplies framed DNS through the executor-neutral
 `StreamProvider` and `ByteStream` interfaces. An optional bounded idle pool
 reuses completed connections sequentially; pipelining is not implemented.

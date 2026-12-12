@@ -230,7 +230,8 @@ caller's id).
   Shared executor contracts, timers and semaphores are provided by
   `async-lattice`, re-exported under the existing DNS Lattice paths.
   Cache and transport completion use shared `Completion<T>`; the async-io
-  adapter uses the shared strict deadline race.
+  adapter uses the shared strict deadline race. Upstream pool admission
+  and the DoH cold-start gate also use the common FIFO semaphore.
 - **Executor-neutral TCP** (unreleased): `StreamBackend` uses a supplied
   `StreamProvider` and can be the fallback for `DatagramBackend`. It supports
   an opt-in bounded idle connection pool; pipelining is not yet implemented.

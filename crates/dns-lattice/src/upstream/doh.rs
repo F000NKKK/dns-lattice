@@ -1599,6 +1599,18 @@ mod tests {
     }
 
     #[test]
+    fn http1_negotiation_completion_wakes_pending_and_late_waiters() {
+        let state = GenState::new();
+        let mut pending = Box::pin(state.wait_for_http1());
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(pending.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(state.http1_seen.complete(()), Ok(()));
+        assert!(pending.as_mut().poll(&mut cx).is_ready());
+        async_io::block_on(state.wait_for_http1());
+        assert_eq!(state.http1_seen.complete(()), Err(()));
+    }
+
+    #[test]
     fn undecodable_doh_body_is_a_transport_error() {
         let error = decode_validated(&query_for("example.com"), &[0, 1, 0]).unwrap_err();
         assert!(matches!(error, Error::Transport(_)), "{error:?}");
