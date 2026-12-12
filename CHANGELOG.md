@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Cache refreshes reuse the existing key allocation; name encoding shares a
+  bounded stack buffer and purge scans slots without a temporary index list.
+- Coalesced followers borrow the published result; only the returned response
+  needs independently owned data. Disabled observability no longer builds
+  events, and response reconstruction does not copy discarded question data.
+
 - Pool maintenance uses shared `ChangeSignal` instead of Tokio Notify.
   Connection changes are notified outside the pool lock. Split pool policy,
   admission, DNS wire-ID tables and regression tests into focused modules.
