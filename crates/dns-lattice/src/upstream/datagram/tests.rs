@@ -12,6 +12,7 @@ use std::{
 struct MockSocket {
     received: Mutex<VecDeque<Vec<u8>>>,
     sent: Mutex<Vec<Message>>,
+    receive_buffers: Mutex<Vec<usize>>,
 }
 #[async_trait]
 impl DatagramSocket for Arc<MockSocket> {
@@ -20,6 +21,10 @@ impl DatagramSocket for Arc<MockSocket> {
         Ok(())
     }
     async fn recv(&self, buffer: &mut [u8], _: Instant) -> Result<usize> {
+        self.receive_buffers
+            .lock()
+            .unwrap()
+            .push(buffer.as_ptr() as usize);
         let bytes = self
             .received
             .lock()
@@ -145,6 +150,9 @@ fn retries_without_added_edns_on_formerr() {
     let sent = socket.sent.lock().unwrap();
     assert!(sent[0].edns().unwrap().is_some());
     assert!(sent[1].edns().unwrap().is_none());
+    let buffers = socket.receive_buffers.lock().unwrap();
+    assert_eq!(buffers.len(), 2);
+    assert_eq!(buffers[0], buffers[1]);
 }
 
 struct AsyncIoSocket(async_io::Async<std::net::UdpSocket>);
@@ -344,4 +352,44 @@ fn zero_udp_budget_does_not_open_socket_or_call_fallback() {
         Err(Error::Timeout)
     ));
     assert_eq!(fallback.0.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn truncated_reply_releases_connected_udp_handle_before_fallback() {
+    struct InspectFallback(Arc<MockSocket>);
+
+    #[async_trait]
+    impl UpstreamBackend for InspectFallback {
+        async fn resolve(&self, query: &Message) -> Result<Message> {
+            // The test, provider and fallback own one reference each.
+            // The connected handle must already have been dropped.
+            assert_eq!(Arc::strong_count(&self.0), 3);
+            let mut answer = query.clone();
+            answer.header.qr = true;
+            Ok(answer)
+        }
+    }
+
+    let query = query();
+    let mut truncated = query.clone();
+    truncated.header.qr = true;
+    truncated.header.truncated = true;
+    let socket = Arc::new(MockSocket::default());
+    socket
+        .received
+        .lock()
+        .unwrap()
+        .push_back(truncated.encode().unwrap());
+    let backend = DatagramBackend::new(
+        UdpBackendConfig {
+            server: "127.0.0.1:53".parse().unwrap(),
+            timeout: Duration::from_secs(2),
+            bind_addr: None,
+        },
+        Arc::new(Provider(socket.clone())),
+        Arc::new(InspectFallback(socket.clone())),
+    );
+    let answer = async_io::block_on(backend.resolve(&query)).unwrap();
+    assert!(answer.header.qr);
+    assert!(!answer.header.truncated);
 }
