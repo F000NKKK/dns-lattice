@@ -71,6 +71,32 @@ impl Name {
         self.0.get(1..).unwrap_or_default()
     }
 
+    /// Canonical matcher key: length-prefixed lowercase labels with a root
+    /// terminator, except that the root itself uses an empty key.
+    pub(crate) fn canonical_key<'a>(&self, buffer: &'a mut [u8; 255]) -> &'a [u8] {
+        let wire = self.wire_labels();
+        if wire.is_empty() {
+            return &[];
+        }
+        let len = wire.len();
+        buffer[..len].copy_from_slice(wire);
+        buffer[..len].make_ascii_lowercase();
+        buffer[len] = 0;
+        &buffer[..=len]
+    }
+
+    /// Transfers the existing packed allocation to the matcher. Replaces
+    /// the count prefix with the root terminator without allocating again.
+    pub(crate) fn into_canonical_key(mut self) -> Box<[u8]> {
+        if !self.0.is_empty() {
+            self.0.rotate_left(1);
+            let last = self.0.len() - 1;
+            self.0[last] = 0;
+            self.0.make_ascii_lowercase();
+        }
+        self.0
+    }
+
     /// The number of labels in this name (0 for the root name).
     pub(crate) fn label_count(&self) -> usize {
         usize::from(self.0.first().copied().unwrap_or(0))
