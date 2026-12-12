@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Runtime-neutral streams can set an independent maximum connection lifetime
+  via `StreamBackend::with_max_connection_lifetime`. The original connection
+  age survives idle reuse, expired connections are not returned to the pool,
+  and active exchanges are not interrupted by age. Full idle pools replace
+  expired entries with fresh connections without growing or dropping provider
+  resources under the mutex.
+
 - Runtime-neutral `StreamBackend::with_max_in_flight` optionally bounds
   active requests, including connection attempts and retries, through the
   shared Async Lattice FIFO semaphore. Waiting consumes the original query
