@@ -595,20 +595,24 @@ impl<T: Address> FamilyState<T> {
             self.touch(address);
             return Ok((address, remaining));
         }
-        if self
+        let address = if self
             .capacity()
             .is_some_and(|capacity| T::is_full(self.forward.len(), capacity))
         {
-            self.evict_lru();
-        }
-        let mut address = self.candidate(fnv1a(name.as_ref(), salt));
-        while self.reverse.contains_key(&address) {
-            address = if address == self.end {
-                self.start
-            } else {
-                T::advance(address)
-            };
-        }
+            // A full range has exactly one vacancy after eviction.
+            // Circular probing would necessarily return this same address.
+            self.evict_lru()
+        } else {
+            let mut address = self.candidate(fnv1a(name.as_ref(), salt));
+            while self.reverse.contains_key(&address) {
+                address = if address == self.end {
+                    self.start
+                } else {
+                    T::advance(address)
+                };
+            }
+            address
+        };
         self.insert_mapping(name.into_owned(), address, expires_at);
         Ok((address, ttl))
     }
@@ -713,9 +717,10 @@ impl<T: Address> FamilyState<T> {
         T::capacity(self.start, self.end)
     }
 
-    fn evict_lru(&mut self) {
+    fn evict_lru(&mut self) -> T {
         let address = self.oldest.expect("full fake ip pool has a mapping");
         self.remove_mapping(address);
+        address
     }
 
     fn remove_mapping(&mut self, address: T) {
@@ -879,7 +884,7 @@ mod tests {
         state
             .restore(name("new.test"), 2, late + Duration::from_secs(10))
             .unwrap();
-        state.evict_lru();
+        assert_eq!(state.evict_lru(), 1);
         // Eviction may leave a conservative, early deadline. It must not
         // discard a later mapping or extend that mapping's own lifetime.
         assert_eq!(state.purge_expired(late), 0);
