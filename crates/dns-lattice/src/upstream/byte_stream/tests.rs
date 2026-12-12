@@ -386,3 +386,47 @@ fn exchanges_real_tcp_via_async_io_without_tokio() {
     assert!(result.header.qr);
     worker.join().unwrap();
 }
+
+#[test]
+fn stream_exchange_passes_decreasing_operation_budgets() {
+    struct BudgetStream {
+        inner: MockStream,
+        budgets: Vec<Duration>,
+    }
+    #[async_trait]
+    impl ByteStream for BudgetStream {
+        async fn write_all(&mut self, data: &[u8], timeout: Duration) -> Result<()> {
+            self.budgets.push(timeout);
+            self.inner.write_all(data, timeout).await
+        }
+        async fn read_exact(&mut self, data: &mut [u8], timeout: Duration) -> Result<()> {
+            self.budgets.push(timeout);
+            self.inner.read_exact(data, timeout).await
+        }
+    }
+    let request = query();
+    let mut answer = request.clone();
+    answer.header.qr = true;
+    let mut stream = BudgetStream {
+        inner: MockStream {
+            response: frame(&answer),
+            offset: 0,
+            written: Arc::new(Mutex::new(Vec::new())),
+        },
+        budgets: Vec::new(),
+    };
+    let limit = Duration::from_secs(1);
+    let result = async_io::block_on(exchange(&mut stream, &frame(&request), &request, limit));
+    assert!(result.is_ok());
+    assert_eq!(stream.budgets.len(), 3);
+    assert!(stream.budgets.iter().all(|budget| *budget <= limit));
+    assert!(stream.budgets.windows(2).all(|pair| pair[0] >= pair[1]));
+    let result = async_io::block_on(exchange(
+        &mut stream,
+        &frame(&request),
+        &request,
+        Duration::ZERO,
+    ));
+    assert!(matches!(result, Err(ExchangeError::Io(Error::Timeout))));
+    assert_eq!(stream.budgets.len(), 3);
+}
