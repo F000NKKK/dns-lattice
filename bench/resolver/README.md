@@ -47,6 +47,7 @@ the final response buffered while a client waits for it.
 | `benches/name.rs` | Name parsing, hashing (`HashMap` lookups) and case-insensitive equality, both libraries. |
 | `benches/matcher.rs` | `DomainMatcher` and `SplitDnsPolicy` with 10, 1,000 and 100,000 rules (dns-lattice only). |
 | `benches/cache.rs` | Resolver cache hits, single task and contended (dns-lattice); hickory's `ResponseCache` `update`/`get` driven directly. |
+| `benches/fakeip.rs` | Fake IP forward and reverse hits, saturated replacement and snapshots. |
 | `tests/wire.rs` | Wire-format tests, cross-checked against both libraries' decoders. |
 
 ## Micro-benchmarks
@@ -63,6 +64,16 @@ the final response buffered while a client waits for it.
 | `cache_hit/<entries>` | `Resolver::resolve` hits with 1, 1,024 and 100,000 cached entries, one task. |
 | `cache_hit_contended/<keys>/<tasks>` | 1, 4 and 16 concurrent tasks on 4 worker threads, each on its own keys or all on one key. |
 | `hickory_response_cache/<update\|get>/<concurrency>/<keys>` | hickory 0.26.3 `ResponseCache` used directly, no resolver: `update` replaces a warmed entry in a full 1,024-key cache, `get` hits one; 1/16/64/256 tasks. |
+
+| `fakeip_recency/<forward_hit\\|reverse_hit>/<size>` | Rotate through all live mappings; exclude input name cloning from the forward-hit timing. |
+| `fakeip_saturated/replace_lru/<size>` | Cycle N+1 names through N addresses (all misses), measuring replacement at full occupancy. |
+| `fakeip_snapshot/capture/<size>` | Capture the caller-owned snapshot in LRU order. |
+
+Fake IP sizes are 16, 256 and 4,096 live mappings. These benchmarks are
+local to dns-lattice (no hickory equivalent). Run with
+`scripts/bench-resolver.sh micro --bench fakeip`. Name construction and
+pool population happen before timing; a one-day TTL excludes expiry work.
+The benchmark measures elapsed time, not live heap bytes.
 
 The codec fixtures are responses with an OPT record and compressed answer
 owner names, as an upstream sends them: one A record, one AAAA record, ten A
