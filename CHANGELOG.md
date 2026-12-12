@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Executor-neutral inbound streams enforce one deadline for the length prefix
+  and body, reject late I/O completion, and reuse framing buffers across
+  requests. The concurrent UDP listener reuses its receive scratch buffer.
+
 - DomainMatcher and Split DNS resolve rules through exact, suffix and
   wildcard hash indexes instead of scanning the entire rule set.
   Lookups borrow canonical label-aligned keys, allocate no temporary
