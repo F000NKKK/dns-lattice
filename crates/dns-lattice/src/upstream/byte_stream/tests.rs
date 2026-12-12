@@ -13,6 +13,10 @@ struct MockStream {
 }
 #[async_trait]
 impl StreamProvider for MockProvider {
+    fn sleep(&self, _: Duration) -> BoxTask {
+        Box::pin(std::future::pending())
+    }
+
     async fn connect(&self, _: SocketAddr, _: Duration) -> Result<Box<dyn ByteStream>> {
         Ok(Box::new(MockStream {
             response: self.response.clone(),
@@ -117,6 +121,10 @@ fn idle_pool_reuses_only_successful_connections() {
     }
     #[async_trait]
     impl StreamProvider for CountingProvider {
+        fn sleep(&self, _: Duration) -> BoxTask {
+            Box::pin(std::future::pending())
+        }
+
         async fn connect(&self, _: SocketAddr, _: Duration) -> Result<Box<dyn ByteStream>> {
             self.count.fetch_add(1, Ordering::SeqCst);
             Ok(Box::new(MockStream {
@@ -171,6 +179,10 @@ fn cancelled_exchange_drops_connection_instead_of_pooling_it() {
     }
     #[async_trait]
     impl StreamProvider for PendingProvider {
+        fn sleep(&self, _: Duration) -> BoxTask {
+            Box::pin(std::future::pending())
+        }
+
         async fn connect(&self, _: SocketAddr, _: Duration) -> Result<Box<dyn ByteStream>> {
             Ok(Box::new(PendingStream(self.0.clone())))
         }
@@ -213,6 +225,10 @@ fn closed_idle_stream_is_reconnected_once_for_a_query() {
     }
     #[async_trait]
     impl StreamProvider for ClosingProvider {
+        fn sleep(&self, _: Duration) -> BoxTask {
+            Box::pin(std::future::pending())
+        }
+
         async fn connect(&self, _: SocketAddr, _: Duration) -> Result<Box<dyn ByteStream>> {
             self.connects.fetch_add(1, Ordering::SeqCst);
             Ok(Box::new(ClosingStream {
@@ -344,6 +360,13 @@ impl ByteStream for AsyncIoStream {
 struct AsyncIoProvider;
 #[async_trait]
 impl StreamProvider for AsyncIoProvider {
+    fn sleep(&self, duration: Duration) -> BoxTask {
+        let timer = async_io::Timer::after(duration);
+        Box::pin(async move {
+            timer.await;
+        })
+    }
+
     async fn connect(&self, server: SocketAddr, timeout: Duration) -> Result<Box<dyn ByteStream>> {
         Ok(Box::new(AsyncIoStream(
             bounded(
@@ -429,4 +452,129 @@ fn stream_exchange_passes_decreasing_operation_budgets() {
     ));
     assert!(matches!(result, Err(ExchangeError::Io(Error::Timeout))));
     assert_eq!(stream.budgets.len(), 3);
+}
+
+#[test]
+fn connect_deadline_drops_pending_connection_attempt() {
+    struct PendingConnect {
+        dropped: Arc<std::sync::atomic::AtomicBool>,
+    }
+    struct Guard(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    #[async_trait]
+    impl StreamProvider for PendingConnect {
+        fn sleep(&self, _: Duration) -> BoxTask {
+            Box::pin(std::future::ready(()))
+        }
+        async fn connect(&self, _: SocketAddr, _: Duration) -> Result<Box<dyn ByteStream>> {
+            let _guard = Guard(self.dropped.clone());
+            std::future::pending().await
+        }
+    }
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let backend = StreamBackend::new(
+        TcpBackendConfig {
+            server: "127.0.0.1:53".parse().unwrap(),
+            connect_timeout: Duration::from_secs(60),
+            read_timeout: Duration::from_secs(60),
+        },
+        Arc::new(PendingConnect {
+            dropped: dropped.clone(),
+        }),
+    );
+    assert!(matches!(
+        async_io::block_on(backend.resolve(&query())),
+        Err(Error::Timeout)
+    ));
+    assert!(dropped.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[test]
+fn expired_reused_stream_is_dropped_without_retry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Provider {
+        connects: AtomicUsize,
+        timers: AtomicUsize,
+        drops: Arc<AtomicUsize>,
+        response: Vec<u8>,
+    }
+    struct Stream {
+        inner: MockStream,
+        writes: usize,
+        drops: Arc<AtomicUsize>,
+    }
+    impl Drop for Stream {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    #[async_trait]
+    impl StreamProvider for Provider {
+        fn sleep(&self, _: Duration) -> BoxTask {
+            // First connect and exchange succeed. The next exchange expires.
+            if self.timers.fetch_add(1, Ordering::SeqCst) == 2 {
+                Box::pin(std::future::ready(()))
+            } else {
+                Box::pin(std::future::pending())
+            }
+        }
+        async fn connect(&self, _: SocketAddr, _: Duration) -> Result<Box<dyn ByteStream>> {
+            self.connects.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(Stream {
+                inner: MockStream {
+                    response: self.response.clone(),
+                    offset: 0,
+                    written: Arc::new(Mutex::new(Vec::new())),
+                },
+                writes: 0,
+                drops: self.drops.clone(),
+            }))
+        }
+    }
+    #[async_trait]
+    impl ByteStream for Stream {
+        async fn write_all(&mut self, data: &[u8], timeout: Duration) -> Result<()> {
+            self.writes += 1;
+            if self.writes > 1 {
+                return std::future::pending().await;
+            }
+            self.inner.write_all(data, timeout).await
+        }
+        async fn read_exact(&mut self, data: &mut [u8], timeout: Duration) -> Result<()> {
+            self.inner.read_exact(data, timeout).await
+        }
+    }
+    let query = query();
+    let mut answer = query.clone();
+    answer.header.qr = true;
+    let drops = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(Provider {
+        connects: AtomicUsize::new(0),
+        timers: AtomicUsize::new(0),
+        drops: drops.clone(),
+        response: frame(&answer),
+    });
+    let backend = StreamBackend::new(
+        TcpBackendConfig {
+            server: "127.0.0.1:53".parse().unwrap(),
+            connect_timeout: Duration::from_secs(60),
+            read_timeout: Duration::from_secs(60),
+        },
+        provider.clone(),
+    )
+    .with_idle_pool(1, Duration::from_secs(60));
+    assert!(async_io::block_on(backend.resolve(&query)).is_ok());
+    assert!(matches!(
+        async_io::block_on(backend.resolve(&query)),
+        Err(Error::Timeout)
+    ));
+    assert_eq!(provider.connects.load(Ordering::SeqCst), 1);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert!(async_io::block_on(backend.resolve(&query)).is_ok());
+    assert_eq!(provider.connects.load(Ordering::SeqCst), 2);
 }
