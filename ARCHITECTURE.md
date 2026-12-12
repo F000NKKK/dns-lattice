@@ -123,6 +123,15 @@ outcome; raw outcomes need only a single `Box<Message>`, not another shared
 owner. A returned DNS message owns its transaction-specific question and
 record data. Disabled observability does not construct event payloads.
 
+The wire model compares and hashes case-insensitive names by borrowing labels;
+no lowercase heap copies are needed. Decoder section reservations are bounded
+by the remaining wire bytes, and expanded names stop at the DNS length limit.
+The shared frame encoder appends the DNS message after a two-byte placeholder
+and fills the length in place. A pooled connection assigns its wire ID in the
+owned frame, transfers it to the writer, and writes single frames directly;
+only bursts are concatenated. A permitted connection retry re-encodes instead
+of retaining a second payload throughout every request.
+
 ## Resolver data flow
 
 ```mermaid
