@@ -4,6 +4,10 @@ use super::{
     IdCheck, TcpBackendConfig, UpstreamBackend, decode_upstream_response, validate_response,
 };
 mod pool;
+use crate::executor::{
+    BoxTask,
+    runtime::timer::{TimeoutResult, timeout_with_timer},
+};
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, Opcode};
@@ -30,6 +34,10 @@ pub trait ByteStream: Send {
 /// Creates byte streams using the application's network and timer driver.
 #[async_trait]
 pub trait StreamProvider: Send + Sync {
+    /// Creates a cancellation-safe timer for a connect or frame exchange.
+    /// The timer must wake the caller no earlier than the requested duration.
+    fn sleep(&self, duration: Duration) -> BoxTask;
+
     /// Connects to `server` within `timeout`.
     async fn connect(&self, server: SocketAddr, timeout: Duration) -> Result<Box<dyn ByteStream>>;
 }
@@ -38,7 +46,8 @@ pub trait StreamProvider: Send + Sync {
 ///
 /// Connections are one-shot by default. [`Self::with_idle_pool`] enables
 /// sequential reuse; pipelining is not implemented. It can also serve as a
-/// stream fallback for [`super::DatagramBackend`].
+/// stream fallback for [`super::DatagramBackend`]. Connect and exchange phases
+/// are independently capped and share the original request budget.
 pub struct StreamBackend {
     config: TcpBackendConfig,
     provider: Arc<dyn StreamProvider>,
@@ -65,6 +74,64 @@ impl StreamBackend {
     pub fn with_idle_pool(mut self, max_idle: usize, idle_timeout: Duration) -> Self {
         self.pool = IdlePool::new(max_idle, idle_timeout);
         self
+    }
+}
+
+/// Bounds a phase by the remaining lifetime of the original request.
+fn phase_budget(deadline: Instant, limit: Duration) -> Result<Duration> {
+    let budget = deadline.saturating_duration_since(Instant::now()).min(limit);
+    if budget.is_zero() {
+        Err(Error::Timeout)
+    } else {
+        Ok(budget)
+    }
+}
+
+impl StreamBackend {
+    async fn connect_until(&self, deadline: Instant) -> Result<Box<dyn ByteStream>> {
+        let budget = phase_budget(deadline, self.config.connect_timeout)?;
+        let phase_deadline = Instant::now()
+            .checked_add(budget)
+            .ok_or_else(|| Error::Transport("stream timeout exceeds clock range".into()))?
+            .min(deadline);
+        let budget = phase_budget(phase_deadline, budget)?;
+        match timeout_with_timer(
+            self.provider.sleep(budget),
+            self.provider.connect(self.config.server, budget),
+        )
+        .await
+        {
+            TimeoutResult::Value(result) if Instant::now() < phase_deadline => result,
+            TimeoutResult::Value(_) | TimeoutResult::Elapsed => Err(Error::Timeout),
+        }
+    }
+
+    async fn exchange_until(
+        &self,
+        stream: &mut dyn ByteStream,
+        frame: &[u8],
+        query: &Message,
+        deadline: Instant,
+    ) -> std::result::Result<Message, ExchangeError> {
+        let budget = phase_budget(deadline, self.config.read_timeout).map_err(ExchangeError::Io)?;
+        let phase_deadline = Instant::now()
+            .checked_add(budget)
+            .ok_or_else(|| {
+                ExchangeError::Io(Error::Transport("stream timeout exceeds clock range".into()))
+            })?
+            .min(deadline);
+        let budget = phase_budget(phase_deadline, budget).map_err(ExchangeError::Io)?;
+        match timeout_with_timer(
+            self.provider.sleep(budget),
+            exchange(stream, frame, query, budget),
+        )
+        .await
+        {
+            TimeoutResult::Value(result) if Instant::now() < phase_deadline => result,
+            TimeoutResult::Value(_) | TimeoutResult::Elapsed => {
+                Err(ExchangeError::Io(Error::Timeout))
+            }
+        }
     }
 }
 
@@ -121,16 +188,9 @@ impl UpstreamBackend for StreamBackend {
         let deadline = Instant::now()
             .checked_add(total)
             .ok_or_else(|| Error::Transport("stream timeout exceeds clock range".into()))?;
-        let remaining = |limit: Duration| -> Result<Duration> {
-            let budget = deadline
-                .saturating_duration_since(Instant::now())
-                .min(limit);
-            if budget.is_zero() {
-                Err(Error::Timeout)
-            } else {
-                Ok(budget)
-            }
-        };
+        if self.config.read_timeout.is_zero() {
+            return Err(Error::Timeout);
+        }
         let payload = query.encode()?;
         let length = u16::try_from(payload.len()).map_err(|_| Error::MessageTooLong)?;
         let mut frame = Vec::with_capacity(payload.len() + 2);
@@ -140,19 +200,11 @@ impl UpstreamBackend for StreamBackend {
         let reused = idle.is_some();
         let mut stream = match idle {
             Some(stream) => stream,
-            None => {
-                self.provider
-                    .connect(self.config.server, remaining(self.config.connect_timeout)?)
-                    .await?
-            }
+            None => self.connect_until(deadline).await?,
         };
-        match exchange(
-            stream.as_mut(),
-            &frame,
-            query,
-            remaining(self.config.read_timeout)?,
-        )
-        .await
+        match self
+            .exchange_until(stream.as_mut(), &frame, query, deadline)
+            .await
         {
             Ok(response) => {
                 self.pool.put(stream);
@@ -162,17 +214,10 @@ impl UpstreamBackend for StreamBackend {
                 if reused && query.header.opcode == Opcode::Query =>
             {
                 drop(stream);
-                let mut fresh = self
-                    .provider
-                    .connect(self.config.server, remaining(self.config.connect_timeout)?)
-                    .await?;
-                match exchange(
-                    fresh.as_mut(),
-                    &frame,
-                    query,
-                    remaining(self.config.read_timeout)?,
-                )
-                .await
+                let mut fresh = self.connect_until(deadline).await?;
+                match self
+                    .exchange_until(fresh.as_mut(), &frame, query, deadline)
+                    .await
                 {
                     Ok(response) => {
                         self.pool.put(fresh);
