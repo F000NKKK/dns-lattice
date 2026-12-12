@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Runtime-neutral `StreamBackend::with_max_in_flight` optionally bounds
+  active requests, including connection attempts and retries, through the
+  shared Async Lattice FIFO semaphore. Waiting consumes the original query
+  deadline; cancellation returns permits and removes queued waiters. Stream
+  connect and exchange phases use the shared strict absolute deadline race.
+
 - Runtime-neutral UDP exchanges reuse receive storage on EDNS retry and
   release the connected socket and scratch storage before TCP fallback.
   The sequential stream pool drops expired provider-owned connections
