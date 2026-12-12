@@ -364,11 +364,10 @@ impl UdpBackend {
 async fn udp_exchange(
     socket: &UdpSocket,
     sent: &Message,
-    send_budget: Duration,
     deadline: Instant,
 ) -> Result<Message> {
     let payload = sent.encode()?;
-    send_udp(socket, &payload, send_budget).await?;
+    send_udp(socket, &payload, deadline).await?;
     // Heap-allocated: a 64 KiB array would bloat this future's size.
     let mut buf = vec![0u8; UDP_RECV_BUFFER_LEN];
     loop {
@@ -422,11 +421,11 @@ impl UpstreamBackend for UdpBackend {
         // and TCP fallback.
         let response = match &with_opt {
             Some(sent) => {
-                let first = udp_exchange(&socket, sent, self.config.timeout, deadline).await?;
+                let first = udp_exchange(&socket, sent, deadline).await?;
                 if rejects_edns(&first) {
                     // The upstream does not implement EDNS: retry once with
                     // the original, OPT-less query (RFC 6891 §7).
-                    udp_exchange(&socket, query, self.config.timeout, deadline).await?
+                    udp_exchange(&socket, query, deadline).await?
                 } else {
                     // The advertisement was accepted, so the answer's OPT
                     // record is ours to strip.
@@ -444,16 +443,19 @@ impl UpstreamBackend for UdpBackend {
                     answer
                 }
             }
-            None => udp_exchange(&socket, query, self.config.timeout, deadline).await?,
+            None => udp_exchange(&socket, query, deadline).await?,
         };
 
         if response.header.truncated {
-            return timeout_at(deadline, tcp_query(
-                self.config.server,
-                self.config.timeout,
-                self.config.timeout,
-                query,
-            ))
+            return timeout_at(
+                deadline,
+                tcp_query(
+                    self.config.server,
+                    self.config.timeout,
+                    self.config.timeout,
+                    query,
+                ),
+            )
             .await
             .map_err(|_| Error::Timeout)?;
         }
@@ -469,7 +471,7 @@ pub struct TcpBackendConfig {
     pub server: SocketAddr,
     /// Bounds the TCP connect phase.
     pub connect_timeout: Duration,
-    /// Bounds each subsequent write/read on the already-connected stream.
+    /// Bounds the complete request/response exchange on the already-connected stream.
     pub read_timeout: Duration,
 }
 
@@ -630,8 +632,8 @@ async fn connect_udp(socket: &UdpSocket, server: SocketAddr, budget: Duration) -
 }
 
 #[cfg(feature = "tokio-runtime")]
-async fn send_udp(socket: &UdpSocket, payload: &[u8], budget: Duration) -> Result<()> {
-    timeout(budget, socket.send(payload))
+async fn send_udp(socket: &UdpSocket, payload: &[u8], deadline: Instant) -> Result<()> {
+    timeout_at(deadline, socket.send(payload))
         .await
         .map_err(|_| Error::Timeout)?
         .map_err(|err| Error::Transport(err.to_string()))?;
@@ -1738,10 +1740,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(150)).await;
             let _ = writer.write_all(&[0]).await;
         });
-        assert_eq!(
+        assert!(matches!(
             read_framed_bytes(&mut reader, Duration::from_millis(250)).await,
             Err(Error::Timeout)
-        );
+        ));
         sender.abort();
     }
 
