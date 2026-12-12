@@ -1203,6 +1203,54 @@ mod tests {
     }
 
     #[test]
+    fn refreshing_the_same_key_preserves_its_allocation_and_accounting() {
+        let now = Instant::now();
+        let mut shard = Shard::new(64 * 1024);
+        let key = b"one-owned-key";
+        let hash = 1;
+        assert!(shard.insert(hash, key, entry(now, 300, 0), now));
+        let index = shard.map[&hash];
+        let address = shard.slot(index).key.as_ptr().addr();
+        let bytes = shard.total_bytes();
+        let first = shard.get(hash, key, now).unwrap();
+
+        for _ in 0..32 {
+            assert!(shard.insert(hash, key, entry(now, 600, 0), now));
+            let slot = shard.slot(shard.map[&hash]);
+            assert_eq!(slot.key.as_ptr().addr(), address);
+            assert_eq!(slot.key.as_ref(), key);
+            assert_eq!(shard.total_bytes(), bytes);
+        }
+        let current = shard.get(hash, key, now).unwrap();
+        assert!(!Arc::ptr_eq(&first, &current));
+        assert_eq!(first.expires, now + Duration::from_secs(300));
+        assert_eq!(current.expires, now + Duration::from_secs(600));
+    }
+
+    #[test]
+    fn wire_encoding_uses_one_bounded_buffer_for_keys_and_purge() {
+        let text = format!(
+            "{}.{}.{}.{}",
+            "A".repeat(63),
+            "B".repeat(63),
+            "C".repeat(63),
+            "D".repeat(61)
+        );
+        let name = Name::from_ascii(&text).unwrap();
+        let mut buffer = [0; 255];
+        let wire = wire_name(&name, &mut buffer).unwrap();
+        assert_eq!(wire.len(), 255);
+        assert_eq!(wire[0], 63);
+        assert_eq!(wire[1], b'a');
+        assert_eq!(wire[254], 0);
+        let key = KeyBuf::new(0, RecordType::A, Class::In, true, false, &name).unwrap();
+        assert_eq!(key_name(key.as_bytes()), Some(wire));
+        assert!(wire_name(&name, &mut [0; 254]).is_none());
+        assert_eq!(wire_name(&Name::root(), &mut [0; 1]), Some(&[0][..]));
+        assert!(wire_name(&Name::root(), &mut []).is_none());
+    }
+
+    #[test]
     fn a_hash_collision_replaces_the_older_key_and_never_serves_a_mismatch() {
         let base = Instant::now();
         let store = Store::new(64 * 1024, Some(1));
