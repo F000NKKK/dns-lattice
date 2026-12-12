@@ -140,6 +140,15 @@ tombstones link adjacent live entries by ID, preserving FIFO eviction
 without an auxiliary queue. Closing a stream moves its pending table out
 of the lock before delivering failures or dropping waiters.
 
+Fake IP address records also carry their own previous/next recency links.
+The forward index maps the shared name to its address; the reverse index
+owns the mapping metadata. Touch and eviction relink existing records
+without a separate collection or recency counter. At full occupancy the
+evicted address is the only vacancy and can be reused directly. Snapshot
+creation walks the live recency chain into the caller-owned output.
+The address-sized links trade additional per-record metadata (especially
+for IPv6) for avoiding a linear LRU scan and snapshot sorting.
+
 ## Resolver data flow
 
 ```mermaid
