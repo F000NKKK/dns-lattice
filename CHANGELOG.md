@@ -90,7 +90,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   start. This changes the previous implicit Tokio-runtime behavior.
 - `DatagramBackend` implements DNS over an application-provided
   `DatagramProvider`/`DatagramSocket`, with response validation, EDNS retry,
-  and a supplied stream fallback, without depending on an executor.
+  and a supplied stream fallback, without depending on a specific executor.
+  The provider now supplies a cancellation-safe `sleep` timer; one timeout
+  covers socket setup, exchange, EDNS retry and fallback. Custom provider
+  implementations must implement the new method in 2.0.
 - `StreamBackend` provides framed DNS over an application-provided
   `StreamProvider`/`ByteStream`, with optional bounded sequential idle
   connection reuse. A reused connection with an I/O failure is retried once
