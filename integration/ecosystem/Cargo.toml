@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "lattice-ecosystem-smoke"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Independent consumer workspace: these dependencies are never part of the
+# published DNS Lattice package or its normal workspace dependency graph.
+[dependencies]
+async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "366fef07f1bbe8f19e9e99b0ba1b4d84c546a3cb", version = "0.1.0" }
+dns-lattice = { path = "../../crates/dns-lattice", default-features = false, features = ["async-io"] }
+net-lattice = { git = "https://github.com/F000NKKK/net-lattice", rev = "a4bc97611595474b3c6ae5adf6cb50f69707df5f", features = ["async"] }
+tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "a3cec6a4bbc30b0d9cd002aaff4da28eac1cac85", default-features = false, features = ["async-io"] }

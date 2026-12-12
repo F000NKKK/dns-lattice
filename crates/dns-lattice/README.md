@@ -229,6 +229,8 @@ caller's id).
 - **TCP** (default): `TcpBackend` / `tcp_addr`, RFC 1035 framing.
   Shared executor contracts, timers and semaphores are provided by
   `async-lattice`, re-exported under the existing DNS Lattice paths.
+  Cache and transport completion use shared `Completion<T>`; the async-io
+  adapter uses the shared strict deadline race.
 - **Executor-neutral TCP** (unreleased): `StreamBackend` uses a supplied
   `StreamProvider` and can be the fallback for `DatagramBackend`. It supports
   an opt-in bounded idle connection pool; pipelining is not yet implemented.

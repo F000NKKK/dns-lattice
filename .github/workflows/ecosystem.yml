@@ -1,0 +1,42 @@
+name: Ecosystem composition
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'crates/**'
+      - 'integration/ecosystem/**'
+      - '.github/workflows/ecosystem.yml'
+  pull_request:
+    paths:
+      - 'Cargo.toml'
+      - 'crates/**'
+      - 'integration/ecosystem/**'
+      - '.github/workflows/ecosystem.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    name: compose (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux native build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libmnl-dev libnftnl-dev
+      - name: Verify shared package identity
+        shell: bash
+        run: |
+          cargo metadata --format-version 1 --manifest-path integration/ecosystem/Cargo.toml |
+            python integration/ecosystem/verify_graph.py
+      - name: Test public facade composition
+        run: cargo test --manifest-path integration/ecosystem/Cargo.toml
