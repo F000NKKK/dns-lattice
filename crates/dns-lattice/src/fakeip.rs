@@ -493,6 +493,8 @@ struct FamilyState<T> {
     reverse: HashMap<T, Arc<Name>>,
     next_recency: u64,
     next_allocation: u64,
+    // Conservative lower bound: eviction may leave an earlier deadline.
+    next_expiry: Option<Instant>,
 }
 
 struct Mapping<T> {
@@ -572,6 +574,7 @@ impl<T: Address> FamilyState<T> {
             reverse: HashMap::new(),
             next_recency: 0,
             next_allocation: 0,
+            next_expiry: None,
         })
     }
 
@@ -623,6 +626,7 @@ impl<T: Address> FamilyState<T> {
                 expires_at,
             },
         );
+        self.record_expiry(expires_at);
         Ok((address, ttl))
     }
 
@@ -653,16 +657,24 @@ impl<T: Address> FamilyState<T> {
     }
 
     fn purge_expired(&mut self, now: Instant) -> usize {
+        if self.next_expiry.is_none_or(|expires| expires > now) {
+            return 0;
+        }
         let before = self.forward.len();
         let reverse = &mut self.reverse;
+        let mut next = None;
         self.forward.retain(|_, mapping| {
             if mapping.expires_at <= now {
                 reverse.remove(&mapping.address);
                 false
             } else {
+                next = Some(
+                    next.map_or(mapping.expires_at, |at: Instant| at.min(mapping.expires_at)),
+                );
                 true
             }
         });
+        self.next_expiry = next;
         before - self.forward.len()
     }
 
@@ -705,7 +717,12 @@ impl<T: Address> FamilyState<T> {
                 expires_at,
             },
         );
+        self.record_expiry(expires_at);
         Ok(())
+    }
+
+    fn record_expiry(&mut self, expires_at: Instant) {
+        self.next_expiry = Some(self.next_expiry.map_or(expires_at, |at| at.min(expires_at)));
     }
 
     fn capacity(&self) -> Option<T> {
@@ -720,7 +737,9 @@ impl<T: Address> FamilyState<T> {
             .map(|mapping| mapping.address)
             .expect("full fake ip pool has a mapping");
         let name = self.reverse.remove(&address).expect("reverse mapping exists");
-        self.forward.remove(name.as_ref()).expect("forward mapping exists");
+        self.forward
+            .remove(name.as_ref())
+            .expect("forward mapping exists");
     }
 
     fn touch(&mut self) -> u64 {
