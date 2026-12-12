@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Cache flights, pooled connection completion and stream closure use the
+  shared broadcast completion primitive. The async-io adapter uses the
+  shared strict deadline race; `event-listener` is test-only.
+
 - Executor contracts, background task ownership, timers and fair semaphores
   now come from the shared `async-lattice` crate. Existing DNS import paths
   re-export the same types; no independent runtime primitives are retained.

@@ -59,8 +59,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use async_lattice::runtime::completion::Completion;
 use dns_lattice_core::{Error, Result};
-use event_listener::Event;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep_until, timeout_at};
@@ -613,38 +613,20 @@ pub(crate) trait Connector: Send + Sync + 'static {
 }
 
 /// The outcome of the connect in progress: `None` until it finishes.
-type ConnectState = Option<Result<()>>;
-
 /// One-shot connection result shared by all callers waiting for this attempt.
-struct ConnectSignal {
-    state: Mutex<ConnectState>,
-    completed: Event,
-}
+struct ConnectSignal(Completion<Result<()>>);
 
 impl ConnectSignal {
     fn new() -> Self {
-        Self {
-            state: Mutex::new(None),
-            completed: Event::new(),
-        }
+        Self(Completion::new())
     }
 
     fn publish(&self, outcome: Result<()>) {
-        *lock(&self.state) = Some(outcome);
-        self.completed.notify(usize::MAX);
+        let _ = self.0.complete(outcome);
     }
 
     async fn wait(&self) -> Result<()> {
-        let listener = self.completed.listen();
-        if let Some(outcome) = lock(&self.state).clone() {
-            return outcome;
-        }
-        listener.await;
-        lock(&self.state).clone().unwrap_or_else(|| {
-            Err(Error::Transport(
-                "upstream connection attempt was abandoned".to_string(),
-            ))
-        })
+        self.0.wait().await.clone()
     }
 }
 
@@ -653,13 +635,10 @@ struct ConnectPublisher(Arc<ConnectSignal>);
 
 impl Drop for ConnectPublisher {
     fn drop(&mut self) {
-        let mut state = lock(&self.0.state);
-        if state.is_none() {
-            *state = Some(Err(Error::Transport(
+        if self.0.0.get().is_none() {
+            self.0.publish(Err(Error::Transport(
                 "upstream connection attempt was abandoned".to_string(),
             )));
-            drop(state);
-            self.0.completed.notify(usize::MAX);
         }
     }
 }

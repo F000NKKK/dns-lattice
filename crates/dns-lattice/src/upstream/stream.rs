@@ -65,9 +65,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use async_lattice::runtime::completion::Completion;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, Opcode};
-use event_listener::Event;
 use futures_channel::oneshot;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
@@ -152,7 +152,7 @@ struct ConnShared {
     /// At least one query received its answer here.
     answered: AtomicBool,
     next_serial: AtomicU64,
-    closed: Event,
+    closed: Completion<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -172,7 +172,7 @@ impl ConnShared {
             st.table.drain_pending()
         };
         self.dead.store(true, Ordering::Release);
-        self.closed.notify(usize::MAX);
+        let _ = self.closed.complete(());
         for waiter in waiters {
             let _ = waiter.tx.send(Err(failure.clone()));
         }
@@ -183,9 +183,8 @@ impl ConnShared {
     }
 
     async fn wait_closed(&self) {
-        let listener = self.closed.listen();
         if !self.is_dead() {
-            listener.await;
+            self.closed.wait().await;
         }
     }
 }
@@ -271,7 +270,7 @@ impl StreamConn {
             peer_closed: AtomicBool::new(false),
             answered: AtomicBool::new(false),
             next_serial: AtomicU64::new(0),
-            closed: Event::new(),
+            closed: Completion::new(),
         });
         let reader = tokio::spawn(run_reader(read_half, Arc::clone(&shared), hooks));
         let writer = tokio::spawn(run_writer(
@@ -696,7 +695,7 @@ mod tests {
             peer_closed: AtomicBool::new(false),
             answered: AtomicBool::new(false),
             next_serial: AtomicU64::new(0),
-            closed: Event::new(),
+            closed: Completion::new(),
         };
         let mut first = Box::pin(shared.wait_closed());
         let mut cancelled = Box::pin(shared.wait_closed());
@@ -734,7 +733,7 @@ mod tests {
             peer_closed: AtomicBool::new(false),
             answered: AtomicBool::new(false),
             next_serial: AtomicU64::new(0),
-            closed: Event::new(),
+            closed: Completion::new(),
         };
         let mut rx = Box::pin(rx);
         let mut context = Context::from_waker(Waker::noop());

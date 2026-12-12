@@ -1,13 +1,13 @@
 //! Runtime-independent socket provider built on the `async-io` reactor.
 
 use super::{ByteStream, DatagramProvider, DatagramSocket, StreamProvider};
+use async_lattice::runtime::timer::{TimeoutResult, timeout_at_with_timer};
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use std::{
     future::Future,
     io::{Read, Write},
     net::{SocketAddr, TcpStream, UdpSocket},
-    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -49,24 +49,14 @@ pub(crate) async fn bounded<T>(
     let deadline = Instant::now()
         .checked_add(duration)
         .ok_or_else(|| Error::Transport("I/O timeout exceeds clock range".into()))?;
-    let mut operation = std::pin::pin!(operation);
-    let mut timer = std::pin::pin!(async_io::Timer::at(deadline));
-    std::future::poll_fn(|cx| {
-        if Instant::now() >= deadline {
-            return Poll::Ready(Err(Error::Timeout));
-        }
-        if let Poll::Ready(value) = operation.as_mut().poll(cx) {
-            if Instant::now() >= deadline {
-                return Poll::Ready(Err(Error::Timeout));
-            }
-            return Poll::Ready(value.map_err(|error| Error::Transport(error.to_string())));
-        }
-        if timer.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Err(Error::Timeout));
-        }
-        Poll::Pending
-    })
-    .await
+    let timer = async_io::Timer::at(deadline);
+    let timer = Box::pin(async move {
+        timer.await;
+    });
+    match timeout_at_with_timer(deadline, timer, operation).await {
+        TimeoutResult::Value(value) => value.map_err(|error| Error::Transport(error.to_string())),
+        TimeoutResult::Elapsed => Err(Error::Timeout),
+    }
 }
 
 struct Udp(async_io::Async<UdpSocket>);

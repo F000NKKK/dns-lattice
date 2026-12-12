@@ -22,9 +22,9 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use async_lattice::runtime::completion::Completion;
 use dns_lattice_core::Error;
 use dns_lattice_model::Message;
-use event_listener::{Event, EventListener};
 
 use super::store::CachedAnswer;
 
@@ -45,18 +45,8 @@ pub(crate) enum Outcome {
     Stale(Arc<CachedAnswer>),
 }
 
-/// The observable state of one flight.
-#[derive(Clone)]
-enum State {
-    /// The leader is still working.
-    Pending,
-    /// The leader finished.
-    Done(Outcome),
-    /// The leader was dropped before it finished.
-    Abandoned,
-}
-
 /// What a waiting follower learned.
+#[derive(Clone)]
 pub(crate) enum Wait {
     /// The leader finished.
     Done(Outcome),
@@ -70,21 +60,18 @@ struct Registered {
 }
 
 struct Flight {
-    state: Mutex<State>,
-    completed: Event,
+    completed: Completion<Wait>,
 }
 
 impl Flight {
     fn new() -> Self {
         Self {
-            state: Mutex::new(State::Pending),
-            completed: Event::new(),
+            completed: Completion::new(),
         }
     }
 
     fn follow(self: &Arc<Self>) -> Follower {
         Follower {
-            listener: self.completed.listen(),
             flight: Arc::clone(self),
         }
     }
@@ -107,25 +94,12 @@ pub(crate) enum Join {
 /// A waiting query.
 pub(crate) struct Follower {
     flight: Arc<Flight>,
-    listener: EventListener,
 }
 
 impl Follower {
     /// Waits for the leader to publish or to be dropped.
     pub(crate) async fn wait(self) -> Wait {
-        // Registering the listener before the state check prevents a
-        // publication between the check and await from being lost.
-        let state = lock(&self.flight.state).clone();
-        let state = if matches!(state, State::Pending) {
-            self.listener.await;
-            lock(&self.flight.state).clone()
-        } else {
-            state
-        };
-        match state {
-            State::Done(outcome) => Wait::Done(outcome),
-            State::Pending | State::Abandoned => Wait::Abandoned,
-        }
+        self.flight.completed.wait().await.clone()
     }
 }
 
@@ -232,9 +206,8 @@ impl LeaderGuard {
         // The leader is the only remaining owner when there are no followers.
         if Arc::strong_count(&self.flight) > 1 {
             let outcome = outcome();
-            *lock(&self.flight.state) = State::Done(outcome);
             self.finished = true;
-            self.flight.completed.notify(usize::MAX);
+            let _ = self.flight.completed.complete(Wait::Done(outcome));
         } else {
             self.finished = true;
         }
@@ -249,8 +222,7 @@ impl Drop for LeaderGuard {
         if self.registered {
             self.flights.unregister(self.hash, &self.flight);
         }
-        *lock(&self.flight.state) = State::Abandoned;
-        self.flight.completed.notify(usize::MAX);
+        let _ = self.flight.completed.complete(Wait::Abandoned);
     }
 }
 
