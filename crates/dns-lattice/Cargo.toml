@@ -57,6 +57,7 @@ doh = [
 doq = ["tokio-runtime", "dep:quinn", "dep:rustls", "dep:rustls-pki-types", "dep:webpki-roots"]
 
 [dependencies]
+async-lattice = { workspace = true }
 dns-lattice-core = { workspace = true }
 dns-lattice-model = { workspace = true }
 async-trait = { workspace = true }

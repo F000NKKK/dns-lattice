@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Executor contracts, background task ownership, timers and fair semaphores
+  now come from the shared `async-lattice` crate. Existing DNS import paths
+  re-export the same types; no independent runtime primitives are retained.
+
 ### Added
 
 - `dnssec-validation` foundation: an opt-in, default-off `dnssec-validation` Cargo
