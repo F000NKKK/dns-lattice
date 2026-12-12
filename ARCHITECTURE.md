@@ -157,6 +157,16 @@ the length prefixes, which are at most 63. Encoding copies the complete
 label sequence at once and adds the root terminator. Cache heap estimates
 account for this representation rather than the previous per-label vectors.
 
+DomainMatcher owns canonical packed keys in separate exact, suffix and
+wildcard hash indexes. Insertion transfers the original name allocation
+into its key. Lookup canonicalizes one bounded stack buffer and probes
+only label-aligned suffixes, in precedence order. Each key stores its
+first payload inline and allocates duplicate storage only when needed.
+The diagnostic path emits all matching payload references directly in
+precedence order. Hash lookups are bounded by the label count; hashing
+overlapping suffixes still processes their bytes, and the index trades
+hash-table metadata for eliminating the full rule scan.
+
 ## Resolver data flow
 
 ```mermaid
