@@ -614,19 +614,23 @@ pub(crate) trait Connector: Send + Sync + 'static {
 
 /// The outcome of the connect in progress: `None` until it finishes.
 /// One-shot connection result shared by all callers waiting for this attempt.
-struct ConnectSignal(Completion<Result<()>>);
+struct ConnectSignal {
+    completed: Completion<Result<()>>,
+}
 
 impl ConnectSignal {
     fn new() -> Self {
-        Self(Completion::new())
+        Self {
+            completed: Completion::new(),
+        }
     }
 
     fn publish(&self, outcome: Result<()>) {
-        let _ = self.0.complete(outcome);
+        let _ = self.completed.complete(outcome);
     }
 
     async fn wait(&self) -> Result<()> {
-        self.0.wait().await.clone()
+        self.completed.wait().await.clone()
     }
 }
 
@@ -635,7 +639,7 @@ struct ConnectPublisher(Arc<ConnectSignal>);
 
 impl Drop for ConnectPublisher {
     fn drop(&mut self) {
-        if self.0.0.get().is_none() {
+        if self.0.completed.get().is_none() {
             self.0.publish(Err(Error::Transport(
                 "upstream connection attempt was abandoned".to_string(),
             )));
