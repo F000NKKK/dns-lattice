@@ -59,9 +59,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use async_lattice::runtime::completion::Completion;
+use async_lattice::runtime::{
+    completion::Completion,
+    semaphore::{OwnedPermit, Semaphore, TryAcquireError},
+};
 use dns_lattice_core::{Error, Result};
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError};
+use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
@@ -1087,7 +1090,7 @@ pub(crate) struct Lease<K: Connector> {
     #[cfg_attr(not(test), allow(dead_code))]
     reused: bool,
     // Dropped after the slot is released in `Drop::drop`.
-    _permit: OwnedSemaphorePermit,
+    _permit: OwnedPermit,
 }
 
 impl<K: Connector> Lease<K> {
@@ -1211,7 +1214,7 @@ impl<K: Connector> Pool<K> {
         server: &str,
     ) -> Self {
         let observer = PoolObserver::new(&config, transport, server);
-        let admission = Arc::new(Semaphore::new(config.capacity()));
+        let admission = Semaphore::new(config.capacity());
         // A grace longer than the lifetime would let several draining
         // generations pile up, so cap it.
         let drain_grace = config
@@ -1284,12 +1287,12 @@ impl<K: Connector> Pool<K> {
     async fn acquire_inner(&self, deadline: Instant, fresh: bool) -> Result<Lease<K>> {
         let shared = &self.shared;
         let mut queued = false;
-        let permit = match Arc::clone(&shared.admission).try_acquire_owned() {
+        let permit = match shared.admission.try_acquire_owned() {
             Ok(permit) => permit,
             Err(TryAcquireError::NoPermits) => {
                 queued = true;
                 Counters::bump(&shared.counters.queued);
-                match timeout_at(deadline, Arc::clone(&shared.admission).acquire_owned()).await {
+                match timeout_at(deadline, shared.admission.acquire_owned()).await {
                     Ok(Ok(permit)) => permit,
                     Ok(Err(_)) => return Err(pool_closed()),
                     Err(_) => return Err(Error::Timeout),
@@ -1726,7 +1729,7 @@ mod tests {
     /// A connector whose connects wait on a gate, can fail, and are counted.
     struct Fake {
         connects: AtomicUsize,
-        gate: Semaphore,
+        gate: tokio::sync::Semaphore,
         gated: AtomicBool,
         fail: AtomicBool,
         probes: Mutex<Vec<Arc<ConnProbe>>>,
@@ -1739,7 +1742,7 @@ mod tests {
         fn new() -> Arc<Self> {
             Arc::new(Fake {
                 connects: AtomicUsize::new(0),
-                gate: Semaphore::new(0),
+                gate: tokio::sync::Semaphore::new(0),
                 gated: AtomicBool::new(false),
                 fail: AtomicBool::new(false),
                 probes: Mutex::new(Vec::new()),
