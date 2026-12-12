@@ -830,6 +830,38 @@ mod tests {
         msg
     }
 
+    #[test]
+    fn direct_frame_encoding_matches_payload_and_accepts_maximum_length() {
+        let mut message = answer_for("example.com", 0x1234);
+        let payload = message.encode().unwrap();
+        let frame = encode_frame(&message).unwrap();
+        assert_eq!(&frame[..2], &(payload.len() as u16).to_be_bytes());
+        assert_eq!(&frame[2..], payload.as_slice());
+
+        message.questions.clear();
+        // 12-byte header, one root-owned RR with 11 bytes of overhead.
+        message.answers.push(ResourceRecord {
+            name: Name::root(),
+            rtype: RecordType::Other(65000),
+            class: Class::In,
+            ttl: 30,
+            rdata: RData::Unknown {
+                rtype: 65000,
+                data: vec![0x5a; usize::from(u16::MAX) - 23],
+            },
+        });
+        let frame = encode_frame(&message).unwrap();
+        assert_eq!(&frame[..2], &u16::MAX.to_be_bytes());
+        assert_eq!(frame.len(), usize::from(u16::MAX) + 2);
+        assert_eq!(Message::decode(&frame[2..]).unwrap(), message);
+
+        let RData::Unknown { data, .. } = &mut message.answers[0].rdata else {
+            unreachable!();
+        };
+        data.push(0);
+        assert_eq!(encode_frame(&message), Err(Error::MessageTooLong));
+    }
+
     /// Binds a UDP socket and a TCP listener on the same loopback port. An
     /// Bind TCP first so the OS excludes unavailable TCP ports, including
     /// ports still in TIME_WAIT on Windows. The selected port may still be
