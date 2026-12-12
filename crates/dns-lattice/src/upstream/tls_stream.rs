@@ -100,6 +100,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> ByteStream for TlsStream<T> {
 
 #[async_trait]
 impl StreamProvider for TlsStreamProvider {
+    fn sleep(&self, duration: Duration) -> crate::executor::BoxTask {
+        super::async_io_provider::sleep(duration)
+    }
+
     async fn connect(&self, server: SocketAddr, timeout: Duration) -> Result<Box<dyn ByteStream>> {
         if timeout.is_zero() {
             return Err(Error::Timeout);
