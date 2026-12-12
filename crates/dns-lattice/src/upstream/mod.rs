@@ -677,8 +677,8 @@ async fn tcp_query(
 /// `id_check`; a mismatch is returned as [`Error::Transport`] so the
 /// resolver fails over to the next backend.
 ///
-/// Implemented in terms of [`write_framed`] and [`read_framed`] — this
-/// one-shot write-then-read shape stays as the
+/// Shares the wire encoder and I/O helpers with [`write_framed`] and
+/// [`read_framed`] — this one-shot write-then-read shape stays as the
 /// client-role helper; `crate::server`'s read-many/respond-many TCP loop
 /// calls the two halves directly instead of this function.
 #[cfg(feature = "tokio-runtime")]
@@ -867,6 +867,19 @@ mod tests {
         msg.header.id = id;
         msg.header.qr = true;
         msg
+    }
+
+    #[test]
+    fn transport_wire_id_override_preserves_the_original_query() {
+        let query = query_for("example.com");
+        let original = query.encode().unwrap();
+        let wire = encode_zero_id_query(&query).unwrap();
+        let framed = encode_frame_with_id(&query, 0).unwrap();
+        assert_eq!(&wire[..2], &[0, 0]);
+        assert_eq!(&wire[2..], &original[2..]);
+        assert_eq!(&framed[2..], wire.as_slice());
+        assert_eq!(&framed[..2], &(wire.len() as u16).to_be_bytes());
+        assert_eq!(query.encode().unwrap(), original);
     }
 
     #[test]
