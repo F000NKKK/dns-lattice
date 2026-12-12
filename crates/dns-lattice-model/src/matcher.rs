@@ -361,6 +361,98 @@ mod tests {
     }
 
     #[test]
+    fn indexed_lookup_matches_linear_reference_including_duplicates() {
+        let mut matcher = DomainMatcher::new();
+        let mut reference = Vec::new();
+        for domain in [
+            ".",
+            "test",
+            "example.test",
+            "API.EXAMPLE.TEST",
+            "api.example.test",
+        ] {
+            for kind in 0..3 {
+                for _ in 0..3 {
+                    let name = n(domain);
+                    let pattern = match kind {
+                        0 => DomainPattern::exact(name),
+                        1 => DomainPattern::suffix(name),
+                        _ => DomainPattern::wildcard(name),
+                    };
+                    let value = reference.len();
+                    matcher.insert(pattern.clone(), value);
+                    reference.push((pattern, value));
+                }
+            }
+        }
+        // Unrelated rules must not affect priority or duplicate ordering.
+        for index in 0..1000 {
+            let pattern = DomainPattern::suffix(n(&format!("host-{index}.other")));
+            let value = reference.len();
+            matcher.insert(pattern.clone(), value);
+            reference.push((pattern, value));
+        }
+        for domain in [
+            ".",
+            "test",
+            "EXAMPLE.TEST",
+            "api.example.test",
+            "v1.API.EXAMPLE.TEST",
+            "notexample.test",
+            "host-500.other",
+            "child.host-500.other",
+            "unknown.invalid",
+        ] {
+            let candidate = n(domain);
+            let mut expected: Vec<_> = reference
+                .iter()
+                .filter(|(pattern, _)| pattern.matches(&candidate))
+                .collect();
+            expected.sort_by_key(|(pattern, _)| std::cmp::Reverse(pattern.specificity()));
+            let expected: Vec<_> = expected.into_iter().map(|(_, value)| value).collect();
+            assert_eq!(matcher.resolve_all(&candidate), expected, "{domain}");
+            assert_eq!(
+                matcher.resolve(&candidate),
+                expected.first().copied(),
+                "{domain}"
+            );
+        }
+    }
+
+    #[test]
+    fn maximum_depth_and_root_wildcard_use_only_label_aligned_suffixes() {
+        let input = ["a"; 127].join(".");
+        let full = n(&input);
+        let suffix = n(&["a"; 126].join("."));
+        let mut matcher = DomainMatcher::new();
+        matcher.insert(DomainPattern::wildcard(Name::root()), 1);
+        matcher.insert(DomainPattern::wildcard(full.clone()), 2);
+        matcher.insert(DomainPattern::wildcard(suffix), 3);
+        assert_eq!(matcher.resolve(&full), Some(&3));
+        assert_eq!(matcher.resolve_all(&full), vec![&3, &1]);
+        assert_eq!(matcher.resolve(&Name::root()), None);
+        matcher.insert(DomainPattern::suffix(Name::root()), 4);
+        assert_eq!(matcher.resolve(&full), Some(&4));
+        matcher.insert(DomainPattern::exact(full.clone()), 5);
+        assert_eq!(matcher.resolve(&full), Some(&5));
+        assert_eq!(matcher.resolve_all(&full), vec![&5, &4, &3, &1]);
+    }
+
+    #[test]
+    fn matcher_accepts_binary_labels_and_move_only_values() {
+        use super::super::message::decode_name;
+
+        struct MoveOnly(u32);
+        let pattern = decode_name(&[2, b'A', 0xff, 0], &mut 0).unwrap();
+        let candidate = decode_name(&[1, b'x', 2, b'a', 0xff, 0], &mut 0).unwrap();
+        let mut matcher = DomainMatcher::new();
+        matcher.insert(DomainPattern::suffix(pattern), MoveOnly(7));
+        assert_eq!(matcher.resolve(&candidate).map(|value| value.0), Some(7));
+        let other = decode_name(&[4, b'x', 2, b'a', 0xff, 0], &mut 0).unwrap();
+        assert!(matcher.resolve(&other).is_none());
+    }
+
+    #[test]
     fn generated_precedence_cases_agree_with_resolve_all() {
         // A deterministic property-style corpus: changing rule insertion
         // order must not change kind/specificity precedence, while `resolve`
