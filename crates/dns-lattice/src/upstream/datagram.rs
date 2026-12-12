@@ -4,6 +4,10 @@ use super::{
     IdCheck, UDP_RECV_BUFFER_LEN, UdpBackendConfig, UpstreamBackend, rejects_edns,
     unspecified_like, validate_response,
 };
+use crate::executor::{
+    BoxTask,
+    runtime::timer::{TimeoutResult, timeout_with_timer},
+};
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Edns, Message};
@@ -29,6 +33,10 @@ pub trait DatagramSocket: Send + Sync {
 /// Creates connected datagram sockets using the application's I/O driver.
 #[async_trait]
 pub trait DatagramProvider: Send + Sync {
+    /// Creates a cancellation-safe timer that wakes the caller no earlier than `duration`.
+    /// This timer bounds the entire DNS exchange, including the stream fallback.
+    fn sleep(&self, duration: Duration) -> BoxTask;
+
     /// Binds locally and connects to `server`, respecting `timeout`.
     async fn connect(
         &self,
@@ -101,17 +109,7 @@ impl DatagramBackend {
             }
         }
     }
-}
-
-#[async_trait]
-impl UpstreamBackend for DatagramBackend {
-    fn allows_shared_cache(&self) -> bool {
-        self.fallback.allows_shared_cache()
-    }
-    async fn resolve(&self, query: &Message) -> Result<Message> {
-        let deadline = Instant::now()
-            .checked_add(self.config.timeout)
-            .ok_or_else(|| Error::Transport("datagram timeout exceeds clock range".into()))?;
+    async fn resolve_until(&self, query: &Message, deadline: Instant) -> Result<Message> {
         let local = self
             .config
             .bind_addr
@@ -154,11 +152,36 @@ impl UpstreamBackend for DatagramBackend {
             None => self.exchange(socket.as_ref(), query, deadline).await?,
         };
         if response.header.truncated {
+            if Instant::now() >= deadline {
+                return Err(Error::Timeout);
+            }
             let answer = self.fallback.resolve(query).await?;
             validate_response(query, &answer, IdCheck::Match)?;
             return Ok(answer);
         }
         Ok(response)
+    }
+}
+
+#[async_trait]
+impl UpstreamBackend for DatagramBackend {
+    fn allows_shared_cache(&self) -> bool {
+        self.fallback.allows_shared_cache()
+    }
+
+    async fn resolve(&self, query: &Message) -> Result<Message> {
+        let deadline = Instant::now()
+            .checked_add(self.config.timeout)
+            .ok_or_else(|| Error::Transport("datagram timeout exceeds clock range".into()))?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::Timeout);
+        }
+        let timer = self.provider.sleep(remaining);
+        match timeout_with_timer(timer, self.resolve_until(query, deadline)).await {
+            TimeoutResult::Value(result) if Instant::now() < deadline => result,
+            TimeoutResult::Value(_) | TimeoutResult::Elapsed => Err(Error::Timeout),
+        }
     }
 }
 
