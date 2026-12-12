@@ -9,6 +9,7 @@ use std::{
 pub(super) struct Connection {
     pub(super) stream: Box<dyn ByteStream>,
     opened_at: Instant,
+    pub(super) response_buffer: Vec<u8>,
 }
 
 impl Connection {
@@ -16,6 +17,7 @@ impl Connection {
         Self {
             stream,
             opened_at: Instant::now(),
+            response_buffer: Vec::new(),
         }
     }
 
@@ -90,9 +92,47 @@ impl IdlePool {
         }
     }
 
-    pub(super) fn put(&self, connection: Connection) {
+    /// Removes idle entries expired at the start of this maintenance pass.
+    /// No stream destructor runs under the lock, and no background task is
+    /// required. The initial length bounds work even with concurrent inserts.
+    pub(super) fn purge_expired(&self) -> usize {
+        if !self.enabled() {
+            return 0;
+        }
+        let now = Instant::now();
+        let limit = self
+            .streams
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len();
+        let mut removed = 0;
+        for _ in 0..limit {
+            let retired = {
+                let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
+                streams
+                    .iter()
+                    .position(|idle| self.expired(idle, now))
+                    .map(|index| streams.swap_remove(index))
+            };
+            let Some(retired) = retired else {
+                break;
+            };
+            removed += 1;
+            drop(retired);
+        }
+        removed
+    }
+
+    pub(super) fn put(&self, mut connection: Connection) {
         if !self.enabled() {
             return;
+        }
+        // Retain a small receive buffer per idle connection, not the largest
+        // response ever received. Large allocations are freed before locking.
+        const MAX_RETAINED_RESPONSE_CAPACITY: usize = 4096;
+        connection.response_buffer.clear();
+        if connection.response_buffer.capacity() > MAX_RETAINED_RESPONSE_CAPACITY {
+            connection.response_buffer = Vec::new();
         }
         let retired = {
             let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
@@ -119,6 +159,7 @@ impl IdlePool {
         drop(retired);
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
