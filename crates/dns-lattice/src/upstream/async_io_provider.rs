@@ -83,6 +83,13 @@ impl DatagramSocket for Udp {
 
 #[async_trait]
 impl DatagramProvider for AsyncIoProvider {
+    fn sleep(&self, duration: Duration) -> crate::executor::BoxTask {
+        let timer = async_io::Timer::after(duration);
+        Box::pin(async move {
+            timer.await;
+        })
+    }
+
     async fn connect(
         &self,
         local: SocketAddr,
