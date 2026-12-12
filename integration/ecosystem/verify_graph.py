@@ -1,4 +1,4 @@
-"""Verify the standalone consumer resolves exactly one Async Lattice package."""
+"""Verify the consumer resolves one shared runtime and one copy of each adapter."""
 
 import json
 import sys
@@ -8,14 +8,29 @@ from pathlib import Path
 metadata = json.load(sys.stdin)
 manifest = Path(__file__).with_name("Cargo.toml")
 with manifest.open("rb") as source:
-    revision = tomllib.load(source)["dependencies"]["async-lattice"]["rev"]
+    config = tomllib.load(source)
 
-packages = [
-    package for package in metadata["packages"] if package["name"] == "async-lattice"
-]
-if len(packages) != 1:
-    raise SystemExit(f"Expected one async-lattice package, found: {packages!r}")
-source = packages[0]["source"] or ""
-if not source.endswith(f"#{revision}"):
-    raise SystemExit(f"Unexpected async-lattice source: {source}")
-print(f"One shared async-lattice package: {source}")
+dependencies = config["dependencies"]
+adapters = config["dev-dependencies"]
+
+
+def verify_package(name, revision):
+    packages = [
+        package for package in metadata["packages"] if package["name"] == name
+    ]
+    if len(packages) != 1:
+        raise SystemExit(f"Expected one {name} package, found: {packages!r}")
+    source = packages[0]["source"] or ""
+    if not source.startswith("git+") or not source.endswith(f"#{revision}"):
+        raise SystemExit(f"Unexpected {name} source: {source}")
+    print(f"One {name} package: {source}")
+
+
+verify_package("async-lattice", dependencies["async-lattice"]["rev"])
+for facade in ("net-lattice", "tunnel-lattice"):
+    adapter = f"{facade}-async"
+    revision = dependencies[facade]["rev"]
+    if adapters[adapter]["rev"] != revision:
+        raise SystemExit(f"{adapter} pin differs from {facade}")
+    verify_package(facade, revision)
+    verify_package(adapter, revision)
