@@ -49,8 +49,8 @@ impl RequestHandler {
     ///
     /// Each complete frame read and frame write has its own I/O timeout.
     /// Reading the length prefix and body shares one deadline. EOF, malformed
-    /// frames, timeouts and I/O failures end the connection with an error. Dropping
-    /// the future cancels it; the caller must then discard the stream.
+    /// frames, timeouts and I/O failures end the connection with an error.
+    /// Dropping the future cancels it; the caller must then discard the stream.
     pub async fn serve_stream(
         &self,
         mut stream: Box<dyn ByteStream>,
@@ -102,9 +102,7 @@ async fn read_frame(
     remaining(deadline)?;
     payload.resize(usize::from(u16::from_be_bytes(prefix)), 0);
     // Recompute after resizing: allocation is also inside the frame budget.
-    stream
-        .read_exact(payload, remaining(deadline)?)
-        .await?;
+    stream.read_exact(payload, remaining(deadline)?).await?;
     remaining(deadline)?;
     Ok(())
 }
@@ -126,7 +124,7 @@ mod tests {
 
         async fn read_exact(&mut self, data: &mut [u8], timeout: Duration) -> Result<()> {
             self.reads += 1;
-            if self.reads % 2 == 1 {
+            if self.reads & 1 == 1 {
                 data.copy_from_slice(&3u16.to_be_bytes());
                 if self.expire_after_prefix {
                     // Deliberately return late to ensure the caller rejects
