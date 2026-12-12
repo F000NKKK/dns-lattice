@@ -22,6 +22,8 @@
 //! # Ok::<(), dns_lattice_core::Error>(())
 //! ```
 
+use std::collections::{HashMap, hash_map::Entry};
+
 use dns_lattice_core::{Error, Result};
 
 use super::message::Name;
@@ -88,6 +90,7 @@ impl DomainPattern {
     /// `(kind rank, matched-name label count)`, compared lexicographically:
     /// exact (2) beats suffix (1) beats wildcard (0); within a kind, more
     /// labels is more specific.
+    #[cfg(test)]
     fn specificity(&self) -> (u8, usize) {
         match self {
             DomainPattern::Exact(name) => (2, name.label_count()),
@@ -97,6 +100,33 @@ impl DomainPattern {
     }
 }
 
+// Most patterns are unique. Only duplicate rules need an auxiliary
+// allocation; the first value stays inline and always wins ties.
+#[derive(Debug, Clone)]
+struct RuleValues<T> {
+    first: T,
+    duplicates: Vec<T>,
+}
+
+impl<T> RuleValues<T> {
+    fn extend_into<'a>(&'a self, output: &mut Vec<&'a T>) {
+        output.push(&self.first);
+        output.extend(&self.duplicates);
+    }
+}
+
+type Index<T> = HashMap<Box<[u8]>, RuleValues<T>>;
+
+/// Canonical keys are already label-aligned. Walk only complete suffixes,
+/// longest first, including the empty root key at the end.
+fn suffixes(wire: &[u8]) -> impl Iterator<Item = &[u8]> {
+    std::iter::successors(Some(wire), |&key| {
+        let &len = key.first()?;
+        let rest = &key[usize::from(len) + 1..];
+        Some(if rest.len() == 1 { &[][..] } else { rest })
+    })
+}
+
 /// A precedence-ordered collection of domain patterns mapped to a payload
 /// `T`. Matching is case-insensitive and precedence is:
 ///
@@ -104,51 +134,97 @@ impl DomainPattern {
 /// 2. Within the same kind, a longer (more specific) match wins.
 /// 3. A tie at equal kind and specificity is broken by insertion order:
 ///    the first-inserted rule wins.
+///
+/// Lookup uses borrowed canonical suffixes rather than scanning rules.
+/// The number of hash lookups is bounded by the query's label count,
+/// independently of the number of rules. No lookup allocates except the
+/// caller-owned diagnostic output of `resolve_all`.
 #[derive(Debug, Clone)]
 pub struct DomainMatcher<T> {
-    rules: Vec<(DomainPattern, T)>,
+    exact: Index<T>,
+    suffix: Index<T>,
+    wildcard: Index<T>,
 }
 
 impl<T> DomainMatcher<T> {
     /// Creates an empty matcher.
     pub fn new() -> Self {
-        DomainMatcher { rules: Vec::new() }
+        Self {
+            exact: HashMap::new(),
+            suffix: HashMap::new(),
+            wildcard: HashMap::new(),
+        }
     }
 
     /// Adds a rule. Later calls with an equally specific, equally kinded
     /// pattern lose ties to earlier ones.
     pub fn insert(&mut self, pattern: DomainPattern, value: T) {
-        self.rules.push((pattern, value));
+        let (index, name) = match pattern {
+            DomainPattern::Exact(name) => (&mut self.exact, name),
+            DomainPattern::Suffix(name) => (&mut self.suffix, name),
+            DomainPattern::Wildcard(name) => (&mut self.wildcard, name),
+        };
+        match index.entry(name.into_canonical_key()) {
+            Entry::Vacant(entry) => {
+                entry.insert(RuleValues {
+                    first: value,
+                    duplicates: Vec::new(),
+                });
+            }
+            Entry::Occupied(mut entry) => entry.get_mut().duplicates.push(value),
+        }
     }
 
     /// Returns the highest-precedence matching rule's value, or `None` if
     /// no rule matches.
     pub fn resolve(&self, name: &Name) -> Option<&T> {
-        let mut best: Option<((u8, usize), &T)> = None;
-        for (pattern, value) in &self.rules {
-            if !pattern.matches(name) {
-                continue;
-            }
-            let score = pattern.specificity();
-            match best {
-                Some((best_score, _)) if score <= best_score => {}
-                _ => best = Some((score, value)),
+        let mut buffer = [0; 255];
+        let key = name.canonical_key(&mut buffer);
+        if let Some(values) = self.exact.get(key) {
+            return Some(&values.first);
+        }
+        if !self.suffix.is_empty() {
+            for suffix in suffixes(key) {
+                if let Some(values) = self.suffix.get(suffix) {
+                    return Some(&values.first);
+                }
             }
         }
-        best.map(|(_, value)| value)
+        if !self.wildcard.is_empty() {
+            // A wildcard must match a strict subdomain, not its own apex.
+            for suffix in suffixes(key).skip(1) {
+                if let Some(values) = self.wildcard.get(suffix) {
+                    return Some(&values.first);
+                }
+            }
+        }
+        None
     }
 
     /// Returns every matching rule's value, in precedence order, for
     /// diagnostics and tests.
     pub fn resolve_all(&self, name: &Name) -> Vec<&T> {
-        let mut matches: Vec<((u8, usize), &T)> = self
-            .rules
-            .iter()
-            .filter(|(pattern, _)| pattern.matches(name))
-            .map(|(pattern, value)| (pattern.specificity(), value))
-            .collect();
-        matches.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-        matches.into_iter().map(|(_, value)| value).collect()
+        let mut buffer = [0; 255];
+        let key = name.canonical_key(&mut buffer);
+        let mut output = Vec::new();
+        if let Some(values) = self.exact.get(key) {
+            values.extend_into(&mut output);
+        }
+        if !self.suffix.is_empty() {
+            for suffix in suffixes(key) {
+                if let Some(values) = self.suffix.get(suffix) {
+                    values.extend_into(&mut output);
+                }
+            }
+        }
+        if !self.wildcard.is_empty() {
+            for suffix in suffixes(key).skip(1) {
+                if let Some(values) = self.wildcard.get(suffix) {
+                    values.extend_into(&mut output);
+                }
+            }
+        }
+        output
     }
 }
 
