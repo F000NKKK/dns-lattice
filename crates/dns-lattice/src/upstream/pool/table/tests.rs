@@ -84,7 +84,7 @@ async fn take_distinguishes_pending_orphaned_and_unknown() {
         "late answer to a cancelled query"
     );
     assert!(
-        t.tombstones.is_empty(),
+        t.oldest.is_none() && t.newest.is_none(),
         "a consumed tombstone leaves the queue"
     );
     assert_eq!(t.take(b), Taken::Unknown, "the tombstone is consumed");
@@ -156,7 +156,7 @@ async fn a_consumed_tombstone_does_not_expire_a_newer_one_for_the_same_id() {
     t.orphan(id, now);
     assert_eq!(t.take(id), Taken::Orphaned);
     // The same id again, orphaned later: its own tombstone must outlive
-    // the stale queue entry of the first one.
+    // the expiry time of the first one.
     t.next_id = id;
     assert_eq!(t.register("b", now), Ok(id));
     tokio::time::advance(Duration::from_secs(3)).await;
@@ -174,7 +174,7 @@ async fn drain_pending_returns_pending_values_and_clears_the_table() {
     let a = t.register("a", now).unwrap();
     t.register("b", now).unwrap();
     t.orphan(a, now);
-    let mut drained = t.drain_pending();
+    let mut drained: Vec<_> = t.drain_pending().collect();
     drained.sort_unstable();
     assert_eq!(drained, vec!["b"]);
     assert!(t.is_empty());
@@ -187,4 +187,62 @@ fn table_capacity_is_clamped_to_the_id_space() {
     assert_eq!(t.capacity, 65_535);
     let t: PendingTable<()> = PendingTable::with_start(0, Duration::ZERO, 0);
     assert_eq!(t.capacity, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn removing_middle_and_tail_tombstones_preserves_fifo_links() {
+    let mut t = table(5, 0);
+    let now = Instant::now();
+    for _ in 0..5 {
+        let id = t.register("q", now).unwrap();
+        assert_eq!(t.orphan(id, now), Some("q"));
+    }
+    assert_eq!(t.take(2), Taken::Orphaned);
+    assert_eq!(t.take(4), Taken::Orphaned);
+    assert_eq!((t.oldest, t.newest), (Some(0), Some(3)));
+    assert!(t.evict_oldest_tombstone());
+    assert_eq!(t.take(0), Taken::Unknown);
+    assert!(t.evict_oldest_tombstone());
+    assert_eq!(t.take(1), Taken::Unknown);
+    assert_eq!(t.take(3), Taken::Orphaned);
+    assert_eq!((t.oldest, t.newest), (None, None));
+    assert!(t.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_orphan_reuse_never_leaves_stale_links() {
+    let mut t = table(3, 0);
+    let now = Instant::now();
+    let oldest = t.register("oldest", now).unwrap();
+    t.orphan(oldest, now).unwrap();
+    for _ in 0..10_000 {
+        let id = t.register("new", now).unwrap();
+        t.orphan(id, now).unwrap();
+        assert_eq!(t.take(id), Taken::Orphaned);
+        assert_eq!((t.oldest, t.newest), (Some(oldest), Some(oldest)));
+        assert_eq!(t.len(), 1);
+    }
+    assert_eq!(t.take(oldest), Taken::Orphaned);
+    assert_eq!((t.oldest, t.newest), (None, None));
+}
+
+#[test]
+fn closing_transfers_move_only_waiters_and_releases_table_storage() {
+    struct MoveOnly(u32);
+
+    let now = Instant::now();
+    let mut t = PendingTable::with_start(32, Duration::from_secs(5), 0);
+    for value in 0..32 {
+        assert!(t.register(MoveOnly(value), now).is_ok());
+    }
+    for id in (0..32).step_by(2) {
+        assert!(t.orphan(id, now).is_some());
+    }
+    let pending = t.drain_pending();
+    assert_eq!(t.slots.capacity(), 0);
+    assert!(t.is_empty());
+    assert_eq!((t.oldest, t.newest), (None, None));
+    let mut values: Vec<_> = pending.map(|value| value.0).collect();
+    values.sort_unstable();
+    assert_eq!(values, (1..32).step_by(2).collect::<Vec<_>>());
 }
