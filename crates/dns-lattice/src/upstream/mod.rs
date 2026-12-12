@@ -393,13 +393,18 @@ fn rejects_edns(response: &Message) -> bool {
 #[cfg(feature = "tokio-runtime")]
 impl UpstreamBackend for UdpBackend {
     async fn resolve(&self, query: &Message) -> Result<Message> {
+        let deadline = Instant::now() + self.config.timeout;
         let bind_addr = self
             .config
             .bind_addr
             .unwrap_or_else(|| unspecified_like(self.config.server));
 
-        let socket = bind_udp(bind_addr, self.config.timeout).await?;
-        connect_udp(&socket, self.config.server, self.config.timeout).await?;
+        let socket = timeout_at(deadline, bind_udp(bind_addr, self.config.timeout))
+            .await
+            .map_err(|_| Error::Timeout)??;
+        timeout_at(deadline, connect_udp(&socket, self.config.server, self.config.timeout))
+            .await
+            .map_err(|_| Error::Timeout)??;
 
         // With the opt-in configured, a query without an OPT record is sent
         // with one; a query that has any OPT record (even a malformed one)
@@ -413,9 +418,8 @@ impl UpstreamBackend for UdpBackend {
             _ => None,
         };
 
-        // One deadline bounds the whole receive phase, including the
-        // FORMERR/NOTIMP retry.
-        let deadline = Instant::now() + self.config.timeout;
+        // One deadline bounds the entire exchange, including EDNS retry
+        // and TCP fallback.
         let response = match &with_opt {
             Some(sent) => {
                 let first = udp_exchange(&socket, sent, self.config.timeout, deadline).await?;
@@ -444,13 +448,14 @@ impl UpstreamBackend for UdpBackend {
         };
 
         if response.header.truncated {
-            return tcp_query(
+            return timeout_at(deadline, tcp_query(
                 self.config.server,
                 self.config.timeout,
                 self.config.timeout,
                 query,
-            )
-            .await;
+            ))
+            .await
+            .map_err(|_| Error::Timeout)?;
         }
 
         Ok(response)
