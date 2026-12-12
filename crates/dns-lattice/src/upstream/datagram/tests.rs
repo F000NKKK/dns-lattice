@@ -33,6 +33,13 @@ impl DatagramSocket for Arc<MockSocket> {
 struct Provider(Arc<MockSocket>);
 #[async_trait]
 impl DatagramProvider for Provider {
+    fn sleep(&self, duration: Duration) -> crate::executor::BoxTask {
+        let timer = async_io::Timer::after(duration);
+        Box::pin(async move {
+            timer.await;
+        })
+    }
+
     async fn connect(
         &self,
         _: SocketAddr,
@@ -180,6 +187,13 @@ impl DatagramSocket for AsyncIoSocket {
 struct AsyncIoProvider;
 #[async_trait]
 impl DatagramProvider for AsyncIoProvider {
+    fn sleep(&self, duration: Duration) -> crate::executor::BoxTask {
+        let timer = async_io::Timer::after(duration);
+        Box::pin(async move {
+            timer.await;
+        })
+    }
+
     async fn connect(
         &self,
         local: SocketAddr,
