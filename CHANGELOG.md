@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- DoQ and the caller-provided HTTP backend set the zero transaction ID
+  directly in encoded bytes without cloning the decoded query. Pooled
+  DoQ and DoH3 borrow their leased connections.
+- HTTP/3 response assembly consumes every segment of a borrowed buffer,
+  rejects oversize chunks before appending, and avoids temporary contiguous
+  byte copies. DoH GET base64url encoding appends directly to URI storage.
+
 - Domain-name equality and hashing borrow labels without allocating lowercase
   copies. Decoding limits section reservations by available input and stops
   overlong name expansion before allocating another label.
