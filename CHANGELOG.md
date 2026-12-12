@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- DNS names use one packed, case-preserving allocation instead of a
+  vector of separately allocated labels. The root owns no heap storage.
+  Parsing and decompression validate names in a bounded stack buffer;
+  encoding writes the packed labels directly. Cache accounting now uses
+  the compact name size, and `Name::wire_len` exposes the uncompressed
+  encoded length.
+
 - Fake IP maintains recency links directly in address records, making LRU
   removal expected constant time. Fully occupied ranges reuse the evicted
   address without probing, and snapshots traverse recency order without
