@@ -424,7 +424,10 @@ impl DohBackend {
             )));
         }
 
-        let body = timeout_at(deadline, http_body_util::Limited::new(response.into_body(), MAX_DNS_BODY).collect())
+        let body = timeout_at(
+            deadline,
+            http_body_util::Limited::new(response.into_body(), MAX_DNS_BODY).collect(),
+        )
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|err| Error::Transport(err.to_string()))?
@@ -1448,11 +1451,16 @@ impl DohPool {
             ))));
         }
 
-        let body = match timeout_at(deadline, response.into_body().collect()).await {
+        let body = match timeout_at(
+            deadline,
+            http_body_util::Limited::new(response.into_body(), MAX_DNS_BODY).collect(),
+        )
+        .await
+        {
             Err(_) => return Err(Failure::fatal(Error::Timeout)),
             Ok(Err(err)) => {
                 return Err(Failure {
-                    retryable: reused && is_connection_level(&err),
+                    retryable: reused && is_connection_level(err.as_ref()),
                     error: Error::Transport(err.to_string()),
                 });
             }
