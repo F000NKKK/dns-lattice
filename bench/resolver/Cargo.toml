@@ -104,3 +104,7 @@ harness = false
 [[bench]]
 name = "cache"
 harness = false
+
+[[bench]]
+name = "fakeip"
+harness = false
