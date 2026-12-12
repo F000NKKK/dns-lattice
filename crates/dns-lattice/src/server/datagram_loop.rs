@@ -28,8 +28,10 @@ impl RequestHandler {
     ) -> Result<()> {
         let mut shutdown = std::pin::pin!(shutdown);
         let mut in_flight = FuturesUnordered::new();
+        // Only one receive is in progress. Keep its scratch buffer for the
+        // whole listener lifetime; concurrent tasks own only their payloads.
+        let mut buffer = vec![0; 65535];
         loop {
-            let mut buffer = vec![0; 65535];
             let received = {
                 let mut receive = std::pin::pin!(socket.recv_from(&mut buffer));
                 poll_fn(|cx| {
