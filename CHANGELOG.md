@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- DomainMatcher and Split DNS resolve rules through exact, suffix and
+  wildcard hash indexes instead of scanning the entire rule set.
+  Lookups borrow canonical label-aligned keys, allocate no temporary
+  heap storage and preserve precedence and duplicate insertion order.
+- Aligned runtime dependencies and ecosystem smoke-test revisions with
+  the cross-platform CI-verified async-lattice runtime.
+
 - DNS names use one packed, case-preserving allocation instead of a
   vector of separately allocated labels. The root owns no heap storage.
   Parsing and decompression validate names in a bounded stack buffer;
