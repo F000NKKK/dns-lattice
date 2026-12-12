@@ -361,8 +361,9 @@ impl UdpBackend {
 /// query early, and cannot extend the wait past the deadline either.
 #[cfg(feature = "tokio-runtime")]
 async fn udp_exchange(socket: &UdpSocket, sent: &Message, deadline: Instant) -> Result<Message> {
-    let payload = sent.encode()?;
-    send_udp(socket, &payload, deadline).await?;
+    // The send completes before receive storage is allocated. Do not retain
+    // the encoded request for the entire response wait.
+    send_udp(socket, &sent.encode()?, deadline).await?;
     // Heap-allocated: a 64 KiB array would bloat this future's size.
     let mut buf = vec![0u8; UDP_RECV_BUFFER_LEN];
     loop {
