@@ -431,14 +431,14 @@ impl ResolverInner {
     ) -> Result<Message> {
         let correlation_id = self.next_correlation_id.fetch_add(1, Ordering::Relaxed);
         let question = query.questions.first();
-        self.emit(ObserveEvent::QueryReceived {
+        self.emit(|| ObserveEvent::QueryReceived {
             correlation_id,
             name: question.map(|question| question.name.clone()),
             rtype: question.map(|question| question.qtype),
             class: question.map(|question| question.qclass),
         });
         let Some(question) = query.questions.first() else {
-            self.emit(ObserveEvent::Failed {
+            self.emit(|| ObserveEvent::Failed {
                 correlation_id,
                 failure: ObserveFailure::NoRoute,
             });
@@ -448,8 +448,8 @@ impl ResolverInner {
             match fake_ip_answer(query, fake_ip) {
                 Ok(Some(mut answer)) => {
                     align_edns(query, &mut answer);
-                    self.emit(ObserveEvent::FakeIpTerminal { correlation_id });
-                    self.emit(ObserveEvent::Completed {
+                    self.emit(|| ObserveEvent::FakeIpTerminal { correlation_id });
+                    self.emit(|| ObserveEvent::Completed {
                         correlation_id,
                         rcode: answer.header.rcode,
                     });
@@ -457,7 +457,7 @@ impl ResolverInner {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    self.emit(ObserveEvent::Failed {
+                    self.emit(|| ObserveEvent::Failed {
                         correlation_id,
                         failure: observe_failure(&error),
                     });
@@ -470,7 +470,7 @@ impl ResolverInner {
             match self.select_backends(question, correlation_id).await {
                 Ok(selected) => selected,
                 Err(error) => {
-                    self.emit(ObserveEvent::Failed {
+                    self.emit(|| ObserveEvent::Failed {
                         correlation_id,
                         failure: observe_failure(&error),
                     });
@@ -508,11 +508,11 @@ impl ResolverInner {
                 let mut answer = cache_hit_response(query, &cached, now);
                 align_edns(query, &mut answer);
                 self.counters.hits.fetch_add(1, Ordering::Relaxed);
-                self.emit(ObserveEvent::CacheHit {
+                self.emit(|| ObserveEvent::CacheHit {
                     correlation_id,
                     group: group.clone(),
                 });
-                self.emit(ObserveEvent::Completed {
+                self.emit(|| ObserveEvent::Completed {
                     correlation_id,
                     rcode: answer.header.rcode,
                 });
@@ -525,7 +525,7 @@ impl ResolverInner {
             }
             Found::Failure(cached) => {
                 self.counters.hits.fetch_add(1, Ordering::Relaxed);
-                self.emit(ObserveEvent::CacheHit {
+                self.emit(|| ObserveEvent::CacheHit {
                     correlation_id,
                     group: group.clone(),
                 });
@@ -533,7 +533,7 @@ impl ResolverInner {
             }
             Found::StaleNow(cached) => {
                 self.counters.hits.fetch_add(1, Ordering::Relaxed);
-                self.emit(ObserveEvent::CacheHit {
+                self.emit(|| ObserveEvent::CacheHit {
                     correlation_id,
                     group: group.clone(),
                 });
@@ -542,7 +542,7 @@ impl ResolverInner {
             Found::Refresh { stale, backoff } => (stale, backoff),
         };
         self.counters.misses.fetch_add(1, Ordering::Relaxed);
-        self.emit(ObserveEvent::CacheMiss {
+        self.emit(|| ObserveEvent::CacheMiss {
             correlation_id,
             group: group.clone(),
         });
@@ -561,12 +561,12 @@ impl ResolverInner {
                             if !announced {
                                 announced = true;
                                 self.counters.coalesced.fetch_add(1, Ordering::Relaxed);
-                                self.emit_cache(CacheEvent::Coalesced {
+                                self.emit_cache(|| CacheEvent::Coalesced {
                                     correlation_id,
                                     group: group.clone(),
                                 });
                             }
-                            match self.wait_for_flight(follower, stale.as_ref()).await {
+                            match self.wait_for_flight(&follower, stale.as_ref()).await {
                                 FlightWait::Done(outcome) => {
                                     return self.finish_follower(
                                         query,
@@ -608,7 +608,7 @@ impl ResolverInner {
                     }
                     let mut answer = cache_hit_response(query, &cached, now);
                     align_edns(query, &mut answer);
-                    self.emit(ObserveEvent::Completed {
+                    self.emit(|| ObserveEvent::Completed {
                         correlation_id,
                         rcode: answer.header.rcode,
                     });
@@ -707,14 +707,14 @@ impl ResolverInner {
         match result {
             Ok((mut answer, _, _)) => {
                 align_edns(query, &mut answer);
-                self.emit(ObserveEvent::Completed {
+                self.emit(|| ObserveEvent::Completed {
                     correlation_id,
                     rcode: answer.header.rcode,
                 });
                 Ok(answer)
             }
             Err(error) => {
-                self.emit(ObserveEvent::Failed {
+                self.emit(|| ObserveEvent::Failed {
                     correlation_id,
                     failure: observe_failure(&error),
                 });
@@ -773,36 +773,32 @@ impl ResolverInner {
     fn finish_follower(
         &self,
         query: &Message,
-        outcome: Outcome,
+        outcome: &Outcome,
         correlation_id: u64,
         group: &UpstreamGroupId,
     ) -> Result<Message> {
         let mut answer = match outcome {
             Outcome::Stale(entry) => {
-                return self.serve_stale(query, &entry, correlation_id, group);
+                return self.serve_stale(query, entry, correlation_id, group);
             }
-            Outcome::Cached(cached) => cache_hit_response(query, &cached, self.clock.now()),
+            Outcome::Cached(cached) => cache_hit_response(query, cached, self.clock.now()),
             Outcome::Raw(answer) => {
                 // Not cacheable, so not rewritten: only the transaction
                 // fields are the follower's own.
-                let mut response = (*answer).clone();
+                let mut response = response_for_query(query, answer);
                 response.set_edns(None);
-                response.header.id = query.header.id;
-                response.header.recursion_desired = query.header.recursion_desired;
-                response.header.authoritative = false;
-                response.questions = query.questions.clone();
                 response
             }
             Outcome::Failed(error) => {
-                self.emit(ObserveEvent::Failed {
+                self.emit(|| ObserveEvent::Failed {
                     correlation_id,
-                    failure: observe_failure(&error),
+                    failure: observe_failure(error),
                 });
-                return Err(error);
+                return Err(error.clone());
             }
         };
         align_edns(query, &mut answer);
-        self.emit(ObserveEvent::Completed {
+        self.emit(|| ObserveEvent::Completed {
             correlation_id,
             rcode: answer.header.rcode,
         });
@@ -858,12 +854,12 @@ impl ResolverInner {
         now: Instant,
     ) -> Result<Message> {
         self.counters.failure_hits.fetch_add(1, Ordering::Relaxed);
-        self.emit_cache(CacheEvent::FailureServed {
+        self.emit_cache(|| CacheEvent::FailureServed {
             correlation_id,
             group: group.clone(),
         });
         if let Some(error) = cached.failure.as_ref().and_then(|f| f.error.clone()) {
-            self.emit(ObserveEvent::Failed {
+            self.emit(|| ObserveEvent::Failed {
                 correlation_id,
                 failure: observe_failure(&error),
             });
@@ -871,7 +867,7 @@ impl ResolverInner {
         }
         let mut answer = cache_hit_response(query, cached, now);
         align_edns(query, &mut answer);
-        self.emit(ObserveEvent::Completed {
+        self.emit(|| ObserveEvent::Completed {
             correlation_id,
             rcode: answer.header.rcode,
         });
@@ -895,11 +891,11 @@ impl ResolverInner {
         align_edns(query, &mut answer);
         mark_stale_answer(query, &mut answer);
         self.counters.stale_hits.fetch_add(1, Ordering::Relaxed);
-        self.emit_cache(CacheEvent::StaleServed {
+        self.emit_cache(|| CacheEvent::StaleServed {
             correlation_id,
             group: group.clone(),
         });
-        self.emit(ObserveEvent::Completed {
+        self.emit(|| ObserveEvent::Completed {
             correlation_id,
             rcode: answer.header.rcode,
         });
@@ -909,11 +905,11 @@ impl ResolverInner {
     /// Waits for the flight's leader. A query that holds a stale answer gives
     /// up after the serve-stale client timeout, when one is configured and a
     /// configured background executor is available to time it.
-    async fn wait_for_flight(
+    async fn wait_for_flight<'a>(
         &self,
-        follower: Follower,
+        follower: &'a Follower,
         stale: Option<&Arc<CachedAnswer>>,
-    ) -> FlightWait {
+    ) -> FlightWait<'a> {
         let timeout = stale
             .and(self.serve_stale.as_ref())
             .and_then(ServeStale::client_timeout_value);
@@ -1055,7 +1051,7 @@ impl ResolverInner {
     ) -> Result<UpstreamAnswer> {
         let observe = |event: &dyn Fn(u64) -> ObserveEvent| {
             if let Some(correlation_id) = correlation_id {
-                self.emit(event(correlation_id));
+                self.emit(|| event(correlation_id));
             }
         };
         let mut last_err = None;
@@ -1186,7 +1182,7 @@ impl ResolverInner {
     ) {
         let correlation_id = self.next_correlation_id.fetch_add(1, Ordering::Relaxed);
         self.counters.refreshes.fetch_add(1, Ordering::Relaxed);
-        self.emit_cache(CacheEvent::RefreshStarted {
+        self.emit_cache(|| CacheEvent::RefreshStarted {
             correlation_id,
             group: group.clone(),
         });
@@ -1225,21 +1221,23 @@ impl ResolverInner {
             }
             _ => false,
         };
-        self.emit_cache(CacheEvent::RefreshCompleted {
+        self.emit_cache(|| CacheEvent::RefreshCompleted {
             correlation_id,
             group,
             refreshed,
         });
     }
 
-    fn emit(&self, event: ObserveEvent) {
+    fn emit(&self, event: impl FnOnce() -> ObserveEvent) {
         if let Some(sink) = &self.observability_sink {
+            let event = event();
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink.record(&event)));
         }
     }
 
-    fn emit_cache(&self, event: CacheEvent) {
+    fn emit_cache(&self, event: impl FnOnce() -> CacheEvent) {
         if let Some(sink) = &self.observability_sink {
+            let event = event();
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 sink.record_cache(&event);
             }));
@@ -1261,28 +1259,28 @@ impl ResolverInner {
         correlation_id: u64,
     ) -> Result<(UpstreamGroupId, u32, &Vec<Box<dyn UpstreamBackend>>)> {
         let static_group = self.policy.resolve_group(&question.name);
-        self.emit(ObserveEvent::StaticRoute {
+        self.emit(|| ObserveEvent::StaticRoute {
             correlation_id,
             group: static_group.cloned(),
         });
         let group = match &self.route_hook {
             Some(hook) => match hook.select(RouteRequest::new(question, static_group)).await {
                 Ok(RouteDecision::Use(group)) => {
-                    self.emit(ObserveEvent::HookDecision {
+                    self.emit(|| ObserveEvent::HookDecision {
                         correlation_id,
                         decision: HookObserveDecision::Use(group.clone()),
                     });
                     Some(group)
                 }
                 Ok(RouteDecision::Abstain) => {
-                    self.emit(ObserveEvent::HookDecision {
+                    self.emit(|| ObserveEvent::HookDecision {
                         correlation_id,
                         decision: HookObserveDecision::Abstain,
                     });
                     static_group.cloned()
                 }
                 Err(error) => {
-                    self.emit(ObserveEvent::HookDecision {
+                    self.emit(|| ObserveEvent::HookDecision {
                         correlation_id,
                         decision: HookObserveDecision::Failed,
                     });
@@ -1382,12 +1380,8 @@ fn ttl_records_mut(message: &mut Message) -> impl Iterator<Item = &mut ResourceR
 fn cache_hit_response(query: &Message, cached: &CachedAnswer, now: Instant) -> Message {
     let elapsed = now.saturating_duration_since(cached.inserted).as_secs();
     let elapsed = u32::try_from(elapsed).unwrap_or(u32::MAX);
-    let mut response = cached.message.clone();
-    response.header.id = query.header.id;
-    response.header.recursion_desired = query.header.recursion_desired;
-    response.header.authoritative = false;
+    let mut response = response_for_query(query, &cached.message);
     response.header.authenticated_data = false;
-    response.questions = query.questions.clone();
     for record in ttl_records_mut(&mut response) {
         record.ttl = record.ttl.saturating_sub(elapsed).max(1);
     }
@@ -1596,8 +1590,8 @@ enum Found {
 }
 
 /// How waiting on another query's flight ended.
-enum FlightWait {
-    Done(Outcome),
+enum FlightWait<'a> {
+    Done(&'a Outcome),
     Abandoned,
     /// The serve-stale client timeout passed.
     TimedOut,
@@ -1616,19 +1610,32 @@ fn is_failure(result: &Result<UpstreamAnswer>) -> bool {
 fn outcome_of_failure(entry: &CachedAnswer) -> Outcome {
     match entry.failure.as_ref().and_then(|f| f.error.clone()) {
         Some(error) => Outcome::Failed(error),
-        None => Outcome::Raw(Arc::new(entry.message.clone())),
+        None => Outcome::Raw(Box::new(entry.message.clone())),
+    }
+}
+
+/// Builds the independently owned response required by the public API.
+/// Copy only the sections that will be returned; the stored question is
+/// never cloned merely to be overwritten by the current transaction.
+fn response_for_query(query: &Message, answer: &Message) -> Message {
+    let mut header = answer.header;
+    header.id = query.header.id;
+    header.recursion_desired = query.header.recursion_desired;
+    header.authoritative = false;
+    Message {
+        header,
+        questions: query.questions.clone(),
+        answers: answer.answers.clone(),
+        authorities: answer.authorities.clone(),
+        additionals: answer.additionals.clone(),
     }
 }
 
 /// Projects an expired entry onto a stale response for `query`: like a cache
 /// hit, but every non-OPT record TTL is `reply_ttl`.
 fn stale_response(query: &Message, entry: &CachedAnswer, reply_ttl: u32) -> Message {
-    let mut response = entry.message.clone();
-    response.header.id = query.header.id;
-    response.header.recursion_desired = query.header.recursion_desired;
-    response.header.authoritative = false;
+    let mut response = response_for_query(query, &entry.message);
     response.header.authenticated_data = false;
-    response.questions = query.questions.clone();
     for record in ttl_records_mut(&mut response) {
         record.ttl = reply_ttl;
     }
@@ -1660,7 +1667,7 @@ fn mark_stale_answer(query: &Message, answer: &mut Message) {
 fn outcome_of(result: &Result<UpstreamAnswer>) -> Outcome {
     match result {
         Ok((_, Some(entry), _)) => Outcome::Cached(Arc::clone(entry)),
-        Ok((answer, None, _)) => Outcome::Raw(Arc::new(answer.clone())),
+        Ok((answer, None, _)) => Outcome::Raw(Box::new(answer.clone())),
         Err(error) => Outcome::Failed(error.clone()),
     }
 }
