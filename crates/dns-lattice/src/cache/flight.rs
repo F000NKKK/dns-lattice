@@ -32,12 +32,11 @@ use super::store::CachedAnswer;
 const FLIGHT_SHARDS: usize = 16;
 
 /// What a finished leader hands to its followers.
-#[derive(Clone)]
 pub(crate) enum Outcome {
     /// A cacheable answer, already normalised for the cache.
     Cached(Arc<CachedAnswer>),
     /// An answer that is not cacheable (for example `SERVFAIL`), as received.
-    Raw(Arc<Message>),
+    Raw(Box<Message>),
     /// The leader's resolution error.
     Failed(Error),
     /// The refresh failed and the leader answers from this expired entry
@@ -46,7 +45,6 @@ pub(crate) enum Outcome {
 }
 
 /// What a waiting follower learned.
-#[derive(Clone)]
 pub(crate) enum Wait {
     /// The leader finished.
     Done(Outcome),
@@ -97,9 +95,10 @@ pub(crate) struct Follower {
 }
 
 impl Follower {
-    /// Waits for the leader to publish or to be dropped.
-    pub(crate) async fn wait(self) -> Wait {
-        self.flight.completed.wait().await.clone()
+    /// Borrows the single published outcome while this follower owns the
+    /// flight. No result or nested reference-counted handle is cloned.
+    pub(crate) async fn wait(&self) -> &Wait {
+        self.flight.completed.wait().await
     }
 }
 
@@ -361,9 +360,12 @@ mod tests {
         let counter = Arc::new(Counter(AtomicUsize::new(0)));
         let waker = Waker::from(Arc::clone(&counter));
         let mut context = Context::from_waker(&waker);
-        let mut first = Box::pin(leader.follower().wait());
-        let mut second = Box::pin(leader.follower().wait());
-        let mut cancelled = Box::pin(leader.follower().wait());
+        let first_follower = leader.follower();
+        let second_follower = leader.follower();
+        let cancelled_follower = leader.follower();
+        let mut first = Box::pin(first_follower.wait());
+        let mut second = Box::pin(second_follower.wait());
+        let mut cancelled = Box::pin(cancelled_follower.wait());
         assert!(matches!(first.as_mut().poll(&mut context), Poll::Pending));
         assert!(matches!(second.as_mut().poll(&mut context), Poll::Pending));
         assert!(matches!(
@@ -371,6 +373,7 @@ mod tests {
             Poll::Pending
         ));
         drop(cancelled);
+        drop(cancelled_follower);
         leader.finish(|| Outcome::Failed(Error::NoRoute));
         assert_eq!(counter.0.load(Ordering::SeqCst), 2);
         assert!(matches!(
@@ -381,6 +384,21 @@ mod tests {
             async_io::block_on(second),
             Wait::Done(Outcome::Failed(Error::NoRoute))
         ));
+    }
+
+    #[test]
+    fn followers_borrow_the_same_published_outcome() {
+        let flights = flights();
+        let Join::Lead(leader) = flights.join_or_lead(13, b"key") else {
+            panic!("first caller must lead");
+        };
+        let first = leader.follower();
+        let second = leader.follower();
+        leader.finish(|| Outcome::Failed(Error::Timeout));
+        let a = async_io::block_on(first.wait());
+        let b = async_io::block_on(second.wait());
+        assert!(std::ptr::eq(a, b));
+        assert!(matches!(a, Wait::Done(Outcome::Failed(Error::Timeout))));
     }
 
     #[test]
