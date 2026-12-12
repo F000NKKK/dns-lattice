@@ -428,10 +428,10 @@ impl DohBackend {
             deadline,
             http_body_util::Limited::new(response.into_body(), MAX_DNS_BODY).collect(),
         )
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(|err| Error::Transport(err.to_string()))?
-            .to_bytes();
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(|err| Error::Transport(err.to_string()))?
+        .to_bytes();
 
         decode_validated(query, &body)
     }
@@ -544,7 +544,9 @@ impl Doh3Backend {
             .map_err(|err| Error::Transport(err.to_string()))?
         {
             if body.len().saturating_add(chunk.remaining()) > MAX_DNS_BODY {
-                return Err(Error::Transport("DNS response body exceeds 65535 bytes".into()));
+                return Err(Error::Transport(
+                    "DNS response body exceeds 65535 bytes".into(),
+                ));
             }
             body.extend_from_slice(chunk.chunk());
         }

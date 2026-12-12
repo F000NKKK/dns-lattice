@@ -118,7 +118,11 @@ impl UpstreamBackend for DatagramBackend {
             .unwrap_or_else(|| unspecified_like(self.config.server));
         let socket = self
             .provider
-            .connect(local, self.config.server, deadline.saturating_duration_since(Instant::now()))
+            .connect(
+                local,
+                self.config.server,
+                deadline.saturating_duration_since(Instant::now()),
+            )
             .await?;
         let with_opt = match (self.edns_udp_payload_size, query.edns()) {
             (Some(size), Ok(None)) => {

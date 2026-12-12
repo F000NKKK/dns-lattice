@@ -8,7 +8,11 @@ use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, Opcode};
 use pool::IdlePool;
-use std::{net::SocketAddr, sync::Arc, time::{Duration, Instant}};
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// An ordered, exclusively owned stream for one DNS request.
 ///
@@ -76,7 +80,9 @@ async fn exchange(
     timeout: Duration,
 ) -> std::result::Result<Message, ExchangeError> {
     let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
-        ExchangeError::Io(Error::Transport("stream timeout exceeds clock range".into()))
+        ExchangeError::Io(Error::Transport(
+            "stream timeout exceeds clock range".into(),
+        ))
     })?;
     let remaining = || {
         let budget = deadline.saturating_duration_since(Instant::now());
@@ -108,12 +114,17 @@ async fn exchange(
 #[async_trait]
 impl UpstreamBackend for StreamBackend {
     async fn resolve(&self, query: &Message) -> Result<Message> {
-        let total = self.config.connect_timeout.saturating_add(self.config.read_timeout);
-        let deadline = Instant::now().checked_add(total).ok_or_else(|| {
-            Error::Transport("stream timeout exceeds clock range".into())
-        })?;
+        let total = self
+            .config
+            .connect_timeout
+            .saturating_add(self.config.read_timeout);
+        let deadline = Instant::now()
+            .checked_add(total)
+            .ok_or_else(|| Error::Transport("stream timeout exceeds clock range".into()))?;
         let remaining = |limit: Duration| -> Result<Duration> {
-            let budget = deadline.saturating_duration_since(Instant::now()).min(limit);
+            let budget = deadline
+                .saturating_duration_since(Instant::now())
+                .min(limit);
             if budget.is_zero() {
                 Err(Error::Timeout)
             } else {
@@ -135,7 +146,14 @@ impl UpstreamBackend for StreamBackend {
                     .await?
             }
         };
-        match exchange(stream.as_mut(), &frame, query, remaining(self.config.read_timeout)?).await {
+        match exchange(
+            stream.as_mut(),
+            &frame,
+            query,
+            remaining(self.config.read_timeout)?,
+        )
+        .await
+        {
             Ok(response) => {
                 self.pool.put(stream);
                 Ok(response)
@@ -148,7 +166,14 @@ impl UpstreamBackend for StreamBackend {
                     .provider
                     .connect(self.config.server, remaining(self.config.connect_timeout)?)
                     .await?;
-                match exchange(fresh.as_mut(), &frame, query, remaining(self.config.read_timeout)?).await {
+                match exchange(
+                    fresh.as_mut(),
+                    &frame,
+                    query,
+                    remaining(self.config.read_timeout)?,
+                )
+                .await
+                {
                     Ok(response) => {
                         self.pool.put(fresh);
                         Ok(response)

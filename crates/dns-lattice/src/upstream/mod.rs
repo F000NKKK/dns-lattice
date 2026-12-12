@@ -360,11 +360,7 @@ impl UdpBackend {
 /// an off-path spoofed reply cannot displace the real one, cannot end the
 /// query early, and cannot extend the wait past the deadline either.
 #[cfg(feature = "tokio-runtime")]
-async fn udp_exchange(
-    socket: &UdpSocket,
-    sent: &Message,
-    deadline: Instant,
-) -> Result<Message> {
+async fn udp_exchange(socket: &UdpSocket, sent: &Message, deadline: Instant) -> Result<Message> {
     let payload = sent.encode()?;
     send_udp(socket, &payload, deadline).await?;
     // Heap-allocated: a 64 KiB array would bloat this future's size.
@@ -400,9 +396,12 @@ impl UpstreamBackend for UdpBackend {
         let socket = timeout_at(deadline, bind_udp(bind_addr, self.config.timeout))
             .await
             .map_err(|_| Error::Timeout)??;
-        timeout_at(deadline, connect_udp(&socket, self.config.server, self.config.timeout))
-            .await
-            .map_err(|_| Error::Timeout)??;
+        timeout_at(
+            deadline,
+            connect_udp(&socket, self.config.server, self.config.timeout),
+        )
+        .await
+        .map_err(|_| Error::Timeout)??;
 
         // With the opt-in configured, a query without an OPT record is sent
         // with one; a query that has any OPT record (even a malformed one)
