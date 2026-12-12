@@ -79,7 +79,11 @@ impl DatagramBackend {
         sent: &Message,
         deadline: Instant,
     ) -> Result<Message> {
-        socket.send(&sent.encode()?, self.config.timeout).await?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::Timeout);
+        }
+        socket.send(&sent.encode()?, remaining).await?;
         let mut buffer = vec![0; UDP_RECV_BUFFER_LEN];
         loop {
             if Instant::now() >= deadline {
@@ -105,17 +109,17 @@ impl UpstreamBackend for DatagramBackend {
         self.fallback.allows_shared_cache()
     }
     async fn resolve(&self, query: &Message) -> Result<Message> {
+        let deadline = Instant::now()
+            .checked_add(self.config.timeout)
+            .ok_or_else(|| Error::Transport("datagram timeout exceeds clock range".into()))?;
         let local = self
             .config
             .bind_addr
             .unwrap_or_else(|| unspecified_like(self.config.server));
         let socket = self
             .provider
-            .connect(local, self.config.server, self.config.timeout)
+            .connect(local, self.config.server, deadline.saturating_duration_since(Instant::now()))
             .await?;
-        let deadline = Instant::now()
-            .checked_add(self.config.timeout)
-            .ok_or_else(|| Error::Transport("datagram timeout exceeds clock range".into()))?;
         let with_opt = match (self.edns_udp_payload_size, query.edns()) {
             (Some(size), Ok(None)) => {
                 let mut copy = query.clone();
