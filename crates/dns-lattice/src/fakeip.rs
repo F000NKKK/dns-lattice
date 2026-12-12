@@ -171,13 +171,13 @@ impl FakeIpPool {
         let ipv4_range = self.ipv4.as_ref().map(|state| {
             let mut state = state.lock().expect("fake ip ipv4 mutex poisoned");
             state.purge_expired(now);
-            mappings.extend(state.snapshot(now, |address| IpAddr::V4(Ipv4Addr::from(address))));
+            state.snapshot(now, |address| IpAddr::V4(Ipv4Addr::from(address)), &mut mappings);
             (Ipv4Addr::from(state.start), Ipv4Addr::from(state.end))
         });
         let ipv6_range = self.ipv6.as_ref().map(|state| {
             let mut state = state.lock().expect("fake ip ipv6 mutex poisoned");
             state.purge_expired(now);
-            mappings.extend(state.snapshot(now, |address| IpAddr::V6(Ipv6Addr::from(address))));
+            state.snapshot(now, |address| IpAddr::V6(Ipv6Addr::from(address)), &mut mappings);
             (Ipv6Addr::from(state.start), Ipv6Addr::from(state.end))
         });
         FakeIpPoolSnapshot {
@@ -489,18 +489,18 @@ struct FamilyState<T> {
     start: T,
     end: T,
     // Both indexes share one immutable name allocation; neither owns the other.
-    forward: HashMap<Arc<Name>, Mapping<T>>,
-    reverse: HashMap<T, Arc<Name>>,
-    next_recency: u64,
-    next_allocation: u64,
+    forward: HashMap<Arc<Name>, T>,
+    reverse: HashMap<T, Mapping<T>>,
+    oldest: Option<T>,
+    newest: Option<T>,
     // Conservative lower bound: eviction may leave an earlier deadline.
     next_expiry: Option<Instant>,
 }
 
 struct Mapping<T> {
-    address: T,
-    recency: u64,
-    allocation: u64,
+    name: Arc<Name>,
+    prev: Option<T>,
+    next: Option<T>,
     expires_at: Instant,
 }
 
@@ -572,8 +572,8 @@ impl<T: Address> FamilyState<T> {
             end,
             forward: HashMap::new(),
             reverse: HashMap::new(),
-            next_recency: 0,
-            next_allocation: 0,
+            oldest: None,
+            newest: None,
             next_expiry: None,
         })
     }
@@ -587,16 +587,13 @@ impl<T: Address> FamilyState<T> {
     ) -> Result<(T, Duration)> {
         let expires_at = now.checked_add(ttl).ok_or(Error::FakeIpTtlOutOfRange)?;
         self.purge_expired(now);
-        if let Some(mapping) = self.forward.get_mut(name.as_ref()) {
-            mapping.recency = self.next_recency;
-            self.next_recency = self.next_recency.wrapping_add(1);
-            return Ok((
-                mapping.address,
-                mapping
-                    .expires_at
-                    .checked_duration_since(now)
-                    .expect("expired mappings were purged"),
-            ));
+        if let Some(&address) = self.forward.get(name.as_ref()) {
+            let remaining = self.reverse[&address]
+                .expires_at
+                .checked_duration_since(now)
+                .expect("expired mappings were purged");
+            self.touch(address);
+            return Ok((address, remaining));
         }
         if self
             .capacity()
@@ -612,21 +609,7 @@ impl<T: Address> FamilyState<T> {
                 T::advance(address)
             };
         }
-        let recency = self.touch();
-        let allocation = self.next_allocation;
-        self.next_allocation = self.next_allocation.wrapping_add(1);
-        let name = Arc::new(name.into_owned());
-        self.reverse.insert(address, Arc::clone(&name));
-        self.forward.insert(
-            name,
-            Mapping {
-                address,
-                recency,
-                allocation,
-                expires_at,
-            },
-        );
-        self.record_expiry(expires_at);
+        self.insert_mapping(name.into_owned(), address, expires_at);
         Ok((address, ttl))
     }
 
@@ -635,17 +618,14 @@ impl<T: Address> FamilyState<T> {
         if !self.contains(address) {
             return None;
         }
-        let name = self.reverse.get(&address)?;
-        let mapping = self.forward.get_mut(name.as_ref())?;
-        mapping.recency = self.next_recency;
-        self.next_recency = self.next_recency.wrapping_add(1);
-        Some((
-            name.as_ref().clone(),
-            mapping
-                .expires_at
-                .checked_duration_since(now)
-                .expect("expired mappings were purged"),
-        ))
+        let mapping = self.reverse.get(&address)?;
+        let remaining = mapping
+            .expires_at
+            .checked_duration_since(now)
+            .expect("expired mappings were purged");
+        let name = mapping.name.as_ref().clone();
+        self.touch(address);
+        Some((name, remaining))
     }
 
     fn candidate(&self, hash: u64) -> T {
@@ -660,65 +640,69 @@ impl<T: Address> FamilyState<T> {
         if self.next_expiry.is_none_or(|expires| expires > now) {
             return 0;
         }
-        let before = self.forward.len();
-        let reverse = &mut self.reverse;
-        let mut next = None;
-        self.forward.retain(|_, mapping| {
-            if mapping.expires_at <= now {
-                reverse.remove(&mapping.address);
-                false
+        let mut removed = 0;
+        let mut next_expiry = None;
+        let mut cursor = self.oldest;
+        while let Some(address) = cursor {
+            let mapping = &self.reverse[&address];
+            cursor = mapping.next;
+            let expires = mapping.expires_at;
+            if expires <= now {
+                self.remove_mapping(address);
+                removed += 1;
             } else {
-                next = Some(
-                    next.map_or(mapping.expires_at, |at: Instant| at.min(mapping.expires_at)),
-                );
-                true
+                next_expiry = Some(next_expiry.map_or(expires, |at: Instant| at.min(expires)));
             }
-        });
-        self.next_expiry = next;
-        before - self.forward.len()
+        }
+        self.next_expiry = next_expiry;
+        removed
     }
 
-    fn snapshot<A>(&self, now: Instant, address: impl Fn(T) -> A) -> Vec<FakeIpMappingSnapshot>
-    where
+    fn snapshot<A>(
+        &self,
+        now: Instant,
+        address: impl Fn(T) -> A,
+        output: &mut Vec<FakeIpMappingSnapshot>,
+    ) where
         A: Into<IpAddr>,
     {
-        let mut mappings: Vec<_> = self.forward.iter().collect();
-        mappings.sort_by_key(|(_, mapping)| (mapping.recency, mapping.allocation));
-        mappings
-            .into_iter()
-            .filter_map(|(name, mapping)| {
-                mapping
-                    .expires_at
-                    .checked_duration_since(now)
-                    .map(|remaining_lifetime| FakeIpMappingSnapshot {
-                        name: name.as_ref().clone(),
-                        address: address(mapping.address).into(),
-                        remaining_lifetime,
-                    })
-            })
-            .collect()
+        output.reserve(self.reverse.len());
+        let mut cursor = self.oldest;
+        while let Some(ip) = cursor {
+            let mapping = &self.reverse[&ip];
+            cursor = mapping.next;
+            if let Some(remaining_lifetime) = mapping.expires_at.checked_duration_since(now) {
+                output.push(FakeIpMappingSnapshot {
+                    name: mapping.name.as_ref().clone(),
+                    address: address(ip).into(),
+                    remaining_lifetime,
+                });
+            }
+        }
     }
 
     fn restore(&mut self, name: Name, address: T, expires_at: Instant) -> Result<()> {
         if self.forward.contains_key(&name) || self.reverse.contains_key(&address) {
             return Err(Error::InvalidFakeIpSnapshot);
         }
-        let recency = self.touch();
-        let allocation = self.next_allocation;
-        self.next_allocation = self.next_allocation.wrapping_add(1);
+        self.insert_mapping(name, address, expires_at);
+        Ok(())
+    }
+
+    fn insert_mapping(&mut self, name: Name, address: T, expires_at: Instant) {
         let name = Arc::new(name);
-        self.reverse.insert(address, Arc::clone(&name));
-        self.forward.insert(
-            name,
+        self.forward.insert(Arc::clone(&name), address);
+        self.reverse.insert(
+            address,
             Mapping {
-                address,
-                recency,
-                allocation,
+                name,
+                prev: None,
+                next: None,
                 expires_at,
             },
         );
+        self.append_newest(address);
         self.record_expiry(expires_at);
-        Ok(())
     }
 
     fn record_expiry(&mut self, expires_at: Instant) {
@@ -730,22 +714,59 @@ impl<T: Address> FamilyState<T> {
     }
 
     fn evict_lru(&mut self) {
-        let address = self
-            .forward
-            .values()
-            .min_by_key(|mapping| (mapping.recency, mapping.allocation))
-            .map(|mapping| mapping.address)
-            .expect("full fake ip pool has a mapping");
-        let name = self.reverse.remove(&address).expect("reverse mapping exists");
+        let address = self.oldest.expect("full fake ip pool has a mapping");
+        self.remove_mapping(address);
+    }
+
+    fn remove_mapping(&mut self, address: T) {
+        let mapping = self.reverse.remove(&address).expect("reverse mapping exists");
+        self.unlink(mapping.prev, mapping.next);
         self.forward
-            .remove(name.as_ref())
+            .remove(mapping.name.as_ref())
             .expect("forward mapping exists");
     }
 
-    fn touch(&mut self) -> u64 {
-        let recency = self.next_recency;
-        self.next_recency = self.next_recency.wrapping_add(1);
-        recency
+    /// Relink the two adjacent entries without copying names or allocating.
+    fn unlink(&mut self, prev: Option<T>, next: Option<T>) {
+        if let Some(prev) = prev {
+            self.reverse
+                .get_mut(&prev)
+                .expect("previous mapping exists")
+                .next = next;
+        } else {
+            self.oldest = next;
+        }
+        if let Some(next) = next {
+            self.reverse
+                .get_mut(&next)
+                .expect("next mapping exists")
+                .prev = prev;
+        } else {
+            self.newest = prev;
+        }
+    }
+
+    fn append_newest(&mut self, address: T) {
+        let prev = self.newest;
+        if let Some(prev) = prev {
+            self.reverse.get_mut(&prev).expect("tail exists").next = Some(address);
+        } else {
+            self.oldest = Some(address);
+        }
+        let mapping = self.reverse.get_mut(&address).expect("mapping exists");
+        mapping.prev = prev;
+        mapping.next = None;
+        self.newest = Some(address);
+    }
+
+    fn touch(&mut self, address: T) {
+        if self.newest == Some(address) {
+            return;
+        }
+        let mapping = &self.reverse[&address];
+        let (prev, next) = (mapping.prev, mapping.next);
+        self.unlink(prev, next);
+        self.append_newest(address);
     }
 }
 
@@ -815,7 +836,7 @@ mod tests {
             .allocate_with_ttl(Cow::Borrowed(&name), IPV4_HASH_SALT, now, ttl)
             .unwrap();
         let (key, _) = state.forward.get_key_value(&name).unwrap();
-        assert!(Arc::ptr_eq(key, &state.reverse[&address]));
+        assert!(Arc::ptr_eq(key, &state.reverse[&address].name));
         assert_eq!(Arc::strong_count(key), 2);
         let weak = Arc::downgrade(key);
         for _ in 0..1024 {
