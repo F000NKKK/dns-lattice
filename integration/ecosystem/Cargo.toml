@@ -11,7 +11,7 @@ publish = false
 # Independent consumer workspace: these dependencies are never part of the
 # published DNS Lattice package or its normal workspace dependency graph.
 [dependencies]
-async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "4c6f686bda750bedeb0177cfd6f9cf37ee8bd700", version = "0.1.0" }
+async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "d433d3c4330ae2495cefe2ffeefe25f597c4f5c3", version = "0.1.0" }
 dns-lattice = { path = "../../crates/dns-lattice", default-features = false, features = ["async-io"] }
-net-lattice = { git = "https://github.com/F000NKKK/net-lattice", rev = "24ae2ddca706f119604f29dd172e387e334ede02", features = ["async"] }
-tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "f43088cc92d6adcfae09efa330a7237748da5721", default-features = false, features = ["async-io"] }
+net-lattice = { git = "https://github.com/F000NKKK/net-lattice", rev = "34ede7122f3566d1ed29f618e0da810c7c090bc0", features = ["async"] }
+tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "90356659754703cfafc3672af20774454160040e", default-features = false, features = ["async-io"] }

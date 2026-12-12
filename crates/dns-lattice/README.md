@@ -232,6 +232,7 @@ caller's id).
   Cache and transport completion use shared `Completion<T>`; the async-io
   adapter uses the shared strict deadline race. Upstream pool admission
   and the DoH cold-start gate also use the common FIFO semaphore.
+  Pool maintenance uses shared change notifications without Tokio Notify.
 - **Executor-neutral TCP** (unreleased): `StreamBackend` uses a supplied
   `StreamProvider` and can be the fallback for `DatagramBackend`. It supports
   an opt-in bounded idle connection pool; pipelining is not yet implemented.

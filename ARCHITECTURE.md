@@ -167,7 +167,10 @@ Cache flight completion, connection establishment and stream closure also
 use shared `Completion<T>`; the async-io adapter delegates strict deadline
 racing to the common library. Upstream pool admission (TCP, DoT, DoQ,
 DoH and DoH3) and the DoH cold-start gate use its FIFO semaphore; HTTP/1.1
-negotiation is a one-shot shared completion.
+negotiation is a one-shot shared completion. Pool maintenance listens to
+`ChangeSignal` before inspecting connection state; state changes wake it
+outside the pool lock. Pool policy, admission and wire-ID tables are separate
+modules.
 `StreamBackend` supplies framed DNS through the executor-neutral
 `StreamProvider` and `ByteStream` interfaces. An optional bounded idle pool
 reuses completed connections sequentially; pipelining is not implemented.

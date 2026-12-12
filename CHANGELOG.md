@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Pool maintenance uses shared `ChangeSignal` instead of Tokio Notify.
+  Connection changes are notified outside the pool lock. Split pool policy,
+  admission, DNS wire-ID tables and regression tests into focused modules.
+
 - TCP/DoT/DoQ/DoH/DoH3 pooled query admission and the DoH cold-start gate
   use Async Lattice FIFO semaphores. The permanent HTTP/1.1 negotiation
   signal is a shared completion instead of a Tokio notification.
