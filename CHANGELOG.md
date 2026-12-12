@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Domain-name equality and hashing borrow labels without allocating lowercase
+  copies. Decoding limits section reservations by available input and stops
+  overlong name expansion before allocating another label.
+- Append encoding preserves the existing prefix on error and applies the DNS
+  length limit to the appended message, not the entire destination buffer.
+- TCP, DoT and executor-neutral streams encode directly into an owned frame;
+  pooled streams move frames into the writer and avoid single-frame copies.
+  The lease is borrowed during an attempt, and UDP releases the sent buffer
+  before allocating receive storage.
+
 - Cache refreshes reuse the existing key allocation; name encoding shares a
   bounded stack buffer and purge scans slots without a temporary index list.
 - Coalesced followers borrow the published result; only the returned response
