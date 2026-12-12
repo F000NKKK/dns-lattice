@@ -1629,7 +1629,7 @@ mod tests {
         let mut body = Vec::new();
         let chunk = Bytes::from_static(b"abc").chain(Bytes::from_static(b"def"));
         append_dns_body(&mut body, chunk).unwrap();
-        assert_eq!(body, b"abcdef");
+        assert_eq!(body.as_slice(), b"abcdef");
 
         body.resize(MAX_DNS_BODY - 2, 0);
         append_dns_body(
