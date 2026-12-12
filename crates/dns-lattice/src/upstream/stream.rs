@@ -228,15 +228,17 @@ impl Drop for PendingGuard {
         }
         let mut st = lock(&self.shared.state);
         let serial = self.serial;
-        if st
+        let orphaned = st
             .table
-            .orphan_if(self.id, Instant::now(), |w| w.serial == serial)
-            .is_some()
-        {
+            .orphan_if(self.id, Instant::now(), |w| w.serial == serial);
+        if orphaned.is_some() {
             // Its answer may still arrive after the orphan was evicted, so
             // the connection earns one more tolerated unsolicited frame.
             st.slack = st.slack.saturating_add(1).min(st.slack_cap);
         }
+        // Dropping the answer sender may wake foreign code.
+        drop(st);
+        drop(orphaned);
     }
 }
 
@@ -291,16 +293,22 @@ impl StreamConn {
         if st.closed {
             return Err(Failure::closed("upstream connection is closed"));
         }
-        let Ok(id) = st.table.register(Waiter { serial, tx }, Instant::now()) else {
-            return Err(Failure::terminal(Error::Transport(
-                "upstream connection has no free query slot".to_string(),
-            )));
+        let id = match st.table.register(Waiter { serial, tx }, Instant::now()) {
+            Ok(id) => id,
+            Err(waiter) => {
+                drop(st);
+                drop(waiter);
+                return Err(Failure::terminal(Error::Transport(
+                    "upstream connection has no free query slot".to_string(),
+                )));
+            }
         };
         set_wire_id(&mut frame, id);
         if self.frames.try_send(frame).is_err() {
             // The writer is gone or cannot keep up: the connection is broken.
-            let _ = st.table.take(id);
+            let removed = st.table.take(id);
             drop(st);
+            drop(removed);
             let failure = Failure::closed("upstream connection cannot take more writes");
             shared.fail(&failure);
             return Err(failure);
