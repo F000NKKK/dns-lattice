@@ -71,8 +71,8 @@ fn configure(
     group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
     n: usize,
 ) {
-    // A linear scan of 100,000 rules takes milliseconds; keep the sample
-    // count at criterion's minimum so a short run stays short.
+    // Keep the large-index workload's sample count small so construction
+    // and benchmarking remain practical on constrained runners.
     if n >= 100_000 {
         group.sample_size(10);
     }
