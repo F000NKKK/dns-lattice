@@ -685,10 +685,14 @@ pub(crate) async fn framed_query<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    write_framed(stream, budget, query).await?;
-    let response = decode_upstream_response(&read_framed_bytes(stream, budget).await?)?;
-    validate_response(query, &response, id_check)?;
-    Ok(response)
+    timeout(budget, async {
+        write_framed(stream, budget, query).await?;
+        let response = decode_upstream_response(&read_framed_bytes(stream, budget).await?)?;
+        validate_response(query, &response, id_check)?;
+        Ok(response)
+    })
+    .await
+    .map_err(|_| Error::Timeout)?
 }
 
 /// Writes `message` to `stream` using RFC 1035 §4.2.2's 2-byte big-endian
@@ -1697,6 +1701,27 @@ mod tests {
             bad_responder.await.unwrap();
             good_responder.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn framed_query_shares_one_budget_between_write_and_read() {
+        let (mut client, mut peer) = tokio::io::duplex(1);
+        let query = query_for("example.org.");
+        let sender = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let _ = read_framed(&mut peer, Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let _ = peer.write_all(&[0, 1, 0]).await;
+        });
+        let result = framed_query(
+            &mut client,
+            Duration::from_millis(250),
+            &query,
+            IdCheck::Match,
+        )
+        .await;
+        assert!(matches!(result, Err(Error::Timeout)));
+        sender.abort();
     }
 
     #[tokio::test]
