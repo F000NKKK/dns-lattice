@@ -383,6 +383,8 @@ mod tests {
     #[cfg(feature = "tls-ring")]
     #[tokio::test]
     async fn ring_client_resolves_over_tls_with_both_providers_enabled() {
+        // Exercise the explicitly selected ring provider, which has no PQ groups.
+        #[allow(deprecated)]
         let (server, client, server_name) =
             self_signed_fixture_with_provider(Arc::new(rustls::crypto::ring::default_provider()));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
