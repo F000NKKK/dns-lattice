@@ -94,32 +94,20 @@ impl IdlePool {
 
     /// Removes idle entries expired at the start of this maintenance pass.
     /// No stream destructor runs under the lock, and no background task is
-    /// required. The initial length bounds work even with concurrent inserts.
+    /// required. A single pass preserves the order of retained connections.
     pub(super) fn purge_expired(&self) -> usize {
         if !self.enabled() {
             return 0;
         }
         let now = Instant::now();
-        let limit = self
-            .streams
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len();
-        let mut removed = 0;
-        for _ in 0..limit {
-            let retired = {
-                let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
-                streams
-                    .iter()
-                    .position(|idle| self.expired(idle, now))
-                    .map(|index| streams.swap_remove(index))
-            };
-            let Some(retired) = retired else {
-                break;
-            };
-            removed += 1;
-            drop(retired);
-        }
+        let retired = {
+            let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
+            streams
+                .extract_if(.., |idle| self.expired(idle, now))
+                .collect::<Vec<_>>()
+        };
+        let removed = retired.len();
+        drop(retired);
         removed
     }
 
@@ -196,6 +184,55 @@ mod tests {
         async fn read_exact(&mut self, _: &mut [u8], _: Duration) -> Result<()> {
             unreachable!()
         }
+    }
+
+    #[test]
+    fn maintenance_purges_only_expired_connections_and_preserves_order() {
+        let pool = Arc::new(IdlePool::new(4, Duration::from_secs(30)));
+        let drops = Arc::new(AtomicUsize::new(0));
+        for capacity in [128, 256, 512, 1024] {
+            let mut connection = Connection::new(Box::new(DropProbe {
+                pool: Arc::downgrade(&pool),
+                drops: drops.clone(),
+            }));
+            connection.response_buffer = Vec::with_capacity(capacity);
+            pool.put(connection);
+        }
+        {
+            let mut streams = pool.streams.lock().unwrap();
+            let expired = Instant::now()
+                .checked_sub(Duration::from_secs(60))
+                .unwrap();
+            streams[0].since = expired;
+            streams[2].since = expired;
+        }
+        assert_eq!(pool.purge_expired(), 2);
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+        assert_eq!(pool.purge_expired(), 0);
+        assert_eq!(pool.take().unwrap().response_buffer.capacity(), 1024);
+        assert_eq!(pool.take().unwrap().response_buffer.capacity(), 256);
+        assert!(pool.take().is_none());
+        assert_eq!(drops.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn idle_response_storage_is_capped_independently_of_message_size() {
+        let pool = Arc::new(IdlePool::new(1, Duration::from_secs(30)));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut connection = Connection::new(Box::new(DropProbe {
+            pool: Arc::downgrade(&pool),
+            drops: drops.clone(),
+        }));
+        connection.response_buffer = vec![1; 65535];
+        pool.put(connection);
+        let mut connection = pool.take().unwrap();
+        assert_eq!(connection.response_buffer.capacity(), 0);
+        connection.response_buffer = vec![1; 1024];
+        let allocation = connection.response_buffer.as_ptr();
+        pool.put(connection);
+        let connection = pool.take().unwrap();
+        assert!(connection.response_buffer.is_empty());
+        assert_eq!(connection.response_buffer.as_ptr(), allocation);
     }
 
     #[test]
