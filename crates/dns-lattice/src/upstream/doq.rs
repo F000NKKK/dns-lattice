@@ -59,8 +59,8 @@ use super::quic::{
     unspecified_like,
 };
 use super::{
-    IdCheck, PoolConfig, PoolStats, UpstreamBackend, decode_upstream_response, framed_query,
-    read_framed_bytes, validate_response,
+    IdCheck, PoolConfig, PoolStats, UpstreamBackend, decode_upstream_response,
+    encode_frame_with_id, framed_query_with_id, read_framed_bytes, validate_response,
 };
 
 /// The ALPN protocol identifier for DNS-over-QUIC (RFC 9250 §4.1.1).
@@ -338,13 +338,7 @@ impl DoqPool {
     /// caller's message id restored.
     async fn query(&self, query: &Message) -> Result<Message> {
         // RFC 9250 §4.2.1: the message id on the wire MUST be 0.
-        let mut wire_query = query.clone();
-        wire_query.header.id = 0;
-        let payload = wire_query.encode()?;
-        let len = u16::try_from(payload.len()).map_err(|_| Error::MessageTooLong)?;
-        let mut framed = Vec::with_capacity(payload.len() + 2);
-        framed.extend_from_slice(&len.to_be_bytes());
-        framed.extend_from_slice(&payload);
+        let framed = encode_frame_with_id(query, 0)?;
 
         let now = Instant::now();
         let deadline = now
@@ -379,7 +373,7 @@ impl DoqPool {
             self.pool.acquire(deadline).await
         }
         .map_err(AttemptError::final_)?;
-        let conn = Arc::clone(lease.conn());
+        let conn = lease.conn();
         // The failure of one stream leaves the connection alone. Only a
         // failure that closed the connection retires it, and only a
         // connection that had answered before (so the failure may be a stale
@@ -490,15 +484,13 @@ impl DoqBackend {
 
         // RFC 9250 §4.2.1: the message id on the wire MUST be 0. The
         // caller's id is put back on the response below.
-        let mut wire_query = query.clone();
-        wire_query.header.id = 0;
-
         let mut stream = QuicStream { send, recv };
-        let response = framed_query(
+        let response = framed_query_with_id(
             &mut stream,
             self.config.read_timeout,
-            &wire_query,
+            query,
             IdCheck::Ignore,
+            0,
         )
         .await
         .map(|mut response| {
@@ -518,8 +510,8 @@ impl DoqBackend {
 
 /// Combines a `quinn` bidirectional stream's independent send/receive
 /// halves into a single type implementing `tokio::io::{AsyncRead,
-/// AsyncWrite} + Unpin`, satisfying [`framed_query`]'s generic bound
-/// without any change to `framed_query` itself.
+/// AsyncWrite} + Unpin`, satisfying [`framed_query_with_id`]'s generic bound
+/// without any transport-specific framing implementation.
 ///
 /// `pub(crate)` (not private) so `crate::server`'s DoQ listener
 /// can reuse this exact adapter for its
