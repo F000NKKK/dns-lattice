@@ -61,3 +61,6 @@ mod tests {
         assert_eq!(semaphore.available_permits(), 1);
     }
 }
+
+#[cfg(test)]
+mod adapters;

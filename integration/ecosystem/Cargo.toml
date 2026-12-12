@@ -15,3 +15,9 @@ async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "a8f2
 dns-lattice = { path = "../../crates/dns-lattice", default-features = false, features = ["async-io"] }
 net-lattice = { git = "https://github.com/F000NKKK/net-lattice", rev = "448dad2357d63248d18e041c302b4efeb9e869f6", features = ["async"] }
 tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "d59256e92b5f3c80f79b9dfb17a35f3defa305c4", default-features = false, features = ["async-io"] }
+
+[dev-dependencies]
+# Direct adapter access is intentional for the custom-backend composition tests.
+net-lattice-async = { git = "https://github.com/F000NKKK/net-lattice", rev = "448dad2357d63248d18e041c302b4efeb9e869f6" }
+tunnel-lattice-async = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "d59256e92b5f3c80f79b9dfb17a35f3defa305c4" }
+futures-core = "0.3.34"
