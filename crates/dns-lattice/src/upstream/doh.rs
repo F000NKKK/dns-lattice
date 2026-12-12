@@ -1625,6 +1625,36 @@ mod tests {
     }
 
     #[test]
+    fn response_body_appends_every_segment_without_partial_overflow() {
+        let mut body = Vec::new();
+        let chunk = Bytes::from_static(b"abc").chain(Bytes::from_static(b"def"));
+        append_dns_body(&mut body, chunk).unwrap();
+        assert_eq!(body, b"abcdef");
+
+        body.resize(MAX_DNS_BODY - 2, 0);
+        append_dns_body(
+            &mut body,
+            Bytes::from_static(b"x").chain(Bytes::from_static(b"y")),
+        )
+        .unwrap();
+        assert_eq!(&body[MAX_DNS_BODY - 2..], b"xy");
+        assert!(append_dns_body(&mut body, Bytes::from_static(b"z")).is_err());
+        assert_eq!(body.len(), MAX_DNS_BODY);
+        assert_eq!(&body[MAX_DNS_BODY - 2..], b"xy");
+    }
+
+    #[test]
+    fn get_uri_encodes_the_original_wire_query() {
+        let query = query_for("example.com");
+        let uri = "https://dns.example/dns-query".parse().unwrap();
+        let request = build_doh_request(&uri, DohMethod::Get, &query).unwrap();
+        let encoded = request.uri().query().unwrap().strip_prefix("dns=").unwrap();
+        let wire = URL_SAFE_NO_PAD.decode(encoded).unwrap();
+        assert_eq!(wire, query.encode().unwrap());
+        assert_eq!(request.uri().path(), "/dns-query");
+    }
+
+    #[test]
     fn undecodable_doh_body_is_a_transport_error() {
         let error = decode_validated(&query_for("example.com"), &[0, 1, 0]).unwrap_err();
         assert!(matches!(error, Error::Transport(_)), "{error:?}");
