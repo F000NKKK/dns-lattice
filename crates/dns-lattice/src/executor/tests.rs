@@ -180,3 +180,19 @@ fn non_tokio_timer_and_task_cancellation_work() {
     let ready = async_io::block_on(timeout(&executor, Duration::from_secs(1), async { 7 }));
     assert_eq!(ready, Ok(7));
 }
+
+#[test]
+fn shared_runtime_types_have_identical_identity() {
+    fn accepts_shared(_: &dyn async_lattice::executor::BackgroundExecutor) {}
+    fn accepts_dns(_: &dyn BackgroundExecutor) {}
+    let executor = ThreadExecutor;
+    accepts_shared(&executor);
+    accepts_dns(&executor);
+
+    let shared = async_lattice::runtime::semaphore::Semaphore::new(1);
+    let same: Arc<runtime::semaphore::Semaphore> = shared;
+    assert_eq!(same.available_permits(), 1);
+    let result: runtime::timer::TimeoutResult<u8> =
+        async_lattice::runtime::timer::TimeoutResult::Value(7);
+    assert_eq!(result.ok(), Some(7));
+}

@@ -227,6 +227,8 @@ caller's id).
   cancellation-safe `sleep` timer. A single timeout covers setup, UDP I/O,
   optional EDNS retry and stream fallback; expiry cancels the pending operation.
 - **TCP** (default): `TcpBackend` / `tcp_addr`, RFC 1035 framing.
+  Shared executor contracts, timers and semaphores are provided by
+  `async-lattice`, re-exported under the existing DNS Lattice paths.
 - **Executor-neutral TCP** (unreleased): `StreamBackend` uses a supplied
   `StreamProvider` and can be the fallback for `DatagramBackend`. It supports
   an opt-in bounded idle connection pool; pipelining is not yet implemented.

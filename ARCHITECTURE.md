@@ -161,6 +161,8 @@ executor-neutral `DatagramProvider` and `DatagramSocket` interfaces. The
 application supplies connected socket I/O, a cancellation-safe timer and a
 stream fallback. A single deadline covers setup, DNS matching, optional EDNS
 retry and the fallback; expiry drops the outstanding operation.
+Shared executor contracts, timers, task ownership and semaphores come from
+`async-lattice`; DNS Lattice re-exports the same types.
 `StreamBackend` supplies framed DNS through the executor-neutral
 `StreamProvider` and `ByteStream` interfaces. An optional bounded idle pool
 reuses completed connections sequentially; pipelining is not implemented.
