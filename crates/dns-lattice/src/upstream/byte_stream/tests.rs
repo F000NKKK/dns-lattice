@@ -439,7 +439,14 @@ fn stream_exchange_passes_decreasing_operation_budgets() {
         budgets: Vec::new(),
     };
     let limit = Duration::from_secs(1);
-    let result = async_io::block_on(exchange(&mut stream, &frame(&request), &request, limit));
+    let mut buffer = Vec::new();
+    let result = async_io::block_on(exchange(
+        &mut stream,
+        &frame(&request),
+        &request,
+        limit,
+        &mut buffer,
+    ));
     assert!(result.is_ok());
     assert_eq!(stream.budgets.len(), 3);
     assert!(stream.budgets.iter().all(|budget| *budget <= limit));
@@ -449,6 +456,7 @@ fn stream_exchange_passes_decreasing_operation_budgets() {
         &frame(&request),
         &request,
         Duration::ZERO,
+        &mut buffer,
     ));
     assert!(matches!(result, Err(ExchangeError::Io(Error::Timeout))));
     assert_eq!(stream.budgets.len(), 3);
@@ -665,4 +673,36 @@ fn admission_timeout_removes_waiter_without_connecting() {
     assert_eq!(admission.available_permits(), 0);
     drop(held);
     assert_eq!(admission.available_permits(), 1);
+}
+
+#[test]
+fn sequential_exchanges_reuse_the_response_allocation() {
+    let request = query();
+    let mut answer = request.clone();
+    answer.header.qr = true;
+    let provider = Arc::new(MockProvider {
+        response: frame(&answer),
+        written: Arc::new(Mutex::new(Vec::new())),
+    });
+    let backend = StreamBackend::new(
+        TcpBackendConfig {
+            server: "127.0.0.1:53".parse().unwrap(),
+            connect_timeout: Duration::from_secs(60),
+            read_timeout: Duration::from_secs(60),
+        },
+        provider,
+    )
+    .with_idle_pool(1, Duration::from_secs(60));
+
+    assert!(async_io::block_on(backend.resolve(&request)).is_ok());
+    let connection = backend.pool.take().unwrap();
+    let allocation = connection.response_buffer.as_ptr();
+    assert!(connection.response_buffer.capacity() >= frame(&answer).len() - 2);
+    backend.pool.put(connection);
+
+    assert!(async_io::block_on(backend.resolve(&request)).is_ok());
+    let connection = backend.pool.take().unwrap();
+    assert_eq!(connection.response_buffer.as_ptr(), allocation);
+    assert!(connection.response_buffer.is_empty());
+    assert_eq!(backend.purge_expired_connections(), 0);
 }
