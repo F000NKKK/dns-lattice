@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fake IP forward and reverse indexes share one immutable name. Existing
+  allocations borrow query names; expiry cleanup avoids scratch copies
+  and skips scans until the earliest possible expiration.
+- DNS wire-ID tombstones are linked in their existing slots, with constant
+  expected-time removal and no separate expiry queue. Connection shutdown
+  transfers the whole pending table instead of allocating a drain buffer.
+  Cancelled waiters are destroyed outside the connection lock.
+
 - DoQ and the caller-provided HTTP backend set the zero transaction ID
   directly in encoded bytes without cloning the decoded query. Pooled
   DoQ and DoH3 borrow their leased connections.
