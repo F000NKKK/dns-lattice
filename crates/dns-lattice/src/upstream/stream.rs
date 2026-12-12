@@ -9,7 +9,8 @@
 //!
 //! # How a query travels
 //!
-//! 1. The caller encodes its query once and asks the pool for a lease.
+//! 1. The caller encodes its query directly into a frame and asks the pool
+//!    for a lease. Only a permitted retry encodes another frame.
 //! 2. Registration is one synchronous step under the connection's lock: the
 //!    connection picks a wire id that no pending or cancelled query uses,
 //!    records the caller's waiter under it and queues the complete frame for
@@ -75,7 +76,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use super::pool::{
     AbortOnDrop, Connector, PendingTable, Pool, PoolConfig, PoolHooks, PoolStats, Taken,
 };
-use super::{IdCheck, validate_response};
+use super::{IdCheck, encode_frame, validate_response};
 
 /// The most bytes one length-prefixed frame can occupy: the 2-byte prefix and
 /// a 65 535-byte message.
@@ -239,15 +240,9 @@ impl Drop for PendingGuard {
     }
 }
 
-fn build_frame(payload: &[u8], id: u16) -> Vec<u8> {
-    let mut frame = Vec::with_capacity(payload.len() + 2);
-    // The caller checked that the payload fits 16 bits.
-    frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
-    frame.extend_from_slice(payload);
-    if let Some(slot) = frame.get_mut(2..4) {
-        slot.copy_from_slice(&id.to_be_bytes());
-    }
-    frame
+fn set_wire_id(frame: &mut [u8], id: u16) {
+    // All frames come from the shared encoder and contain a DNS header.
+    frame[2..4].copy_from_slice(&id.to_be_bytes());
 }
 
 impl StreamConn {
@@ -288,7 +283,7 @@ impl StreamConn {
     }
 
     /// Registers a query and queues its frame, synchronously.
-    fn submit(&self, payload: &[u8]) -> std::result::Result<Submitted, Failure> {
+    fn submit(&self, mut frame: Vec<u8>) -> std::result::Result<Submitted, Failure> {
         let shared = &self.shared;
         let (tx, rx) = oneshot::channel();
         let serial = shared.next_serial.fetch_add(1, Ordering::Relaxed);
@@ -301,7 +296,8 @@ impl StreamConn {
                 "upstream connection has no free query slot".to_string(),
             )));
         };
-        if self.frames.try_send(build_frame(payload, id)).is_err() {
+        set_wire_id(&mut frame, id);
+        if self.frames.try_send(frame).is_err() {
             // The writer is gone or cannot keep up: the connection is broken.
             let _ = st.table.take(id);
             drop(st);
@@ -452,7 +448,6 @@ async fn run_writer<W: AsyncWrite + Unpin>(
     shared: Arc<ConnShared>,
     write_timeout: Duration,
 ) {
-    let mut batch: Vec<Vec<u8>> = Vec::new();
     let mut out: Vec<u8> = Vec::new();
     loop {
         let received = tokio::select! {
@@ -460,17 +455,23 @@ async fn run_writer<W: AsyncWrite + Unpin>(
             _ = shared.wait_closed() => return,
         };
         let Ok(first) = received else { return };
-        batch.push(first);
-        while batch.len() < WRITE_BATCH {
-            let Ok(frame) = queue.try_recv() else { break };
-            batch.push(frame);
-        }
-        out.clear();
-        for frame in batch.drain(..) {
-            out.extend_from_slice(&frame);
-        }
+        // The common one-frame case writes directly from the owned frame.
+        // For a burst, coalesce into the reusable buffer without allocating
+        // a separate list of frame owners.
+        let bytes = if let Ok(second) = queue.try_recv() {
+            out.clear();
+            out.extend_from_slice(&first);
+            out.extend_from_slice(&second);
+            for _ in 2..WRITE_BATCH {
+                let Ok(frame) = queue.try_recv() else { break };
+                out.extend_from_slice(&frame);
+            }
+            out.as_slice()
+        } else {
+            first.as_slice()
+        };
         let written = timeout(write_timeout, async {
-            write.write_all(&out).await?;
+            write.write_all(bytes).await?;
             write.flush().await
         })
         .await;
@@ -578,22 +579,20 @@ impl<O: StreamOpen> StreamPool<O> {
     /// Sends `query` on a pooled connection and returns the answer, with the
     /// caller's message id restored.
     pub(crate) async fn query(&self, query: &Message) -> Result<Message> {
-        let payload = query.encode()?;
-        if u16::try_from(payload.len()).is_err() {
-            return Err(Error::MessageTooLong);
-        }
+        let mut frame = encode_frame(query)?;
         let now = Instant::now();
         let deadline = now
             .checked_add(self.call_budget)
             .unwrap_or_else(|| now + Duration::from_secs(60 * 60 * 24 * 365));
         let mut fresh = false;
         loop {
-            match self.attempt(&payload, query, deadline, fresh).await {
+            match self.attempt(frame, query, deadline, fresh).await {
                 Ok(answer) => return Ok(answer),
                 Err(failed) => {
                     if failed.retry && !fresh && Instant::now() < deadline {
                         self.pool.record_retry();
                         fresh = true;
+                        frame = encode_frame(query)?;
                         continue;
                     }
                     return Err(failed.error);
@@ -604,7 +603,7 @@ impl<O: StreamOpen> StreamPool<O> {
 
     async fn attempt(
         &self,
-        payload: &[u8],
+        frame: Vec<u8>,
         query: &Message,
         deadline: Instant,
         fresh: bool,
@@ -629,7 +628,7 @@ impl<O: StreamOpen> StreamPool<O> {
                 error: failure.error,
             }
         };
-        let Submitted { rx, mut guard } = match conn.submit(payload) {
+        let Submitted { rx, mut guard } = match conn.submit(frame) {
             Ok(submitted) => submitted,
             Err(failure) => return Err(connection_failed(failure)),
         };
@@ -1734,9 +1733,12 @@ mod tests {
     #[test]
     fn the_wire_id_sits_in_the_first_two_bytes_of_an_encoded_message() {
         let query = query_for("a.example");
-        let payload = query.encode().unwrap();
-        let frame = build_frame(&payload, 0xBEEF);
-        assert_eq!(&frame[..2], &(payload.len() as u16).to_be_bytes());
+        let mut frame = encode_frame(&query).unwrap();
+        let address = frame.as_ptr();
+        let len = frame.len() - 2;
+        set_wire_id(&mut frame, 0xBEEF);
+        assert_eq!(frame.as_ptr(), address);
+        assert_eq!(&frame[..2], &(len as u16).to_be_bytes());
         let decoded = Message::decode(&frame[2..]).unwrap();
         assert_eq!(decoded.header.id, 0xBEEF);
         assert_eq!(decoded.questions, query.questions);
