@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fake IP maintains recency links directly in address records, making LRU
+  removal expected constant time. Fully occupied ranges reuse the evicted
+  address without probing, and snapshots traverse recency order without
+  sorting or a temporary collection.
+- Added Fake IP benchmarks for hits, saturated replacement and snapshots
+  at 16, 256 and 4096 mappings.
+
 - Fake IP forward and reverse indexes share one immutable name. Existing
   allocations borrow query names; expiry cleanup avoids scratch copies
   and skips scans until the earliest possible expiration.
