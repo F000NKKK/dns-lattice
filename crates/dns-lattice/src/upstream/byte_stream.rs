@@ -1,7 +1,8 @@
 //! Runtime-independent DNS over a caller-provided byte stream.
 
 use super::{
-    IdCheck, TcpBackendConfig, UpstreamBackend, decode_upstream_response, validate_response,
+    IdCheck, TcpBackendConfig, UpstreamBackend, decode_upstream_response, encode_frame,
+    validate_response,
 };
 mod pool;
 use crate::executor::{
@@ -195,11 +196,7 @@ impl UpstreamBackend for StreamBackend {
         if self.config.read_timeout.is_zero() {
             return Err(Error::Timeout);
         }
-        let payload = query.encode()?;
-        let length = u16::try_from(payload.len()).map_err(|_| Error::MessageTooLong)?;
-        let mut frame = Vec::with_capacity(payload.len() + 2);
-        frame.extend_from_slice(&length.to_be_bytes());
-        frame.extend_from_slice(&payload);
+        let frame = encode_frame(query)?;
         let idle = self.pool.take();
         let reused = idle.is_some();
         let mut stream = match idle {
