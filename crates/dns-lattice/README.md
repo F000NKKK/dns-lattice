@@ -223,8 +223,9 @@ caller's id).
   `UdpBackend::with_edns_udp_payload_size` (off by default) adds an OPT record to queries that have
   none, retries once without it after `FORMERR`/`NOTIMP`, and strips it from the answer.
 - **Executor-neutral UDP** (unreleased): `DatagramBackend` uses a caller-supplied
-  `DatagramProvider` and stream fallback. The provider owns sockets and deadlines;
-  the backend validates responses and implements the same optional EDNS retry.
+  `DatagramProvider` and stream fallback. The provider supplies sockets and a
+  cancellation-safe `sleep` timer. A single timeout covers setup, UDP I/O,
+  optional EDNS retry and stream fallback; expiry cancels the pending operation.
 - **TCP** (default): `TcpBackend` / `tcp_addr`, RFC 1035 framing.
 - **Executor-neutral TCP** (unreleased): `StreamBackend` uses a supplied
   `StreamProvider` and can be the fallback for `DatagramBackend`. It supports
