@@ -112,6 +112,17 @@ There are intentionally no flat root aliases for domain types. Applications
 should import from the canonical domain module so the API boundary stays
 explicit ahead of the 1.0 freeze.
 
+## Ownership and memory discipline
+
+The cache owns canonical key bytes and transfers the existing allocation on
+same-key refresh. Lookups and purge encode names into bounded stack buffers;
+purge removes matching slots in place. Shared cached answers use `Arc` because
+cache eviction and response construction have independent lifetimes. Flight
+followers own a reference to the flight, but borrow its immutable published
+outcome; raw outcomes need only a single `Box<Message>`, not another shared
+owner. A returned DNS message owns its transaction-specific question and
+record data. Disabled observability does not construct event payloads.
+
 ## Resolver data flow
 
 ```mermaid
