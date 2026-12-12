@@ -95,6 +95,13 @@ impl StreamBackend {
         self
     }
 
+    /// Removes expired idle connections and returns the number removed.
+    /// Active exchanges are unaffected. Applications can call this method
+    /// from their own maintenance schedule; no task is started implicitly.
+    pub fn purge_expired_connections(&self) -> usize {
+        self.pool.purge_expired()
+    }
+
     /// Limits the age of reusable connections from successful establishment.
     /// A connection that reaches this age is discarded before reuse or on
     /// return to the idle pool; an active request is not interrupted.
@@ -169,7 +176,7 @@ impl StreamBackend {
 
     async fn exchange_until(
         &self,
-        stream: &mut dyn ByteStream,
+        connection: &mut Connection,
         frame: &[u8],
         query: &Message,
         deadline: Instant,
@@ -187,7 +194,13 @@ impl StreamBackend {
         match timeout_at_with_timer(
             phase_deadline,
             self.provider.sleep(budget),
-            exchange(stream, frame, query, budget),
+            exchange(
+                connection.stream.as_mut(),
+                frame,
+                query,
+                budget,
+                &mut connection.response_buffer,
+            ),
         )
         .await
         {
@@ -209,6 +222,7 @@ async fn exchange(
     frame: &[u8],
     query: &Message,
     timeout: Duration,
+    response_buffer: &mut Vec<u8>,
 ) -> std::result::Result<Message, ExchangeError> {
     let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
         ExchangeError::Io(Error::Transport(
@@ -232,12 +246,12 @@ async fn exchange(
         .read_exact(&mut length_bytes, remaining()?)
         .await
         .map_err(ExchangeError::Io)?;
-    let mut response = vec![0; usize::from(u16::from_be_bytes(length_bytes))];
+    response_buffer.resize(usize::from(u16::from_be_bytes(length_bytes)), 0);
     stream
-        .read_exact(&mut response, remaining()?)
+        .read_exact(response_buffer, remaining()?)
         .await
         .map_err(ExchangeError::Io)?;
-    let response = decode_upstream_response(&response).map_err(ExchangeError::Response)?;
+    let response = decode_upstream_response(response_buffer).map_err(ExchangeError::Response)?;
     validate_response(query, &response, IdCheck::Match).map_err(ExchangeError::Response)?;
     Ok(response)
 }
@@ -264,7 +278,7 @@ impl UpstreamBackend for StreamBackend {
             None => self.connect_until(deadline).await?,
         };
         match self
-            .exchange_until(stream.stream.as_mut(), &frame, query, deadline)
+            .exchange_until(&mut stream, &frame, query, deadline)
             .await
         {
             Ok(response) => {
@@ -277,7 +291,7 @@ impl UpstreamBackend for StreamBackend {
                 drop(stream);
                 let mut fresh = self.connect_until(deadline).await?;
                 match self
-                    .exchange_until(fresh.stream.as_mut(), &frame, query, deadline)
+                    .exchange_until(&mut fresh, &frame, query, deadline)
                     .await
                 {
                     Ok(response) => {
