@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, Opcode};
 use pool::IdlePool;
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc, time::{Duration, Instant}};
 
 /// An ordered, exclusively owned stream for one DNS request.
 ///
@@ -75,18 +75,29 @@ async fn exchange(
     query: &Message,
     timeout: Duration,
 ) -> std::result::Result<Message, ExchangeError> {
+    let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+        ExchangeError::Io(Error::Transport("stream timeout exceeds clock range".into()))
+    })?;
+    let remaining = || {
+        let budget = deadline.saturating_duration_since(Instant::now());
+        if budget.is_zero() {
+            Err(ExchangeError::Io(Error::Timeout))
+        } else {
+            Ok(budget)
+        }
+    };
     stream
-        .write_all(frame, timeout)
+        .write_all(frame, remaining()?)
         .await
         .map_err(ExchangeError::Io)?;
     let mut length_bytes = [0; 2];
     stream
-        .read_exact(&mut length_bytes, timeout)
+        .read_exact(&mut length_bytes, remaining()?)
         .await
         .map_err(ExchangeError::Io)?;
     let mut response = vec![0; usize::from(u16::from_be_bytes(length_bytes))];
     stream
-        .read_exact(&mut response, timeout)
+        .read_exact(&mut response, remaining()?)
         .await
         .map_err(ExchangeError::Io)?;
     let response = decode_upstream_response(&response).map_err(ExchangeError::Response)?;
