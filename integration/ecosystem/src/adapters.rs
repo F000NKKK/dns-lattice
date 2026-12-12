@@ -162,3 +162,64 @@ fn blocking_tunnel_bridge_preserves_packet_backpressure() {
     assert!(next(&mut stream).is_none());
     assert_eq!(pool.available(), 1);
 }
+
+#[test]
+fn native_net_adapter_releases_buffered_events_before_sender_drop() {
+    struct Tracked(Arc<AtomicUsize>);
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let drops = Arc::new(AtomicUsize::new(0));
+    let (sender, receiver) = net_lattice::backend::AsyncEventReceiver::bounded();
+    let stream = net_lattice_async::from_async_receiver(receiver);
+    // Net's native channel buffers 256 events and one overflow marker.
+    for _ in 0..300 {
+        assert!(sender.send(Tracked(drops.clone()), || Tracked(drops.clone())));
+    }
+    assert_eq!(drops.load(Ordering::SeqCst), 44);
+    drop(stream);
+    // The sender remains alive, but all 300 events and the marker are gone.
+    assert_eq!(drops.load(Ordering::SeqCst), 301);
+    assert!(!sender.send(Tracked(drops.clone()), || panic!("disconnected")));
+    assert_eq!(drops.load(Ordering::SeqCst), 302);
+}
+
+#[test]
+fn cancelled_tunnel_waiter_does_not_consume_another_streams_wake() {
+    let pool = PacketPool::new(1, 16).unwrap();
+    let mut first = tunnel_lattice_async::from_async_device_with_pool(
+        Arc::new(TwoPackets::default()),
+        pool.clone(),
+    );
+    let mut second = tunnel_lattice_async::from_async_device_with_pool(
+        Arc::new(TwoPackets::default()),
+        pool.clone(),
+    );
+    let packet = next(&mut first).unwrap().unwrap();
+    let first_count = Arc::new(CountWake::default());
+    let second_count = Arc::new(CountWake::default());
+    let first_waker = Waker::from(first_count.clone());
+    let second_waker = Waker::from(second_count.clone());
+    assert!(
+        Pin::new(&mut first)
+            .poll_next(&mut Context::from_waker(&first_waker))
+            .is_pending()
+    );
+    assert!(
+        Pin::new(&mut second)
+            .poll_next(&mut Context::from_waker(&second_waker))
+            .is_pending()
+    );
+
+    drop(first);
+    drop(packet);
+    assert_eq!(first_count.0.load(Ordering::SeqCst), 0);
+    assert_eq!(second_count.0.load(Ordering::SeqCst), 1);
+    let received = next(&mut second).unwrap().unwrap();
+    assert_eq!(&*received, &[1]);
+    drop(received);
+    assert_eq!(pool.available(), 1);
+}
