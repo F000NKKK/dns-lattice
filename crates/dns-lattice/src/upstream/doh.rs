@@ -401,6 +401,7 @@ impl DohBackend {
     /// The per-query path of a backend with reuse disabled: a new client,
     /// and so a new connection, for every call.
     async fn resolve_unpooled(&self, query: &Message) -> Result<Message> {
+        let deadline = Instant::now() + self.config.timeout;
         let https = HttpsConnectorBuilder::new()
             .with_tls_config((*self.config.tls_config).clone())
             .https_only()
@@ -411,7 +412,7 @@ impl DohBackend {
 
         let request = build_doh_request(&self.config.uri, self.config.method, query)?;
 
-        let response = timeout(self.config.timeout, client.request(request))
+        let response = timeout_at(deadline, client.request(request))
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(map_hyper_error)?;
@@ -423,7 +424,7 @@ impl DohBackend {
             )));
         }
 
-        let body = timeout(self.config.timeout, response.into_body().collect())
+        let body = timeout_at(deadline, http_body_util::Limited::new(response.into_body(), MAX_DNS_BODY).collect())
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|err| Error::Transport(err.to_string()))?
@@ -460,6 +461,7 @@ impl Doh3Backend {
     /// The per-query path of a backend with reuse disabled: one endpoint, one
     /// connection and one request for every call.
     async fn resolve_unpooled(&self, query: &Message) -> Result<Message> {
+        let deadline = Instant::now() + self.config.timeout;
         let host = self
             .config
             .uri
@@ -477,7 +479,7 @@ impl Doh3Backend {
         let connecting = endpoint
             .connect_with(quinn_config, self.config.server, host)
             .map_err(|err| Error::Transport(err.to_string()))?;
-        let connection = timeout(self.config.timeout, connecting)
+        let connection = timeout_at(deadline, connecting)
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(map_quinn_connection_error)?;
@@ -493,18 +495,19 @@ impl Doh3Backend {
             ));
         }
 
-        let (mut driver, mut sender) = timeout(
-            self.config.timeout,
+        let (mut driver, mut sender) = timeout_at(
+            deadline,
             h3::client::new(h3_quinn::Connection::new(connection)),
         )
         .await
         .map_err(|_| Error::Timeout)?
         .map_err(|err| Error::Transport(err.to_string()))?;
         let driver_task = tokio::spawn(async move { driver.wait_idle().await });
+        let _driver = AbortOnDrop::new(driver_task.abort_handle());
         let request = build_doh_request(&self.config.uri, self.config.method, query)?;
         let (parts, body) = request.into_parts();
-        let mut stream = timeout(
-            self.config.timeout,
+        let mut stream = timeout_at(
+            deadline,
             sender.send_request(http::Request::from_parts(parts, ())),
         )
         .await
@@ -512,16 +515,16 @@ impl Doh3Backend {
         .map_err(|err| Error::Transport(err.to_string()))?;
         let bytes = body.into_inner().unwrap_or_default();
         if !bytes.is_empty() {
-            timeout(self.config.timeout, stream.send_data(bytes))
+            timeout_at(deadline, stream.send_data(bytes))
                 .await
                 .map_err(|_| Error::Timeout)?
                 .map_err(|err| Error::Transport(err.to_string()))?;
         }
-        timeout(self.config.timeout, stream.finish())
+        timeout_at(deadline, stream.finish())
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|err| Error::Transport(err.to_string()))?;
-        let response = timeout(self.config.timeout, stream.recv_response())
+        let response = timeout_at(deadline, stream.recv_response())
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|err| Error::Transport(err.to_string()))?;
@@ -532,11 +535,14 @@ impl Doh3Backend {
             )));
         }
         let mut body = Vec::new();
-        while let Some(chunk) = timeout(self.config.timeout, stream.recv_data())
+        while let Some(chunk) = timeout_at(deadline, stream.recv_data())
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(|err| Error::Transport(err.to_string()))?
         {
+            if body.len().saturating_add(chunk.remaining()) > MAX_DNS_BODY {
+                return Err(Error::Transport("DNS response body exceeds 65535 bytes".into()));
+            }
             body.extend_from_slice(chunk.chunk());
         }
         endpoint.close(0u32.into(), b"request complete");
