@@ -6,7 +6,9 @@ use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::Message;
 
-use super::{IdCheck, UpstreamBackend, decode_upstream_response, validate_response};
+use super::{
+    IdCheck, UpstreamBackend, decode_upstream_response, encode_zero_id_query, validate_response,
+};
 
 const MAX_DNS_MESSAGE: usize = 65535;
 
@@ -62,11 +64,9 @@ impl UpstreamBackend for HttpBackend {
         if self.timeout.is_zero() {
             return Err(Error::Timeout);
         }
-        let mut wire_query = query.clone();
-        wire_query.header.id = 0;
         let response = self
             .transport
-            .exchange(&wire_query.encode()?, self.timeout, MAX_DNS_MESSAGE)
+            .exchange(&encode_zero_id_query(query)?, self.timeout, MAX_DNS_MESSAGE)
             .await?;
         if !(200..300).contains(&response.status) {
             return Err(Error::Transport(format!(
