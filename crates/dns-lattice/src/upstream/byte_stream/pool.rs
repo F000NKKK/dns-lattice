@@ -6,8 +6,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) struct Connection {
+    pub(super) stream: Box<dyn ByteStream>,
+    opened_at: Instant,
+}
+
+impl Connection {
+    pub(super) fn new(stream: Box<dyn ByteStream>) -> Self {
+        Self {
+            stream,
+            opened_at: Instant::now(),
+        }
+    }
+
+    fn expired(&self, now: Instant, max_lifetime: Option<Duration>) -> bool {
+        max_lifetime.is_some_and(|limit| now.saturating_duration_since(self.opened_at) >= limit)
+    }
+}
+
 struct Idle {
-    stream: Box<dyn ByteStream>,
+    connection: Connection,
     since: Instant,
 }
 
@@ -15,48 +33,92 @@ pub(super) struct IdlePool {
     streams: Mutex<Vec<Idle>>,
     max_idle: usize,
     idle_timeout: Duration,
+    max_lifetime: Option<Duration>,
 }
 
 impl IdlePool {
     pub(super) fn disabled() -> Self {
         Self::new(0, Duration::ZERO)
     }
+
     pub(super) fn new(max_idle: usize, idle_timeout: Duration) -> Self {
         Self {
             streams: Mutex::new(Vec::new()),
             max_idle,
             idle_timeout,
+            max_lifetime: None,
         }
     }
-    pub(super) fn take(&self) -> Option<Box<dyn ByteStream>> {
+
+    pub(super) fn with_idle_config(self, max_idle: usize, idle_timeout: Duration) -> Self {
+        Self {
+            max_lifetime: self.max_lifetime,
+            ..Self::new(max_idle, idle_timeout)
+        }
+    }
+
+    pub(super) fn with_max_lifetime(mut self, max_lifetime: Duration) -> Self {
+        self.max_lifetime = Some(max_lifetime);
+        self
+    }
+
+    fn enabled(&self) -> bool {
+        self.max_idle > 0 && !self.idle_timeout.is_zero()
+    }
+
+    fn expired(&self, idle: &Idle, now: Instant) -> bool {
+        now.saturating_duration_since(idle.since) >= self.idle_timeout
+            || idle.connection.expired(now, self.max_lifetime)
+    }
+
+    pub(super) fn take(&self) -> Option<Connection> {
+        if !self.enabled() {
+            return None;
+        }
         loop {
             let idle = self
                 .streams
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .pop()?;
-            if idle.since.elapsed() < self.idle_timeout {
-                return Some(idle.stream);
+            if !self.expired(&idle, Instant::now()) {
+                return Some(idle.connection);
             }
             // A provider-owned stream may execute arbitrary code in Drop.
             // Never destroy it while the pool lock is held.
             drop(idle);
         }
     }
-    pub(super) fn put(&self, stream: Box<dyn ByteStream>) {
-        if self.max_idle == 0 || self.idle_timeout.is_zero() {
+
+    pub(super) fn put(&self, connection: Connection) {
+        if !self.enabled() {
             return;
         }
-        let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
-        if streams.len() < self.max_idle {
+        let retired = {
+            let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = Instant::now();
+            if connection.expired(now, self.max_lifetime) {
+                return;
+            }
+            // A full pool must not reject a fresh connection merely because
+            // an older, expired entry still occupies a slot.
+            let retired = if streams.len() == self.max_idle {
+                let Some(index) = streams.iter().position(|idle| self.expired(idle, now)) else {
+                    return;
+                };
+                Some(streams.remove(index))
+            } else {
+                None
+            };
             streams.push(Idle {
-                stream,
-                since: Instant::now(),
+                connection,
+                since: now,
             });
-        }
+            retired
+        };
+        drop(retired);
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +158,52 @@ mod tests {
     }
 
     #[test]
+    fn full_pool_replaces_expired_connection_without_growing() {
+        let pool = Arc::new(IdlePool::new(1, Duration::from_secs(30)));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let probe = || {
+            Connection::new(Box::new(DropProbe {
+                pool: Arc::downgrade(&pool),
+                drops: drops.clone(),
+            }))
+        };
+
+        pool.put(probe());
+        pool.streams.lock().unwrap()[0].since = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .unwrap();
+        pool.put(probe());
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert_eq!(pool.streams.lock().unwrap().len(), 1);
+        assert!(pool.take().is_some());
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn connection_age_survives_reuse_and_expired_returns_are_discarded() {
+        let pool = Arc::new(
+            IdlePool::disabled()
+                .with_max_lifetime(Duration::from_secs(30))
+                .with_idle_config(1, Duration::from_secs(60)),
+        );
+        let drops = Arc::new(AtomicUsize::new(0));
+        let connection = Connection::new(Box::new(DropProbe {
+            pool: Arc::downgrade(&pool),
+            drops: drops.clone(),
+        }));
+        let opened_at = connection.opened_at;
+        pool.put(connection);
+        let mut connection = pool.take().unwrap();
+        assert_eq!(connection.opened_at, opened_at);
+        connection.opened_at = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .unwrap();
+        pool.put(connection);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(pool.take().is_none());
+    }
+
+    #[test]
     fn expired_and_rejected_streams_drop_without_holding_pool_lock() {
         let pool = Arc::new(IdlePool::new(1, Duration::from_secs(30)));
         let drops = Arc::new(AtomicUsize::new(0));
@@ -105,8 +213,8 @@ mod tests {
                 drops: drops.clone(),
             })
         };
-        pool.put(probe());
-        pool.put(probe());
+        pool.put(Connection::new(probe()));
+        pool.put(Connection::new(probe()));
         assert_eq!(drops.load(Ordering::SeqCst), 1);
 
         // Expire the idle entry deterministically, without sleeping.
