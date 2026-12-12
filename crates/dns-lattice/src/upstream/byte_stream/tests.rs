@@ -578,3 +578,91 @@ fn expired_reused_stream_is_dropped_without_retry() {
     assert!(async_io::block_on(backend.resolve(&query)).is_ok());
     assert_eq!(provider.connects.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn stream_admission_bounds_connects_and_recovers_after_cancellation() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll, Waker};
+
+    struct PendingProvider(AtomicUsize);
+
+    #[async_trait]
+    impl StreamProvider for PendingProvider {
+        fn sleep(&self, _: Duration) -> BoxTask {
+            Box::pin(std::future::pending())
+        }
+
+        async fn connect(&self, _: SocketAddr, _: Duration) -> Result<Box<dyn ByteStream>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            std::future::pending().await
+        }
+    }
+
+    let provider = Arc::new(PendingProvider(AtomicUsize::new(0)));
+    let backend = StreamBackend::new(
+        TcpBackendConfig {
+            server: "127.0.0.1:53".parse().unwrap(),
+            connect_timeout: Duration::from_secs(60),
+            read_timeout: Duration::from_secs(60),
+        },
+        provider.clone(),
+    )
+    .with_max_in_flight(NonZeroUsize::new(1).unwrap());
+    let request = query();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut first = Box::pin(backend.resolve(&request));
+    let mut second = Box::pin(backend.resolve(&request));
+    let mut third = Box::pin(backend.resolve(&request));
+
+    assert!(matches!(first.as_mut().poll(&mut cx), Poll::Pending));
+    assert!(matches!(second.as_mut().poll(&mut cx), Poll::Pending));
+    assert!(matches!(third.as_mut().poll(&mut cx), Poll::Pending));
+    assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+    let admission = backend.admission.as_ref().unwrap();
+    assert_eq!(admission.waiting(), 2);
+
+    drop(second);
+    assert_eq!(admission.waiting(), 1);
+    drop(first);
+    assert!(third.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(provider.0.load(Ordering::SeqCst), 2);
+    drop(third);
+    assert_eq!(admission.available_permits(), 1);
+    assert_eq!(admission.waiting(), 0);
+}
+
+#[test]
+fn admission_timeout_removes_waiter_without_connecting() {
+    struct ExpiredTimerProvider;
+
+    #[async_trait]
+    impl StreamProvider for ExpiredTimerProvider {
+        fn sleep(&self, _: Duration) -> BoxTask {
+            Box::pin(std::future::ready(()))
+        }
+
+        async fn connect(&self, _: SocketAddr, _: Duration) -> Result<Box<dyn ByteStream>> {
+            panic!("queued request must not connect")
+        }
+    }
+
+    let backend = StreamBackend::new(
+        TcpBackendConfig {
+            server: "127.0.0.1:53".parse().unwrap(),
+            connect_timeout: Duration::from_secs(60),
+            read_timeout: Duration::from_secs(60),
+        },
+        Arc::new(ExpiredTimerProvider),
+    )
+    .with_max_in_flight(NonZeroUsize::new(1).unwrap());
+    let admission = backend.admission.as_ref().unwrap();
+    let held = admission.try_acquire().unwrap();
+    assert!(matches!(
+        async_io::block_on(backend.resolve(&query())),
+        Err(Error::Timeout)
+    ));
+    assert_eq!(admission.waiting(), 0);
+    assert_eq!(admission.available_permits(), 0);
+    drop(held);
+    assert_eq!(admission.available_permits(), 1);
+}
