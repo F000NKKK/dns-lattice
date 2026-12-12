@@ -79,7 +79,9 @@ impl StreamBackend {
 
 /// Bounds a phase by the remaining lifetime of the original request.
 fn phase_budget(deadline: Instant, limit: Duration) -> Result<Duration> {
-    let budget = deadline.saturating_duration_since(Instant::now()).min(limit);
+    let budget = deadline
+        .saturating_duration_since(Instant::now())
+        .min(limit);
     if budget.is_zero() {
         Err(Error::Timeout)
     } else {
@@ -117,7 +119,9 @@ impl StreamBackend {
         let phase_deadline = Instant::now()
             .checked_add(budget)
             .ok_or_else(|| {
-                ExchangeError::Io(Error::Transport("stream timeout exceeds clock range".into()))
+                ExchangeError::Io(Error::Transport(
+                    "stream timeout exceeds clock range".into(),
+                ))
             })?
             .min(deadline);
         let budget = phase_budget(phase_deadline, budget).map_err(ExchangeError::Io)?;

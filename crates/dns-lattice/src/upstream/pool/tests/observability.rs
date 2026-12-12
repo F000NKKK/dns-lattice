@@ -1,5 +1,5 @@
-use super::*;
 use super::super::recorder::Recorder;
+use super::*;
 use crate::observability::{ObservabilitySink, PoolEvent};
 
 // ---- events -------------------------------------------------------------

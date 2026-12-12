@@ -23,9 +23,9 @@ pub use async_lattice::executor::{BackgroundExecutor, BackgroundTask, BoxTask};
 #[cfg(test)]
 use std::task::Poll;
 
-use async_lattice::runtime::timer::TimeoutError;
 #[cfg(test)]
 use TimeoutError::Elapsed;
+use async_lattice::runtime::timer::TimeoutError;
 
 /// Adapts the shared timeout result to the resolver's internal Result contract.
 pub(crate) async fn timeout<T>(

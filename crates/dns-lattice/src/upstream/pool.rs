@@ -56,11 +56,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use async_lattice::runtime::{
-    completion::Completion,
-    semaphore::Semaphore,
-    signal::ChangeSignal,
-};
+use async_lattice::runtime::{completion::Completion, semaphore::Semaphore, signal::ChangeSignal};
 use dns_lattice_core::{Error, Result};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep_until};
@@ -73,8 +69,8 @@ mod table;
 
 pub(crate) use admission::Pool;
 use policy::Counters;
-pub(crate) use policy::{PoolHooks, PoolObserver};
 pub use policy::{PoolConfig, PoolStats};
+pub(crate) use policy::{PoolHooks, PoolObserver};
 pub(crate) use table::{PendingTable, Taken};
 
 #[cfg(test)]

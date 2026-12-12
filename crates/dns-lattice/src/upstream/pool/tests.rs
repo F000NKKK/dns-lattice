@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use super::*;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[test]
 fn connect_signal_wakes_followers_without_a_tokio_runtime() {
@@ -198,9 +198,22 @@ fn config_disabled_stays_disabled_through_builders() {
 
 #[test]
 fn config_clamps() {
-    assert_eq!(PoolConfig::new().max_connections(0).max_connections_value(), 1);
-    assert_eq!(PoolConfig::new().max_connections(16).max_connections_value(), 16);
-    assert_eq!(PoolConfig::new().max_connections(17).max_connections_value(), 16);
+    assert_eq!(
+        PoolConfig::new().max_connections(0).max_connections_value(),
+        1
+    );
+    assert_eq!(
+        PoolConfig::new()
+            .max_connections(16)
+            .max_connections_value(),
+        16
+    );
+    assert_eq!(
+        PoolConfig::new()
+            .max_connections(17)
+            .max_connections_value(),
+        16
+    );
     assert_eq!(
         PoolConfig::new()
             .max_connections(usize::MAX)
@@ -208,14 +221,24 @@ fn config_clamps() {
         16
     );
     assert_eq!(PoolConfig::new().max_in_flight(0).max_in_flight_value(), 1);
-    assert_eq!(PoolConfig::new().max_in_flight(256).max_in_flight_value(), 256);
-    assert_eq!(PoolConfig::new().max_in_flight(257).max_in_flight_value(), 256);
     assert_eq!(
-        PoolConfig::new().max_in_flight(usize::MAX).max_in_flight_value(),
+        PoolConfig::new().max_in_flight(256).max_in_flight_value(),
         256
     );
     assert_eq!(
-        PoolConfig::new().idle_timeout(Duration::ZERO).idle_timeout_value(),
+        PoolConfig::new().max_in_flight(257).max_in_flight_value(),
+        256
+    );
+    assert_eq!(
+        PoolConfig::new()
+            .max_in_flight(usize::MAX)
+            .max_in_flight_value(),
+        256
+    );
+    assert_eq!(
+        PoolConfig::new()
+            .idle_timeout(Duration::ZERO)
+            .idle_timeout_value(),
         Duration::from_secs(1)
     );
     assert_eq!(
@@ -230,7 +253,10 @@ fn config_clamps() {
             .idle_timeout_value(),
         Duration::from_secs(90)
     );
-    assert_eq!(PoolConfig::new().max_lifetime(None).max_lifetime_value(), None);
+    assert_eq!(
+        PoolConfig::new().max_lifetime(None).max_lifetime_value(),
+        None
+    );
     assert_eq!(
         PoolConfig::new()
             .max_lifetime(Some(Duration::ZERO))

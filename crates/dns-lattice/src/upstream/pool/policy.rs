@@ -1,7 +1,7 @@
 //! Public pool policy, statistics, and internal observation counters.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::observability::{ObservabilitySink, PoolCloseReason, PoolEvent};
