@@ -151,8 +151,16 @@ pub async fn timeout<T>(
     duration: Duration,
     future: impl Future<Output = T>,
 ) -> TimeoutResult<T> {
+    timeout_with_timer(executor.sleep(duration), future).await
+}
+
+/// Races an operation with a timer already supplied by an I/O provider.
+pub(crate) async fn timeout_with_timer<T>(
+    timer: BoxTask,
+    future: impl Future<Output = T>,
+) -> TimeoutResult<T> {
     let mut future = std::pin::pin!(future);
-    let mut sleep = Sleep::new(executor, duration);
+    let mut sleep = Sleep { timer, done: false };
     std::future::poll_fn(|cx| {
         if let Poll::Ready(value) = future.as_mut().poll(cx) {
             return Poll::Ready(TimeoutResult::Value(value));
