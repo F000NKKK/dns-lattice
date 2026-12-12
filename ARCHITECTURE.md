@@ -132,6 +132,14 @@ owned frame, transfers it to the writer, and writes single frames directly;
 only bursts are concatenated. A permitted connection retry re-encodes instead
 of retaining a second payload throughout every request.
 
+Fake IP keeps two independent indexes over one immutable owned name per
+mapping. The resolver borrows its query name until allocation requires
+ownership. A conservative earliest-expiry bound skips unnecessary scans,
+and expiry removes both indexes without a scratch collection. Wire-ID
+tombstones link adjacent live entries by ID, preserving FIFO eviction
+without an auxiliary queue. Closing a stream moves its pending table out
+of the lock before delivering failures or dropping waiters.
+
 ## Resolver data flow
 
 ```mermaid
