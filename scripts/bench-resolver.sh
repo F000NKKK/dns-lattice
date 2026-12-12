@@ -8,7 +8,7 @@
 #                                   [--save-baseline NAME | --baseline NAME]
 #                                   [--out DIR] [-- CRITERION_ARGS...]
 #       Unprivileged, any platform. Runs the criterion micro-benchmarks
-#       (codec, name, matcher, cache; only NAME with --bench) with plots
+#       (codec, name, matcher, cache, fakeip; only NAME with --bench) with plots
 #       disabled. --warm-up and --measurement set criterion's warm-up and
 #       measurement time in seconds (criterion defaults: 3 and 5).
 #       --save-baseline / --baseline store or compare against a named
@@ -44,7 +44,7 @@ set -Eeuo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 MANIFEST="$ROOT/bench/resolver/Cargo.toml"
 TARGET_DIR=${CARGO_TARGET_DIR:-$ROOT/target/bench-resolver}
-BENCHES=(codec name matcher cache)
+BENCHES=(codec name matcher cache fakeip)
 
 log() {
     printf '[bench-resolver] %s\n' "$*" >&2
