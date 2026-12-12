@@ -158,8 +158,9 @@ remains scoped to the upstream group.
 
 `DatagramBackend` (unreleased) implements DNS datagram handling over the
 executor-neutral `DatagramProvider` and `DatagramSocket` interfaces. The
-application supplies connected socket I/O and deadlines plus a stream
-fallback; the backend owns DNS matching and optional EDNS retry.
+application supplies connected socket I/O, a cancellation-safe timer and a
+stream fallback. A single deadline covers setup, DNS matching, optional EDNS
+retry and the fallback; expiry drops the outstanding operation.
 `StreamBackend` supplies framed DNS through the executor-neutral
 `StreamProvider` and `ByteStream` interfaces. An optional bounded idle pool
 reuses completed connections sequentially; pipelining is not implemented.
