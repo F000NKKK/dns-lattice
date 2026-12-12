@@ -15,7 +15,7 @@ use crate::executor::{
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, Opcode};
-use pool::IdlePool;
+use pool::{Connection, IdlePool};
 use std::{
     net::SocketAddr,
     num::NonZeroUsize,
@@ -91,7 +91,17 @@ impl StreamBackend {
     /// are not retried.
     #[must_use]
     pub fn with_idle_pool(mut self, max_idle: usize, idle_timeout: Duration) -> Self {
-        self.pool = IdlePool::new(max_idle, idle_timeout);
+        self.pool = self.pool.with_idle_config(max_idle, idle_timeout);
+        self
+    }
+
+    /// Limits the age of reusable connections from successful establishment.
+    /// A connection that reaches this age is discarded before reuse or on
+    /// return to the idle pool; an active request is not interrupted.
+    /// Zero disables reuse, and by default there is no maximum age.
+    #[must_use]
+    pub fn with_max_connection_lifetime(mut self, max_lifetime: Duration) -> Self {
+        self.pool = self.pool.with_max_lifetime(max_lifetime);
         self
     }
 }
@@ -136,7 +146,7 @@ impl StreamBackend {
         }
     }
 
-    async fn connect_until(&self, deadline: Instant) -> Result<Box<dyn ByteStream>> {
+    async fn connect_until(&self, deadline: Instant) -> Result<Connection> {
         let budget = phase_budget(deadline, self.config.connect_timeout)?;
         let phase_deadline = Instant::now()
             .checked_add(budget)
@@ -150,7 +160,9 @@ impl StreamBackend {
         )
         .await
         {
-            TimeoutResult::Value(result) if Instant::now() < phase_deadline => result,
+            TimeoutResult::Value(result) if Instant::now() < phase_deadline => {
+                result.map(Connection::new)
+            }
             TimeoutResult::Value(_) | TimeoutResult::Elapsed => Err(Error::Timeout),
         }
     }
@@ -252,7 +264,7 @@ impl UpstreamBackend for StreamBackend {
             None => self.connect_until(deadline).await?,
         };
         match self
-            .exchange_until(stream.as_mut(), &frame, query, deadline)
+            .exchange_until(stream.stream.as_mut(), &frame, query, deadline)
             .await
         {
             Ok(response) => {
@@ -265,7 +277,7 @@ impl UpstreamBackend for StreamBackend {
                 drop(stream);
                 let mut fresh = self.connect_until(deadline).await?;
                 match self
-                    .exchange_until(fresh.as_mut(), &frame, query, deadline)
+                    .exchange_until(fresh.stream.as_mut(), &frame, query, deadline)
                     .await
                 {
                     Ok(response) => {
