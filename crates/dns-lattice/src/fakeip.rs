@@ -16,9 +16,10 @@
 //! the current pool state. When all addresses in a family are assigned, the
 //! least-recently-used mapping is evicted before a new one is inserted.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dns_lattice_core::{Error, Result};
@@ -282,6 +283,15 @@ impl FakeIpPool {
     /// The lifetime can be used as a DNS record TTL without allowing the
     /// record to outlive the mapping.
     pub fn allocate_ipv4_with_ttl(&self, name: Name) -> Result<(Ipv4Addr, Duration)> {
+        self.allocate_ipv4_name(Cow::Owned(name))
+    }
+
+    /// Borrow the query name, taking ownership only on a cache miss.
+    pub(crate) fn allocate_ipv4_borrowed(&self, name: &Name) -> Result<(Ipv4Addr, Duration)> {
+        self.allocate_ipv4_name(Cow::Borrowed(name))
+    }
+
+    fn allocate_ipv4_name(&self, name: Cow<'_, Name>) -> Result<(Ipv4Addr, Duration)> {
         let state = self.ipv4.as_ref().ok_or(Error::FakeIpFamilyDisabled)?;
         let mut state = state.lock().expect("fake ip ipv4 mutex poisoned");
         let now = self.clock.now();
@@ -305,6 +315,15 @@ impl FakeIpPool {
     /// The lifetime can be used as a DNS record TTL without allowing the
     /// record to outlive the mapping.
     pub fn allocate_ipv6_with_ttl(&self, name: Name) -> Result<(Ipv6Addr, Duration)> {
+        self.allocate_ipv6_name(Cow::Owned(name))
+    }
+
+    /// Borrow the query name, taking ownership only on a cache miss.
+    pub(crate) fn allocate_ipv6_borrowed(&self, name: &Name) -> Result<(Ipv6Addr, Duration)> {
+        self.allocate_ipv6_name(Cow::Borrowed(name))
+    }
+
+    fn allocate_ipv6_name(&self, name: Cow<'_, Name>) -> Result<(Ipv6Addr, Duration)> {
         let state = self.ipv6.as_ref().ok_or(Error::FakeIpFamilyDisabled)?;
         let mut state = state.lock().expect("fake ip ipv6 mutex poisoned");
         let now = self.clock.now();
@@ -469,8 +488,9 @@ impl FakeIpPoolBuilder {
 struct FamilyState<T> {
     start: T,
     end: T,
-    forward: HashMap<Name, Mapping<T>>,
-    reverse: HashMap<T, Name>,
+    // Both indexes share one immutable name allocation; neither owns the other.
+    forward: HashMap<Arc<Name>, Mapping<T>>,
+    reverse: HashMap<T, Arc<Name>>,
     next_recency: u64,
     next_allocation: u64,
 }
@@ -557,17 +577,16 @@ impl<T: Address> FamilyState<T> {
 
     fn allocate_with_ttl(
         &mut self,
-        name: Name,
+        name: Cow<'_, Name>,
         salt: u64,
         now: Instant,
         ttl: Duration,
     ) -> Result<(T, Duration)> {
         let expires_at = now.checked_add(ttl).ok_or(Error::FakeIpTtlOutOfRange)?;
         self.purge_expired(now);
-        if self.forward.contains_key(&name) {
-            let recency = self.touch();
-            let mapping = self.forward.get_mut(&name).expect("mapping checked above");
-            mapping.recency = recency;
+        if let Some(mapping) = self.forward.get_mut(name.as_ref()) {
+            mapping.recency = self.next_recency;
+            self.next_recency = self.next_recency.wrapping_add(1);
             return Ok((
                 mapping.address,
                 mapping
@@ -582,7 +601,7 @@ impl<T: Address> FamilyState<T> {
         {
             self.evict_lru();
         }
-        let mut address = self.candidate(fnv1a(&name, salt));
+        let mut address = self.candidate(fnv1a(name.as_ref(), salt));
         while self.reverse.contains_key(&address) {
             address = if address == self.end {
                 self.start
@@ -593,7 +612,8 @@ impl<T: Address> FamilyState<T> {
         let recency = self.touch();
         let allocation = self.next_allocation;
         self.next_allocation = self.next_allocation.wrapping_add(1);
-        self.reverse.insert(address, name.clone());
+        let name = Arc::new(name.into_owned());
+        self.reverse.insert(address, Arc::clone(&name));
         self.forward.insert(
             name,
             Mapping {
@@ -611,12 +631,12 @@ impl<T: Address> FamilyState<T> {
         if !self.contains(address) {
             return None;
         }
-        let name = self.reverse.get(&address)?.clone();
-        let recency = self.touch();
-        let mapping = self.forward.get_mut(&name)?;
-        mapping.recency = recency;
+        let name = self.reverse.get(&address)?;
+        let mapping = self.forward.get_mut(name.as_ref())?;
+        mapping.recency = self.next_recency;
+        self.next_recency = self.next_recency.wrapping_add(1);
         Some((
-            name,
+            name.as_ref().clone(),
             mapping
                 .expires_at
                 .checked_duration_since(now)
@@ -633,17 +653,17 @@ impl<T: Address> FamilyState<T> {
     }
 
     fn purge_expired(&mut self, now: Instant) -> usize {
-        let expired: Vec<_> = self
-            .forward
-            .iter()
-            .filter(|(_, mapping)| mapping.expires_at <= now)
-            .map(|(name, _)| name.clone())
-            .collect();
-        for name in &expired {
-            let mapping = self.forward.remove(name).expect("mapping selected above");
-            self.reverse.remove(&mapping.address);
-        }
-        expired.len()
+        let before = self.forward.len();
+        let reverse = &mut self.reverse;
+        self.forward.retain(|_, mapping| {
+            if mapping.expires_at <= now {
+                reverse.remove(&mapping.address);
+                false
+            } else {
+                true
+            }
+        });
+        before - self.forward.len()
     }
 
     fn snapshot<A>(&self, now: Instant, address: impl Fn(T) -> A) -> Vec<FakeIpMappingSnapshot>
@@ -659,7 +679,7 @@ impl<T: Address> FamilyState<T> {
                     .expires_at
                     .checked_duration_since(now)
                     .map(|remaining_lifetime| FakeIpMappingSnapshot {
-                        name: name.clone(),
+                        name: name.as_ref().clone(),
                         address: address(mapping.address).into(),
                         remaining_lifetime,
                     })
@@ -674,7 +694,8 @@ impl<T: Address> FamilyState<T> {
         let recency = self.touch();
         let allocation = self.next_allocation;
         self.next_allocation = self.next_allocation.wrapping_add(1);
-        self.reverse.insert(address, name.clone());
+        let name = Arc::new(name);
+        self.reverse.insert(address, Arc::clone(&name));
         self.forward.insert(
             name,
             Mapping {
@@ -692,14 +713,14 @@ impl<T: Address> FamilyState<T> {
     }
 
     fn evict_lru(&mut self) {
-        let name = self
+        let address = self
             .forward
-            .iter()
-            .min_by_key(|(_, mapping)| (mapping.recency, mapping.allocation))
-            .map(|(name, _)| name.clone())
+            .values()
+            .min_by_key(|mapping| (mapping.recency, mapping.allocation))
+            .map(|mapping| mapping.address)
             .expect("full fake ip pool has a mapping");
-        let mapping = self.forward.remove(&name).expect("mapping selected above");
-        self.reverse.remove(&mapping.address);
+        let name = self.reverse.remove(&address).expect("reverse mapping exists");
+        self.forward.remove(name.as_ref()).expect("forward mapping exists");
     }
 
     fn touch(&mut self) -> u64 {
@@ -736,7 +757,6 @@ fn fnv1a(name: &Name, salt: u64) -> u64 {
 mod tests {
     use super::*;
     use std::collections::HashSet;
-    use std::sync::Arc;
 
     fn name(value: &str) -> Name {
         Name::from_ascii(value).unwrap()
