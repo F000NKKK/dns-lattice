@@ -700,6 +700,16 @@ where
     .map_err(|_| Error::Timeout)?
 }
 
+/// Encodes directly after the TCP/DoT length prefix. The frame owns the
+/// wire bytes from their creation; no intermediate payload is copied.
+fn encode_frame(message: &Message) -> Result<Vec<u8>> {
+    let mut frame = vec![0; 2];
+    message.encode_into(&mut frame)?;
+    let len = u16::try_from(frame.len() - 2).map_err(|_| Error::MessageTooLong)?;
+    frame[..2].copy_from_slice(&len.to_be_bytes());
+    Ok(frame)
+}
+
 /// Writes `message` to `stream` using RFC 1035 §4.2.2's 2-byte big-endian
 /// length-prefixed framing (a 2-byte length prefix followed by the encoded
 /// message), bounded by `budget`.
@@ -717,15 +727,7 @@ pub(crate) async fn write_framed<S>(
 where
     S: tokio::io::AsyncWrite + Unpin,
 {
-    let payload = message.encode()?;
-    let len: u16 = payload
-        .len()
-        .try_into()
-        .map_err(|_| Error::MessageTooLong)?;
-
-    let mut framed = Vec::with_capacity(payload.len() + 2);
-    framed.extend_from_slice(&len.to_be_bytes());
-    framed.extend_from_slice(&payload);
+    let framed = encode_frame(message)?;
 
     timeout(budget, stream.write_all(&framed))
         .await
