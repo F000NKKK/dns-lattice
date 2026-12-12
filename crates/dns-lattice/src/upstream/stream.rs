@@ -614,7 +614,8 @@ impl<O: StreamOpen> StreamPool<O> {
             self.pool.acquire(deadline).await
         }
         .map_err(AttemptError::final_)?;
-        let conn = Arc::clone(lease.conn());
+        // The lease owns the connection throughout this attempt.
+        let conn = lease.conn();
         // A connection failure is retried only when it plausibly is a stale
         // pooled connection and the query is safe to send again.
         let connection_failed = |failure: Failure| {
