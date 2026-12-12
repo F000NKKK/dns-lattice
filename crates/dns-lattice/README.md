@@ -230,6 +230,9 @@ caller's id).
 - **Executor-neutral TCP** (unreleased): `StreamBackend` uses a supplied
   `StreamProvider` and can be the fallback for `DatagramBackend`. It supports
   an opt-in bounded idle connection pool; pipelining is not yet implemented.
+  The provider supplies a cancellation-safe `sleep` timer. Connect, frame
+  exchange and a stale-connection retry share one call budget, with separate
+  phase caps. Expired connections are discarded.
 - **Executor-neutral socket driver** (unreleased, `async-io`):
   `AsyncIoProvider` supplies UDP and TCP I/O and deadlines for either backend
   and can be polled by different executors.
