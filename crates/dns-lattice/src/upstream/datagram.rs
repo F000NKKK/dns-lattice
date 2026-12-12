@@ -86,18 +86,21 @@ impl DatagramBackend {
         socket: &dyn DatagramSocket,
         sent: &Message,
         deadline: Instant,
+        buffer: &mut Vec<u8>,
     ) -> Result<Message> {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return Err(Error::Timeout);
         }
         socket.send(&sent.encode()?, remaining).await?;
-        let mut buffer = vec![0; UDP_RECV_BUFFER_LEN];
+        // Allocate only after sending, then retain the same storage for an
+        // optional EDNS retry under the original request deadline.
+        buffer.resize(UDP_RECV_BUFFER_LEN, 0);
         loop {
             if Instant::now() >= deadline {
                 return Err(Error::Timeout);
             }
-            let len = socket.recv(&mut buffer, deadline).await?;
+            let len = socket.recv(buffer, deadline).await?;
             let data = buffer.get(..len).ok_or_else(|| {
                 Error::Transport("datagram driver returned an invalid length".into())
             })?;
@@ -130,11 +133,16 @@ impl DatagramBackend {
             }
             _ => None,
         };
+        let mut buffer = Vec::new();
         let response = match &with_opt {
             Some(sent) => {
-                let first = self.exchange(socket.as_ref(), sent, deadline).await?;
+                let first = self
+                    .exchange(socket.as_ref(), sent, deadline, &mut buffer)
+                    .await?;
                 if rejects_edns(&first) {
-                    self.exchange(socket.as_ref(), query, deadline).await?
+                    self
+                        .exchange(socket.as_ref(), query, deadline, &mut buffer)
+                        .await?
                 } else {
                     let mut answer = first;
                     if let Ok(Some(edns)) = answer.edns()
@@ -149,8 +157,15 @@ impl DatagramBackend {
                     answer
                 }
             }
-            None => self.exchange(socket.as_ref(), query, deadline).await?,
+            None => {
+                self.exchange(socket.as_ref(), query, deadline, &mut buffer)
+                    .await?
+            }
         };
+        // Do not retain UDP resources throughout a potentially long TCP fallback.
+        drop(buffer);
+        drop(socket);
+        drop(with_opt);
         if response.header.truncated {
             if Instant::now() >= deadline {
                 return Err(Error::Timeout);
