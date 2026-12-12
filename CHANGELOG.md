@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Runtime-neutral UDP exchanges reuse receive storage on EDNS retry and
+  release the connected socket and scratch storage before TCP fallback.
+  The sequential stream pool drops expired provider-owned connections
+  outside its mutex and skips locking when disabled.
+
 - Executor-neutral inbound streams enforce one deadline for the length prefix
   and body, reject late I/O completion, and reuse framing buffers across
   requests. The concurrent UDP listener reuses its receive scratch buffer.
