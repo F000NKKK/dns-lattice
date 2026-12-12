@@ -477,12 +477,13 @@ impl DoqBackend {
             .connect_with(client_config, self.config.server, server_name.as_ref())
             .map_err(|err| Error::Transport(err.to_string()))?;
 
-        let connection = timeout(self.config.connect_timeout, connecting)
+        let connect_deadline = Instant::now() + self.config.connect_timeout;
+        let connection = timeout_at(connect_deadline, connecting)
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(connection_error_to_lattice_error)?;
 
-        let (send, recv) = timeout(self.config.connect_timeout, connection.open_bi())
+        let (send, recv) = timeout_at(connect_deadline, connection.open_bi())
             .await
             .map_err(|_| Error::Timeout)?
             .map_err(connection_error_to_lattice_error)?;
