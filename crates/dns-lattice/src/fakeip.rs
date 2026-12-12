@@ -806,6 +806,68 @@ mod tests {
     }
 
     #[test]
+    fn both_indexes_share_one_name_and_purge_releases_it() {
+        let now = Instant::now();
+        let ttl = Duration::from_secs(30);
+        let mut state = FamilyState::new((1_u32, 4)).unwrap();
+        let name = name("Example.Test");
+        let (address, _) = state
+            .allocate_with_ttl(Cow::Borrowed(&name), IPV4_HASH_SALT, now, ttl)
+            .unwrap();
+        let (key, _) = state.forward.get_key_value(&name).unwrap();
+        assert!(Arc::ptr_eq(key, &state.reverse[&address]));
+        assert_eq!(Arc::strong_count(key), 2);
+        let weak = Arc::downgrade(key);
+        for _ in 0..1024 {
+            assert_eq!(
+                state
+                    .allocate_with_ttl(Cow::Borrowed(&name), IPV4_HASH_SALT, now, ttl)
+                    .unwrap(),
+                (address, ttl)
+            );
+        }
+        let (key, _) = state.forward.get_key_value(&name).unwrap();
+        assert!(std::ptr::eq(key.as_ref(), weak.as_ptr()));
+        assert_eq!(Arc::strong_count(key), 2);
+        assert_eq!(state.purge_expired(now + ttl), 1);
+        assert!(weak.upgrade().is_none());
+        assert!(state.forward.is_empty());
+        assert!(state.reverse.is_empty());
+        assert_eq!(state.next_expiry, None);
+    }
+
+    #[test]
+    fn expiry_bound_survives_eviction_and_out_of_order_restore() {
+        let now = Instant::now();
+        let mut state = FamilyState::new((1_u32, 2)).unwrap();
+        let early = now + Duration::from_secs(5);
+        let late = now + Duration::from_secs(30);
+        // Snapshot order is LRU order, not necessarily expiry order.
+        state.restore(name("late.test"), 1, late).unwrap();
+        state.restore(name("early.test"), 2, early).unwrap();
+        assert_eq!(state.next_expiry, Some(early));
+        assert_eq!(state.purge_expired(now), 0);
+        assert_eq!(state.purge_expired(early), 1);
+        assert_eq!(state.next_expiry, Some(late));
+        assert!(state.lookup_with_ttl(2, early).is_none());
+        assert_eq!(
+            state.lookup_with_ttl(1, early).unwrap().0,
+            name("late.test")
+        );
+
+        state
+            .restore(name("new.test"), 2, late + Duration::from_secs(10))
+            .unwrap();
+        state.evict_lru();
+        // Eviction may leave a conservative, early deadline. It must not
+        // discard a later mapping or extend that mapping's own lifetime.
+        assert_eq!(state.purge_expired(late), 0);
+        assert_eq!(state.next_expiry, Some(late + Duration::from_secs(10)));
+        assert_eq!(state.purge_expired(late + Duration::from_secs(10)), 1);
+        assert_eq!(state.next_expiry, None);
+    }
+
+    #[test]
     fn policy_uses_domain_matcher_precedence_case_insensitively() {
         let policy = FakeIpPolicy::builder()
             .rule(DomainPattern::wildcard(name("example.test")))
