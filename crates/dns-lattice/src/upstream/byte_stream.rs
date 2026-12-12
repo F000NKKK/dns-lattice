@@ -7,7 +7,10 @@ use super::{
 mod pool;
 use crate::executor::{
     BoxTask,
-    runtime::timer::{TimeoutResult, timeout_with_timer},
+    runtime::{
+        semaphore::{Permit, Semaphore, TryAcquireError},
+        timer::{TimeoutResult, timeout_at_with_timer},
+    },
 };
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
@@ -15,6 +18,7 @@ use dns_lattice_model::{Message, Opcode};
 use pool::IdlePool;
 use std::{
     net::SocketAddr,
+    num::NonZeroUsize,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -53,6 +57,7 @@ pub struct StreamBackend {
     config: TcpBackendConfig,
     provider: Arc<dyn StreamProvider>,
     pool: IdlePool,
+    admission: Option<Arc<Semaphore>>,
 }
 
 impl StreamBackend {
@@ -62,7 +67,20 @@ impl StreamBackend {
             config,
             provider,
             pool: IdlePool::disabled(),
+            admission: None,
         }
+    }
+
+    /// Limits concurrent requests, including connection attempts and retries.
+    ///
+    /// Waiters are admitted in FIFO order. Queue time counts against the
+    /// original connect-plus-read budget; cancellation releases a held permit
+    /// or removes a queued waiter. The default has no concurrency limit.
+    /// This limit is independent of the number of retained idle connections.
+    #[must_use]
+    pub fn with_max_in_flight(mut self, limit: NonZeroUsize) -> Self {
+        self.admission = Some(Semaphore::new(limit.get()));
+        self
     }
 
     /// Enables a bounded idle connection pool, or disables it when the limit
@@ -91,6 +109,33 @@ fn phase_budget(deadline: Instant, limit: Duration) -> Result<Duration> {
 }
 
 impl StreamBackend {
+    async fn admit_until(&self, deadline: Instant) -> Result<Option<Permit<'_>>> {
+        let Some(admission) = &self.admission else {
+            return Ok(None);
+        };
+        let budget = phase_budget(deadline, Duration::MAX)?;
+        match admission.try_acquire() {
+            Ok(permit) if Instant::now() < deadline => return Ok(Some(permit)),
+            Ok(_) => return Err(Error::Timeout),
+            Err(TryAcquireError::Closed) => {
+                return Err(Error::Transport("stream admission closed".into()));
+            }
+            Err(TryAcquireError::NoPermits) => {}
+        }
+        let budget = phase_budget(deadline, budget)?;
+        match timeout_at_with_timer(
+            deadline,
+            self.provider.sleep(budget),
+            admission.acquire(),
+        )
+        .await
+        {
+            TimeoutResult::Value(Ok(permit)) => Ok(Some(permit)),
+            TimeoutResult::Value(Err(_)) => Err(Error::Transport("stream admission closed".into())),
+            TimeoutResult::Elapsed => Err(Error::Timeout),
+        }
+    }
+
     async fn connect_until(&self, deadline: Instant) -> Result<Box<dyn ByteStream>> {
         let budget = phase_budget(deadline, self.config.connect_timeout)?;
         let phase_deadline = Instant::now()
@@ -98,7 +143,8 @@ impl StreamBackend {
             .ok_or_else(|| Error::Transport("stream timeout exceeds clock range".into()))?
             .min(deadline);
         let budget = phase_budget(phase_deadline, budget)?;
-        match timeout_with_timer(
+        match timeout_at_with_timer(
+            phase_deadline,
             self.provider.sleep(budget),
             self.provider.connect(self.config.server, budget),
         )
@@ -126,7 +172,8 @@ impl StreamBackend {
             })?
             .min(deadline);
         let budget = phase_budget(phase_deadline, budget).map_err(ExchangeError::Io)?;
-        match timeout_with_timer(
+        match timeout_at_with_timer(
+            phase_deadline,
             self.provider.sleep(budget),
             exchange(stream, frame, query, budget),
         )
@@ -196,6 +243,7 @@ impl UpstreamBackend for StreamBackend {
         if self.config.read_timeout.is_zero() {
             return Err(Error::Timeout);
         }
+        let _permit = self.admit_until(deadline).await?;
         let frame = encode_frame(query)?;
         let idle = self.pool.take();
         let reused = idle.is_some();
