@@ -149,6 +149,14 @@ creation walks the live recency chain into the caller-owned output.
 The address-sized links trade additional per-record metadata (especially
 for IPv6) for avoiding a linear LRU scan and snapshot sorting.
 
+The DNS name model stores a label count and length-prefixed label bytes
+in one immutable owned allocation (empty for the root). Its constructors
+validate the 255-byte wire limit before allocating. Label iteration and
+suffix matching borrow packed slices; ASCII case folding never changes
+the length prefixes, which are at most 63. Encoding copies the complete
+label sequence at once and adds the root terminator. Cache heap estimates
+account for this representation rather than the previous per-label vectors.
+
 ## Resolver data flow
 
 ```mermaid
