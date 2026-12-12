@@ -61,6 +61,12 @@ impl Name {
         self.0.is_empty()
     }
 
+    /// Length of the uncompressed wire representation, including the root
+    /// terminator (one byte for the root name).
+    pub fn wire_len(&self) -> usize {
+        self.wire_labels().len() + 1
+    }
+
     fn wire_labels(&self) -> &[u8] {
         self.0.get(1..).unwrap_or_default()
     }
@@ -938,6 +944,52 @@ mod tests {
     fn from_ascii_rejects_empty_label() {
         assert_eq!(Name::from_ascii("a..b").unwrap_err(), Error::InvalidName);
         assert_eq!(Name::from_ascii(".a").unwrap_err(), Error::InvalidName);
+    }
+
+    #[test]
+    fn compact_name_preserves_wire_labels_and_suffix_boundaries() {
+        let name = Name::from_ascii("API.Example.COM.").unwrap();
+        assert_eq!(name.0.len(), name.wire_len());
+        assert_eq!(
+            name.labels().collect::<Vec<_>>(),
+            [b"API".as_slice(), b"Example", b"COM"]
+        );
+        assert_eq!(name.label_count(), 3);
+        assert!(name.ends_with(&Name::from_ascii("example.com").unwrap()));
+        assert!(!name.ends_with(&Name::from_ascii("ample.com").unwrap()));
+        assert!(name.ends_with(&Name::root()));
+        let mut wire = Vec::new();
+        encode_name(&name, &mut wire).unwrap();
+        assert_eq!(wire.len(), name.wire_len());
+        assert_eq!(wire.as_slice(), b"\x03API\x07Example\x03COM\x00");
+        let mut pos = 0;
+        let decoded = decode_name(&wire, &mut pos).unwrap();
+        assert_eq!(pos, wire.len());
+        assert_eq!(decoded.to_string(), "API.Example.COM.");
+        assert_eq!(decoded.0, name.0);
+    }
+
+    #[test]
+    fn compact_name_supports_maximum_labels_and_binary_octets() {
+        let text = ["a"; 127].join(".");
+        let name = Name::from_ascii(&text).unwrap();
+        assert_eq!(name.label_count(), 127);
+        assert_eq!(name.wire_len(), 255);
+        assert_eq!(name.0.len(), 255);
+        assert_eq!(name.labels().count(), 127);
+        assert!(Name::from_ascii(&format!("{text}.a")).is_err());
+        let root = Name::root();
+        assert!(root.0.is_empty());
+        assert_eq!(root.wire_len(), 1);
+        assert_eq!(root.labels().count(), 0);
+
+        let wire = [4, b'A', 0, 0xff, b'.', 0];
+        let mut pos = 0;
+        let name = decode_name(&wire, &mut pos).unwrap();
+        assert_eq!(name.labels().next(), Some(&wire[1..5]));
+        let mut encoded = Vec::new();
+        encode_name(&name, &mut encoded).unwrap();
+        assert_eq!(encoded, wire);
     }
 
     #[test]
