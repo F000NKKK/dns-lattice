@@ -44,9 +44,9 @@ const MIN_MAX_LIFETIME: Duration = Duration::from_secs(1);
 /// many clients, so the upstream can correlate them more easily than with one
 /// connection per query.
 ///
-/// Pass a configuration to [`TcpBackend::with_pool`](super::super::TcpBackend::with_pool)
+/// Pass a configuration to `TcpBackend::with_pool`
 /// (and the matching `with_pool` of the other connection-reusing backends);
-/// [`TcpBackend::pool_stats`](super::super::TcpBackend::pool_stats) reports the
+/// `TcpBackend::pool_stats` reports the
 /// resulting [`PoolStats`]. [`observability_sink`](Self::observability_sink)
 /// additionally delivers a [`PoolEvent`] when a connection opens or closes and
 /// when a query is resent.
@@ -255,7 +255,7 @@ impl PoolConfig {
 }
 
 /// A snapshot of one backend's connection-pool counters, returned by
-/// [`TcpBackend::pool_stats`](super::super::TcpBackend::pool_stats) and the matching
+/// `TcpBackend::pool_stats` and the matching
 /// method of the other connection-reusing backends.
 ///
 /// The counters are read individually with relaxed atomics, so under load the
