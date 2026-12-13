@@ -186,12 +186,11 @@ impl Nsec3NxdomainProof<'_> {
             .hash_name(self.closest_encloser, hasher, max_iterations)
             .map_err(Nsec3NxdomainError::Hash)?;
         let offset = self.query_name.label_count() - self.closest_encloser.label_count() - 1;
-        let next_name = Name(self.query_name.0[offset..].to_vec());
-        let mut labels = vec![vec![b'*']];
-        labels.extend(self.closest_encloser.0.iter().cloned());
-        let wildcard_name = Name(labels);
-        crate::message::encode_name(&wildcard_name, &mut Vec::new())
-            .map_err(|_| Nsec3NxdomainError::InvalidInput)?;
+        let next_name = self.query_name.suffix(offset);
+        let wildcard_name = Name::from_labels(
+            std::iter::once(b"*".as_slice()).chain(self.closest_encloser.labels()),
+        )
+        .map_err(|_| Nsec3NxdomainError::InvalidInput)?;
         let next_hash = next
             .hash_name(&next_name, hasher, max_iterations)
             .map_err(Nsec3NxdomainError::Hash)?;
