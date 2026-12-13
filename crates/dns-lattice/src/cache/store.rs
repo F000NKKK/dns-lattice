@@ -851,8 +851,7 @@ impl Store {
         };
         let rtype = rtype.map(type_code);
         self.remove_where(|key| {
-            key_name(key) == Some(wire)
-                && rtype.is_none_or(|code| key_type(key) == Some(code))
+            key_name(key) == Some(wire) && rtype.is_none_or(|code| key_type(key) == Some(code))
         })
     }
 
