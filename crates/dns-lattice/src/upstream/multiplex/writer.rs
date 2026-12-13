@@ -1,9 +1,6 @@
 //! Pipelined DNS writer with a caller-provided clock and timer.
 
-use std::{
-    sync::Arc,
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use async_lattice::{
     io as lattice_io,
@@ -102,7 +99,13 @@ mod tests {
         }
 
         fn sleep_until(&self, _: Instant) -> impl Future<Output = ()> + Send + '_ {
-            std::future::poll_fn(|_| if self.fire { Poll::Ready(()) } else { Poll::Pending })
+            std::future::poll_fn(|_| {
+                if self.fire {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
         }
     }
 

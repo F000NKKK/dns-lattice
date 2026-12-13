@@ -222,11 +222,17 @@ impl<K: Connector> Pool<K> {
     /// prefers a connection that has not answered a query yet, opening one
     /// when the pool has room, so the retry does not land on another
     /// possibly stale connection.
-    pub(crate) async fn acquire_fresh(&self, deadline: impl Into<Instant> + Send) -> Result<Lease<K>> {
+    pub(crate) async fn acquire_fresh(
+        &self,
+        deadline: impl Into<Instant> + Send,
+    ) -> Result<Lease<K>> {
         self.acquire_inner(deadline.into(), true).await
     }
 
     async fn acquire_inner(&self, deadline: Instant, fresh: bool) -> Result<Lease<K>> {
+        if LegacyClock.now() >= deadline {
+            return Err(Error::Timeout);
+        }
         let shared = &self.shared;
         let mut queued = false;
         let permit = match shared.admission.try_acquire_owned() {

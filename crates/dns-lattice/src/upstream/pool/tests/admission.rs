@@ -45,7 +45,7 @@ async fn admission_times_out_at_the_deadline() {
     let pool = pool_with(config(1, 1), &fake);
     let held = pool.acquire(deadline()).await.unwrap();
     let err = pool
-        .acquire(Instant::now() + Duration::from_secs(5))
+        .acquire(LegacyClock.now() + Duration::from_secs(5))
         .await
         .err()
         .unwrap();
@@ -75,7 +75,7 @@ async fn capacity_is_never_exceeded_at_the_clamps() {
     assert_eq!(fake.connects(), 4);
     assert_eq!(permits(&pool), 0);
     let err = pool
-        .acquire(Instant::now() + Duration::from_secs(1))
+        .acquire(LegacyClock.now() + Duration::from_secs(1))
         .await
         .err()
         .unwrap();
@@ -148,7 +148,7 @@ async fn connect_wait_respects_the_deadline_and_the_connect_survives() {
     let fake = Fake::gated();
     let pool = pool_with(config(1, 4), &fake);
     let err = pool
-        .acquire(Instant::now() + Duration::from_secs(2))
+        .acquire(LegacyClock.now() + Duration::from_secs(2))
         .await
         .err()
         .unwrap();
@@ -301,7 +301,7 @@ async fn one_in_flight_per_connection_opens_up_to_the_connection_limit() {
     assert_eq!(pool.stats().connections_open(), 3);
     assert_eq!(fake.connects(), 3);
     let err = pool
-        .acquire(Instant::now() + Duration::from_secs(1))
+        .acquire(LegacyClock.now() + Duration::from_secs(1))
         .await
         .err()
         .unwrap();
@@ -398,4 +398,22 @@ async fn retry_and_unsolicited_counters() {
     lock(&fake.hooks)[0].record_unsolicited();
     assert_eq!(pool.stats().retries(), 2);
     assert_eq!(pool.stats().unsolicited(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_deadlines_do_not_start_connect_or_consume_permit() {
+    let fake = Fake::new();
+    let pool = pool_with(config(1, 1), &fake);
+    assert!(matches!(
+        pool.acquire(LegacyClock.now()).await,
+        Err(Error::Timeout)
+    ));
+    assert!(matches!(
+        pool.acquire_fresh(tokio::time::Instant::now()).await,
+        Err(Error::Timeout)
+    ));
+    settle().await;
+    assert_eq!(fake.connects(), 0);
+    assert_eq!(permits(&pool), 1);
+    assert_eq!(pool.stats().in_flight(), 0);
 }
