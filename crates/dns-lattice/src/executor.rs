@@ -87,7 +87,7 @@ impl TaskSpawner for TokioSpawner {
 #[cfg(feature = "tokio-runtime")]
 impl async_lattice::runtime::timer::Clock for TokioSpawner {
     fn now(&self) -> std::time::Instant {
-        legacy_timer::LegacyClock.now()
+        async_lattice::runtime::timer::Clock::now(&legacy_timer::LegacyClock)
     }
 
     fn sleep_until(

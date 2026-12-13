@@ -255,7 +255,13 @@ enum Pick {
 /// are closed and reported after the lock is released.
 type Closing<C> = Vec<(Arc<C>, PoolCloseReason)>;
 
-struct Shared<K: Connector, R: Clock + TaskSpawner + 'static> {
+/// Scheduler and matching clock for pool-owned background work.
+/// Task handles must remain valid in independently scheduled tasks.
+pub(crate) trait PoolRuntime: Clock + TaskSpawner<Handle: 'static> + 'static {}
+
+impl<R: Clock + TaskSpawner<Handle: 'static> + 'static> PoolRuntime for R {}
+
+struct Shared<K: Connector, R: PoolRuntime> {
     config: PoolConfig,
     observer: PoolObserver,
     drain_grace: Duration,
@@ -275,7 +281,7 @@ fn after(instant: Instant, duration: Duration) -> Option<Instant> {
     instant.checked_add(duration)
 }
 
-impl<K: Connector, R: Clock + TaskSpawner + 'static> Shared<K, R> {
+impl<K: Connector, R: PoolRuntime> Shared<K, R> {
     fn retire(
         &self,
         st: &mut State<K::Conn, R::Handle>,
@@ -519,7 +525,7 @@ impl<K: Connector, R: Clock + TaskSpawner + 'static> Shared<K, R> {
     }
 }
 
-impl<K: Connector, R: Clock + TaskSpawner + 'static> Drop for Shared<K, R> {
+impl<K: Connector, R: PoolRuntime> Drop for Shared<K, R> {
     fn drop(&mut self) {
         let st = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
         for entry in st.entries.drain(..) {
@@ -531,13 +537,13 @@ impl<K: Connector, R: Clock + TaskSpawner + 'static> Drop for Shared<K, R> {
 
 /// Publishes a failure for a connect task that is dropped before it
 /// reports, so waiters are never stranded and the slot is freed.
-struct ConnectGuard<K: Connector, R: Clock + TaskSpawner + 'static> {
+struct ConnectGuard<K: Connector, R: PoolRuntime> {
     shared: Weak<Shared<K, R>>,
     epoch: u64,
     armed: bool,
 }
 
-impl<K: Connector, R: Clock + TaskSpawner + 'static> Drop for ConnectGuard<K, R> {
+impl<K: Connector, R: PoolRuntime> Drop for ConnectGuard<K, R> {
     fn drop(&mut self) {
         if self.armed
             && let Some(shared) = self.shared.upgrade()
@@ -553,7 +559,7 @@ impl<K: Connector, R: Clock + TaskSpawner + 'static> Drop for ConnectGuard<K, R>
     }
 }
 
-async fn run_connect<K: Connector, R: Clock + TaskSpawner + 'static>(
+async fn run_connect<K: Connector, R: PoolRuntime>(
     shared: Weak<Shared<K, R>>,
     connector: Arc<K>,
     epoch: u64,
@@ -583,7 +589,7 @@ async fn run_connect<K: Connector, R: Clock + TaskSpawner + 'static>(
     }
 }
 
-async fn run_janitor<K: Connector, R: Clock + TaskSpawner + 'static>(
+async fn run_janitor<K: Connector, R: PoolRuntime>(
     shared: Weak<Shared<K, R>>,
     wake: Arc<ChangeSignal>,
     runtime: Arc<R>,

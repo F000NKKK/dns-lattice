@@ -9,11 +9,11 @@ use async_lattice::runtime::{
 };
 use dns_lattice_core::{Error, Result};
 use async_lattice::runtime::timer::{Clock, timeout_at};
-use crate::executor::{TaskSpawner, TokioSpawner};
+use crate::executor::TokioSpawner;
 
 use super::{
     CONSECUTIVE_TIMEOUT_LIMIT, CloseReason, ConnectSignal, Connector, Counters, Pick, PoolConfig,
-    PoolObserver, PoolStats, Shared, State, after, lock,
+    PoolObserver, PoolRuntime, PoolStats, Shared, State, after, lock,
 };
 
 /// One admitted query on one pooled connection.
@@ -22,7 +22,7 @@ use super::{
 /// connection. Dropping it, including when the owning future is cancelled,
 /// releases both and records the connection's activity. A lease never
 /// outlives the pool it came from by more than the `Arc` it holds.
-pub(crate) struct Lease<K: Connector, R: Clock + TaskSpawner + 'static = TokioSpawner> {
+pub(crate) struct Lease<K: Connector, R: PoolRuntime = TokioSpawner> {
     shared: Arc<Shared<K, R>>,
     entry_id: u64,
     conn: Arc<K::Conn>,
@@ -35,7 +35,7 @@ pub(crate) struct Lease<K: Connector, R: Clock + TaskSpawner + 'static = TokioSp
     _permit: OwnedPermit,
 }
 
-impl<K: Connector, R: Clock + TaskSpawner + 'static> Lease<K, R> {
+impl<K: Connector, R: PoolRuntime> Lease<K, R> {
     /// The leased connection.
     pub(crate) fn conn(&self) -> &Arc<K::Conn> {
         &self.conn
@@ -97,7 +97,7 @@ impl<K: Connector, R: Clock + TaskSpawner + 'static> Lease<K, R> {
     }
 }
 
-impl<K: Connector, R: Clock + TaskSpawner + 'static> Drop for Lease<K, R> {
+impl<K: Connector, R: PoolRuntime> Drop for Lease<K, R> {
     fn drop(&mut self) {
         let shared = &self.shared;
         let now = shared.runtime.now();
@@ -137,7 +137,7 @@ impl<K: Connector, R: Clock + TaskSpawner + 'static> Drop for Lease<K, R> {
 /// The pool is the owner of every task and connection it creates; dropping it
 /// aborts the tasks and closes the connections. Methods that may start a
 /// task use the supplied runtime.
-pub(crate) struct Pool<K: Connector, R: Clock + TaskSpawner + 'static = TokioSpawner> {
+pub(crate) struct Pool<K: Connector, R: PoolRuntime = TokioSpawner> {
     pub(super) shared: Arc<Shared<K, R>>,
 }
 
@@ -155,11 +155,18 @@ impl<K: Connector> Pool<K, TokioSpawner> {
         transport: &'static str,
         server: &str,
     ) -> Self {
-        Self::with_runtime(config, connector, drain_grace, transport, server, Arc::new(TokioSpawner))
+        Self::with_runtime(
+            config,
+            connector,
+            drain_grace,
+            transport,
+            server,
+            Arc::new(TokioSpawner),
+        )
     }
 }
 
-impl<K: Connector, R: Clock + TaskSpawner + 'static> Pool<K, R> {
+impl<K: Connector, R: PoolRuntime> Pool<K, R> {
     /// Creates a pool with an explicit scheduler and clock.
     pub(crate) fn with_runtime(
         config: PoolConfig,
@@ -229,7 +236,10 @@ impl<K: Connector, R: Clock + TaskSpawner + 'static> Pool<K, R> {
     /// it holds, and a connect it started keeps running for the callers
     /// waiting on it. A connect failure is returned to every caller that was
     /// waiting for it.
-    pub(crate) async fn acquire(&self, deadline: impl Into<Instant> + Send) -> Result<Lease<K, R>> {
+    pub(crate) async fn acquire(
+        &self,
+        deadline: impl Into<Instant> + Send,
+    ) -> Result<Lease<K, R>> {
         self.acquire_inner(deadline.into(), false).await
     }
 
@@ -255,7 +265,11 @@ impl<K: Connector, R: Clock + TaskSpawner + 'static> Pool<K, R> {
             Err(TryAcquireError::NoPermits) => {
                 queued = true;
                 Counters::bump(&shared.counters.queued);
-                match timeout_at(shared.runtime.as_ref(), deadline, shared.admission.acquire_owned())
+                match timeout_at(
+                    shared.runtime.as_ref(),
+                    deadline,
+                    shared.admission.acquire_owned(),
+                )
                     .await
                     .into_result()
                 {
