@@ -1,12 +1,11 @@
 //! DNS wire-ID reservation and bounded cancelled-query tombstones.
+//!
+//! The table owns no timers or tasks. Callers supply timestamps; the legacy
+//! Tokio transport can convert its clock instants at the API boundary.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
-use std::time::Duration;
-
-use tokio::time::Instant;
-
-use super::after;
+use std::time::{Duration, Instant};
 
 /// Largest number of slots a [`PendingTable`] can address (the wire id is
 /// 16 bits wide, and one id is always left free so allocation terminates).
@@ -107,7 +106,8 @@ impl<T> PendingTable<T> {
     }
 
     /// Drops the tombstones that expired at or before `now`.
-    pub(crate) fn sweep(&mut self, now: Instant) {
+    pub(crate) fn sweep(&mut self, now: impl Into<Instant>) {
+        let now = now.into();
         while let Some(id) = self.oldest {
             let Some(Slot::Orphan(node)) = self.slots.get(&id) else {
                 unreachable!("oldest must refer to a live tombstone");
@@ -155,7 +155,7 @@ impl<T> PendingTable<T> {
     /// table is full of pending queries.
     ///
     /// The id differs from every pending and orphaned id.
-    pub(crate) fn register(&mut self, value: T, now: Instant) -> std::result::Result<u16, T> {
+    pub(crate) fn register(&mut self, value: T, now: impl Into<Instant>) -> Result<u16, T> {
         self.sweep(now);
         if self.slots.len() >= self.capacity && !self.evict_oldest_tombstone() {
             return Err(value);
@@ -175,7 +175,7 @@ impl<T> PendingTable<T> {
     /// Turns a pending query into a tombstone (it was cancelled or timed
     /// out), returning its value. `None` when `id` is not pending.
     #[cfg(test)]
-    pub(crate) fn orphan(&mut self, id: u16, now: Instant) -> Option<T> {
+    pub(crate) fn orphan(&mut self, id: u16, now: impl Into<Instant>) -> Option<T> {
         self.orphan_if(id, now, |_| true)
     }
 
@@ -185,7 +185,7 @@ impl<T> PendingTable<T> {
     pub(crate) fn orphan_if(
         &mut self,
         id: u16,
-        now: Instant,
+        now: impl Into<Instant>,
         owned: impl FnOnce(&T) -> bool,
     ) -> Option<T> {
         let slot = self.slots.get_mut(&id)?;
@@ -193,10 +193,11 @@ impl<T> PendingTable<T> {
             Slot::Pending(value) if owned(value) => {}
             _ => return None,
         }
+        let now = now.into();
         let node = Tombstone {
             prev: self.newest,
             next: None,
-            until: after(now, self.tombstone_ttl).unwrap_or(now),
+            until: now.checked_add(self.tombstone_ttl).unwrap_or(now),
         };
         let Slot::Pending(value) = std::mem::replace(slot, Slot::Orphan(node)) else {
             unreachable!("pending slot was checked");
