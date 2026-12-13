@@ -395,22 +395,8 @@ fn dispatch(shared: &ConnShared, hooks: &PoolHooks, frame: &[u8]) -> bool {
 async fn run_reader<R: AsyncRead + Unpin>(mut read: R, shared: Arc<ConnShared>, hooks: PoolHooks) {
     let mut buf: Vec<u8> = Vec::with_capacity(INITIAL_READ_BUFFER);
     loop {
-        let mut consumed = 0;
-        while let Some(rest) = buf.get(consumed..) {
-            let Some(prefix) = rest.first_chunk::<2>() else {
-                break;
-            };
-            let len = u16::from_be_bytes(*prefix) as usize;
-            let Some(frame) = rest.get(2..2 + len) else {
-                break;
-            };
-            if !dispatch(&shared, &hooks, frame) {
-                return;
-            }
-            consumed += 2 + len;
-        }
-        if consumed > 0 {
-            buf.drain(..consumed);
+        if !super::framing::visit_frames(&mut buf, |frame| dispatch(&shared, &hooks, frame)) {
+            return;
         }
         if buf.len() == buf.capacity() {
             // A complete frame never stays buffered, so a full buffer holds

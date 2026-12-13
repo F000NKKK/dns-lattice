@@ -96,15 +96,7 @@ async fn read_frame(
     payload: &mut Vec<u8>,
     timeout: Duration,
 ) -> Result<()> {
-    let deadline = frame_deadline(timeout)?;
-    let mut prefix = [0; 2];
-    stream.read_exact(&mut prefix, remaining(deadline)?).await?;
-    remaining(deadline)?;
-    payload.resize(usize::from(u16::from_be_bytes(prefix)), 0);
-    // Recompute after resizing: allocation is also inside the frame budget.
-    stream.read_exact(payload, remaining(deadline)?).await?;
-    remaining(deadline)?;
-    Ok(())
+    crate::upstream::framing::read_payload(stream, payload, frame_deadline(timeout)?).await
 }
 
 #[cfg(test)]

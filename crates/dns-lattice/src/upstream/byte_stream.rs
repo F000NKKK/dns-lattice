@@ -237,14 +237,7 @@ async fn exchange(
         .write_all(frame, remaining()?)
         .await
         .map_err(ExchangeError::Io)?;
-    let mut length_bytes = [0; 2];
-    stream
-        .read_exact(&mut length_bytes, remaining()?)
-        .await
-        .map_err(ExchangeError::Io)?;
-    response_buffer.resize(usize::from(u16::from_be_bytes(length_bytes)), 0);
-    stream
-        .read_exact(response_buffer, remaining()?)
+    super::framing::read_payload(stream, response_buffer, deadline)
         .await
         .map_err(ExchangeError::Io)?;
     let response = decode_upstream_response(response_buffer).map_err(ExchangeError::Response)?;

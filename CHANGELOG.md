@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Inbound and outbound runtime-neutral DNS streams share a deadline-aware
+  frame payload reader. The legacy pipelined transport uses a shared
+  incremental frame visitor that handles fragmented and coalesced frames
+  without per-frame allocations. Tests cover arbitrary chunk boundaries,
+  maximum wire lengths and incomplete frames without a runtime.
+
 - DNSSEC name construction now uses the checked packed-label model for
   DNAME synthesis, NSEC/NSEC3 denial proofs and wildcard names, preserving
   arbitrary wire label bytes and the 255-byte name limit.
