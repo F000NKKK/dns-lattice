@@ -200,9 +200,7 @@ mod tests {
         }
         {
             let mut streams = pool.streams.lock().unwrap();
-            let expired = Instant::now()
-                .checked_sub(Duration::from_secs(60))
-                .unwrap();
+            let expired = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
             streams[0].since = expired;
             streams[2].since = expired;
         }
@@ -247,9 +245,8 @@ mod tests {
         };
 
         pool.put(probe());
-        pool.streams.lock().unwrap()[0].since = Instant::now()
-            .checked_sub(Duration::from_secs(60))
-            .unwrap();
+        pool.streams.lock().unwrap()[0].since =
+            Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
         pool.put(probe());
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         assert_eq!(pool.streams.lock().unwrap().len(), 1);
@@ -273,9 +270,7 @@ mod tests {
         pool.put(connection);
         let mut connection = pool.take().unwrap();
         assert_eq!(connection.opened_at, opened_at);
-        connection.opened_at = Instant::now()
-            .checked_sub(Duration::from_secs(60))
-            .unwrap();
+        connection.opened_at = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
         pool.put(connection);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         assert!(pool.take().is_none());
@@ -291,9 +286,8 @@ mod tests {
             pool: Arc::downgrade(&pool),
             drops: drops.clone(),
         })));
-        pool.streams.lock().unwrap()[0].connection.opened_at = Instant::now()
-            .checked_sub(Duration::from_secs(60))
-            .unwrap();
+        pool.streams.lock().unwrap()[0].connection.opened_at =
+            Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
         assert!(pool.take().is_none());
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
@@ -335,9 +329,8 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
 
         // Expire the idle entry deterministically, without sleeping.
-        pool.streams.lock().unwrap()[0].since = Instant::now()
-            .checked_sub(Duration::from_secs(60))
-            .unwrap();
+        pool.streams.lock().unwrap()[0].since =
+            Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
         assert!(pool.take().is_none());
         assert_eq!(drops.load(Ordering::SeqCst), 2);
     }
