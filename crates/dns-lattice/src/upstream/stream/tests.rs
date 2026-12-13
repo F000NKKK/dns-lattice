@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dns_lattice_model::{Class, Header, Name, Question, Rcode, RecordType};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -8,132 +8,6 @@ use tokio::time::{advance, sleep};
 use super::super::pool::recorder::Recorder;
 use super::*;
 use crate::observability::{ObservabilitySink, PoolCloseReason, PoolEvent};
-
-#[test]
-fn closing_a_stream_wakes_all_live_listeners_without_tokio() {
-    use std::task::{Context, Poll, Waker};
-
-    let shared = ConnShared {
-        state: Mutex::new(ConnState {
-            table: PendingTable::new(1, Duration::from_secs(1)),
-            closed: false,
-            slack: 0,
-            slack_cap: 0,
-        }),
-        dead: AtomicBool::new(false),
-        peer_closed: AtomicBool::new(false),
-        answered: AtomicBool::new(false),
-        next_serial: AtomicU64::new(0),
-        closed: Completion::new(),
-    };
-    let mut first = Box::pin(shared.wait_closed());
-    let mut cancelled = Box::pin(shared.wait_closed());
-    let mut context = Context::from_waker(Waker::noop());
-    assert!(matches!(first.as_mut().poll(&mut context), Poll::Pending));
-    assert!(matches!(
-        cancelled.as_mut().poll(&mut context),
-        Poll::Pending
-    ));
-    drop(cancelled);
-    shared.fail(&Failure::closed("test"));
-    async_io::block_on(first);
-    async_io::block_on(shared.wait_closed());
-}
-
-#[test]
-fn stream_failure_delivers_pending_query_without_tokio() {
-    use std::task::{Context, Poll, Waker};
-
-    let (tx, rx) = oneshot::channel();
-    let mut table = PendingTable::new(1, Duration::from_secs(1));
-    assert!(
-        table
-            .register(Waiter { serial: 0, tx }, Instant::now())
-            .is_ok()
-    );
-    let shared = ConnShared {
-        state: Mutex::new(ConnState {
-            table,
-            closed: false,
-            slack: 0,
-            slack_cap: 0,
-        }),
-        dead: AtomicBool::new(false),
-        peer_closed: AtomicBool::new(false),
-        answered: AtomicBool::new(false),
-        next_serial: AtomicU64::new(0),
-        closed: Completion::new(),
-    };
-    let mut rx = Box::pin(rx);
-    let mut context = Context::from_waker(Waker::noop());
-    assert!(matches!(rx.as_mut().poll(&mut context), Poll::Pending));
-    shared.fail(&Failure::closed("connection lost"));
-    assert!(
-        matches!(async_io::block_on(rx), Ok(Err(Failure { error: Error::Transport(message), connection_level: true })) if message == "connection lost")
-    );
-}
-
-#[test]
-fn cancelled_waiter_wakes_its_receiver_outside_connection_lock() {
-    use std::sync::Weak;
-    use std::task::{Context, Poll, Wake, Waker};
-
-    struct LockProbe {
-        shared: Weak<ConnShared>,
-        unlocked: AtomicBool,
-    }
-    impl Wake for LockProbe {
-        fn wake(self: Arc<Self>) {
-            let shared = self.shared.upgrade().unwrap();
-            self.unlocked
-                .store(shared.state.try_lock().is_ok(), Ordering::Release);
-        }
-    }
-
-    let (tx, rx) = oneshot::channel();
-    let mut table = PendingTable::with_start(1, Duration::from_secs(5), 0);
-    let id = table
-        .register(Waiter { serial: 0, tx }, Instant::now())
-        .ok()
-        .unwrap();
-    let shared = Arc::new(ConnShared {
-        state: Mutex::new(ConnState {
-            table,
-            closed: false,
-            slack: 0,
-            slack_cap: 1,
-        }),
-        dead: AtomicBool::new(false),
-        peer_closed: AtomicBool::new(false),
-        answered: AtomicBool::new(false),
-        next_serial: AtomicU64::new(1),
-        closed: Completion::new(),
-    });
-    let probe = Arc::new(LockProbe {
-        shared: Arc::downgrade(&shared),
-        unlocked: AtomicBool::new(false),
-    });
-    let waker = Waker::from(Arc::clone(&probe));
-    let mut rx = std::pin::pin!(rx);
-    assert!(matches!(
-        rx.as_mut().poll(&mut Context::from_waker(&waker)),
-        Poll::Pending
-    ));
-
-    drop(PendingGuard {
-        shared: Arc::clone(&shared),
-        id,
-        serial: 0,
-        armed: true,
-    });
-
-    assert!(probe.unlocked.load(Ordering::Acquire));
-    assert!(matches!(
-        rx.as_mut().poll(&mut Context::from_waker(&waker)),
-        Poll::Ready(Err(_))
-    ));
-    assert_eq!(lock(&shared.state).slack, 1);
-}
 
 // ---- wire helpers ---------------------------------------------------------
 
@@ -641,19 +515,8 @@ async fn shared_fifo_writer_drains_owned_frames_in_order() {
     sender.try_send(vec![0, 1, 10]).unwrap();
     drop(sender);
 
-    let shared = Arc::new(ConnShared {
-        state: Mutex::new(ConnState {
-            table: PendingTable::new(3, Duration::from_secs(1)),
-            closed: false,
-            slack: 0,
-            slack_cap: 0,
-        }),
-        dead: AtomicBool::new(false),
-        peer_closed: AtomicBool::new(false),
-        answered: AtomicBool::new(false),
-        next_serial: AtomicU64::new(0),
-        closed: Completion::new(),
-    });
+    let (core, _unused_queue) = Connection::new(3, Duration::from_secs(1));
+    let shared = Arc::clone(&core.shared);
     let (writer, mut reader) = tokio::io::duplex(64);
     run_writer(Writer(writer), queue, shared, Duration::from_secs(1)).await;
     let mut received = Vec::new();

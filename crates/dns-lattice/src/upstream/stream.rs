@@ -11,9 +11,9 @@
 //!
 //! 1. The caller encodes its query directly into a frame and asks the pool
 //!    for a lease. Only a permitted retry encodes another frame.
-//! 2. Registration is one synchronous step under the connection's lock: the
+//! 2. Registration reserves a wire ID under the connection's lock: the
 //!    connection picks a wire id that no pending or cancelled query uses,
-//!    records the caller's waiter under it and queues the complete frame for
+//!    records the caller's waiter under it, then queues the complete frame for
 //!    the writer. The caller's own message id is never sent; it is restored on
 //!    the answer. Nothing is half written by a caller, because only the
 //!    writer task touches the socket, so a caller dropped at any `.await`
@@ -31,7 +31,7 @@
 //! - A frame whose id matches nothing is dropped and counted. A late answer to
 //!   a cancelled query is *not* unsolicited (the orphan recognises it), but one
 //!   whose orphan was evicted or never existed is. The connection is closed
-//!   after more than [`UNSOLICITED_LIMIT`] unsolicited frames in a row: the
+//!   after more than 16 unsolicited frames in a row: the
 //!   allowance is refilled by every frame that answers a pending query, and
 //!   grows by one for every query that was cancelled or timed out (its late
 //!   answer may legitimately arrive after its orphan was evicted), so a
@@ -62,35 +62,27 @@
 #![deny(clippy::await_holding_lock)]
 
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_lattice::{
     io as lattice_io,
-    runtime::{completion::Completion, fifo, oneshot},
+    runtime::fifo,
 };
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, Opcode};
 use tokio::io::{AsyncRead, AsyncWrite};
 use crate::executor::legacy_timer::{Instant, timeout, timeout_at};
 
-use super::pool::{
-    AbortOnDrop, Connector, PendingTable, Pool, PoolConfig, PoolHooks, PoolStats, Taken,
-};
+use super::pool::{AbortOnDrop, Connector, Pool, PoolConfig, PoolHooks, PoolStats};
+use super::multiplex::{ConnShared, Connection, Failure, Submitted, run_reader};
+#[cfg(test)]
+use super::multiplex::set_wire_id;
 use super::{IdCheck, encode_frame, validate_response};
 
 mod io_adapter;
 use io_adapter::{Reader, Writer};
 
-/// The most bytes one length-prefixed frame can occupy: the 2-byte prefix and
-/// a 65 535-byte message.
-const MAX_FRAME_LEN: usize = 2 + u16::MAX as usize;
-/// The first read buffer size; it grows up to [`MAX_FRAME_LEN`] only when a
-/// frame needs it.
-const INITIAL_READ_BUFFER: usize = 2048;
-/// Unsolicited frames in a row a connection tolerates before it is closed.
-const UNSOLICITED_LIMIT: u32 = 16;
 /// Most frames the writer coalesces into one `write_all`.
 const WRITE_BATCH: usize = 64;
 
@@ -105,338 +97,38 @@ pub(crate) trait StreamOpen: Send + Sync + 'static {
     fn open(&self) -> impl Future<Output = Result<Self::Stream>> + Send;
 }
 
-/// Why a query on a connection failed, and whether the connection did.
-#[derive(Debug, Clone)]
-struct Failure {
-    error: Error,
-    /// The connection itself is gone (closed, reset, unwritable), so a
-    /// different connection may succeed. Not set for timeouts, validation
-    /// mismatches and undecodable answers.
-    connection_level: bool,
-}
-
-impl Failure {
-    fn closed(reason: impl Into<String>) -> Self {
-        Failure {
-            error: Error::Transport(reason.into()),
-            connection_level: true,
-        }
-    }
-
-    fn terminal(error: Error) -> Self {
-        Failure {
-            error,
-            connection_level: false,
-        }
-    }
-}
-
-/// A caller waiting for the answer to one wire id.
-struct Waiter {
-    /// Tells this query from a later one that was handed the same id.
-    serial: u64,
-    tx: oneshot::Sender<std::result::Result<Message, Failure>>,
-}
-
-struct ConnState {
-    table: PendingTable<Waiter>,
-    closed: bool,
-    /// How many more unsolicited frames the connection tolerates.
-    slack: u32,
-    slack_cap: u32,
-}
-
-/// The part of a connection its tasks and callers share. It holds no task
-/// handle and no reference to the pool, so there is no reference cycle.
-struct ConnShared {
-    state: Mutex<ConnState>,
-    /// The connection can no longer carry queries.
-    dead: AtomicBool,
-    /// The upstream ended the connection (end of stream or reset), as opposed
-    /// to a local or protocol failure. Only read to label pool events.
-    peer_closed: AtomicBool,
-    /// At least one query received its answer here.
-    answered: AtomicBool,
-    next_serial: AtomicU64,
-    closed: Completion<()>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl ConnShared {
-    /// Ends the connection: no new query is accepted, the tasks stop, and
-    /// every waiter receives `failure`. Only the first call has an effect.
-    fn fail(&self, failure: &Failure) {
-        let waiters = {
-            let mut st = lock(&self.state);
-            if st.closed {
-                return;
-            }
-            st.closed = true;
-            st.table.drain_pending()
-        };
-        self.dead.store(true, Ordering::Release);
-        let _ = self.closed.complete(());
-        for waiter in waiters {
-            let _ = waiter.tx.send(Err(failure.clone()));
-        }
-    }
-
-    fn is_dead(&self) -> bool {
-        self.dead.load(Ordering::Acquire)
-    }
-
-    async fn wait_closed(&self) {
-        if !self.is_dead() {
-            self.closed.wait().await;
-        }
-    }
-}
-
-/// One pooled stream connection: its shared state, the queue to its writer
-/// and the two tasks (aborted when the connection is dropped).
+/// A pooled connection using the legacy scheduler and the shared engine.
 pub(crate) struct StreamConn {
-    shared: Arc<ConnShared>,
-    frames: fifo::Sender<Vec<u8>>,
+    core: Connection,
     reader: AbortOnDrop,
     writer: AbortOnDrop,
 }
 
-/// A registered query: its answer channel and the guard that cancels it.
-struct Submitted {
-    rx: oneshot::Receiver<std::result::Result<Message, Failure>>,
-    guard: PendingGuard,
-}
-
-/// Turns a query that is abandoned before its answer arrives into an orphan,
-/// so its wire id stays reserved and a late answer cannot reach a newer query.
-struct PendingGuard {
-    shared: Arc<ConnShared>,
-    id: u16,
-    serial: u64,
-    armed: bool,
-}
-
-impl PendingGuard {
-    /// The waiter is gone (answered or failed): nothing left to cancel.
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for PendingGuard {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let mut st = lock(&self.shared.state);
-        let serial = self.serial;
-        let orphaned = st
-            .table
-            .orphan_if(self.id, Instant::now(), |w| w.serial == serial);
-        if orphaned.is_some() {
-            // Its answer may still arrive after the orphan was evicted, so
-            // the connection earns one more tolerated unsolicited frame.
-            st.slack = st.slack.saturating_add(1).min(st.slack_cap);
-        }
-        // Dropping the answer sender may wake foreign code.
-        drop(st);
-        drop(orphaned);
-    }
-}
-
-fn set_wire_id(frame: &mut [u8], id: u16) {
-    // All frames come from the shared encoder and contain a DNS header.
-    frame[2..4].copy_from_slice(&id.to_be_bytes());
-}
-
 impl StreamConn {
-    /// Splits `stream` and starts the reader and writer tasks. Must run
-    /// inside a Tokio runtime.
     fn spawn<S>(stream: S, hooks: PoolHooks, max_in_flight: usize, read_timeout: Duration) -> Self
     where
         S: AsyncRead + AsyncWrite + Send + 'static,
     {
         let (read_half, write_half) = tokio::io::split(stream);
-        let (frames, queue) = fifo::bounded(max_in_flight.max(1));
-        let shared = Arc::new(ConnShared {
-            state: Mutex::new(ConnState {
-                table: PendingTable::new(max_in_flight, read_timeout),
-                closed: false,
-                slack: UNSOLICITED_LIMIT,
-                slack_cap: UNSOLICITED_LIMIT.saturating_add(max_in_flight as u32),
-            }),
-            dead: AtomicBool::new(false),
-            peer_closed: AtomicBool::new(false),
-            answered: AtomicBool::new(false),
-            next_serial: AtomicU64::new(0),
-            closed: Completion::new(),
-        });
-        let reader = AbortOnDrop::spawn(run_reader(Reader(read_half), Arc::clone(&shared), hooks));
+        let (core, queue) = Connection::new(max_in_flight, read_timeout);
+        let reader = AbortOnDrop::spawn(run_reader(
+            Reader(read_half),
+            Arc::clone(&core.shared),
+            move || hooks.record_unsolicited(),
+        ));
         let writer = AbortOnDrop::spawn(run_writer(
             Writer(write_half),
             queue,
-            Arc::clone(&shared),
+            Arc::clone(&core.shared),
             read_timeout,
         ));
-        StreamConn {
-            shared,
-            frames,
-            reader,
-            writer,
-        }
+        Self { core, reader, writer }
     }
 
-    /// Registers a query and queues its frame, synchronously.
-    fn submit(&self, mut frame: Vec<u8>) -> std::result::Result<Submitted, Failure> {
-        let shared = &self.shared;
-        let (tx, rx) = oneshot::channel();
-        let serial = shared.next_serial.fetch_add(1, Ordering::Relaxed);
-        let mut st = lock(&shared.state);
-        if st.closed {
-            return Err(Failure::closed("upstream connection is closed"));
-        }
-        let id = match st.table.register(Waiter { serial, tx }, Instant::now()) {
-            Ok(id) => id,
-            Err(waiter) => {
-                drop(st);
-                drop(waiter);
-                return Err(Failure::terminal(Error::Transport(
-                    "upstream connection has no free query slot".to_string(),
-                )));
-            }
-        };
-        // Sending can wake the writer. Do not invoke that waker while
-        // holding the pending-table mutex. A concurrent close drains this
-        // registered waiter, and the writer prioritizes its close signal.
-        drop(st);
-        set_wire_id(&mut frame, id);
-        if self.frames.try_send(frame).is_err() {
-            // Fail the whole connection, including the registered waiter.
-            // No ID-specific removal that could affect a newer registration.
-            let failure = Failure::closed("upstream connection cannot take more writes");
-            shared.fail(&failure);
-            return Err(failure);
-        }
-        Ok(Submitted {
-            rx,
-            guard: PendingGuard {
-                shared: Arc::clone(shared),
-                id,
-                serial,
-                armed: true,
-            },
-        })
-    }
-
-    /// Whether the connection has delivered at least one answer.
-    fn has_answered(&self) -> bool {
-        self.shared.answered.load(Ordering::Acquire)
-    }
-
-    /// Ends the connection and its tasks, failing every waiter.
     fn shutdown(&self) {
-        self.shared
-            .fail(&Failure::closed("upstream connection was closed"));
+        self.core.shutdown();
         self.reader.abort();
         self.writer.abort();
-    }
-}
-
-/// Tells one frame what to do. Returns `false` when the connection ended.
-fn dispatch(shared: &ConnShared, hooks: &PoolHooks, frame: &[u8]) -> bool {
-    let taken = {
-        let mut st = lock(&shared.state);
-        let Some(taken) = st.table.take_response(frame) else {
-            // A short frame cannot identify the query that caused it.
-            drop(st);
-            shared.fail(&Failure::closed("upstream sent an undecodable response"));
-            return false;
-        };
-        match &taken {
-            Taken::Pending(_) => st.slack = st.slack.max(UNSOLICITED_LIMIT),
-            Taken::Orphaned => {}
-            Taken::Unknown => {
-                if st.slack == 0 {
-                    drop(st);
-                    hooks.record_unsolicited();
-                    shared.fail(&Failure::closed(
-                        "upstream sent too many unsolicited responses",
-                    ));
-                    return false;
-                }
-                st.slack -= 1;
-            }
-        }
-        taken
-    };
-    match taken {
-        Taken::Pending(waiter) => match super::decode_upstream_response(frame) {
-            Ok(message) => {
-                shared.answered.store(true, Ordering::Release);
-                let _ = waiter.tx.send(Ok(message));
-                true
-            }
-            Err(err) => {
-                // The peer sends garbage: do not trust the rest of the
-                // stream. Only the query this frame answered receives the
-                // transport error; the other queries on the connection were
-                // healthy and see a lost connection, which the retry rule
-                // and failover treat as retryable.
-                let _ = waiter.tx.send(Err(Failure::terminal(err)));
-                shared.fail(&Failure::closed("upstream sent an undecodable response"));
-                false
-            }
-        },
-        Taken::Orphaned => true,
-        Taken::Unknown => {
-            hooks.record_unsolicited();
-            true
-        }
-    }
-}
-
-async fn run_reader<R: lattice_io::AsyncRead>(mut read: R, shared: Arc<ConnShared>, hooks: PoolHooks) {
-    let mut buf: Vec<u8> = Vec::with_capacity(INITIAL_READ_BUFFER);
-    loop {
-        if !super::framing::visit_frames(&mut buf, |frame| dispatch(&shared, &hooks, frame)) {
-            return;
-        }
-        if buf.len() == buf.capacity() {
-            // A complete frame never stays buffered, so a full buffer holds
-            // part of one frame that is shorter than `MAX_FRAME_LEN`.
-            let target = (buf.capacity() * 2).clamp(INITIAL_READ_BUFFER, MAX_FRAME_LEN);
-            buf.reserve_exact(target.saturating_sub(buf.len()).max(1));
-        }
-        let read_some = async_lattice::select! {
-            () = shared.wait_closed() => return,
-            result = read.read_append(&mut buf) => result,
-        };
-        match read_some {
-            Ok(0) => {
-                let reason = if buf.is_empty() {
-                    "upstream closed the connection"
-                } else {
-                    "upstream closed the connection in the middle of a response"
-                };
-                shared.peer_closed.store(true, Ordering::Release);
-                shared.fail(&Failure::closed(reason));
-                return;
-            }
-            Ok(_) => {}
-            Err(err) => {
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
-                ) {
-                    shared.peer_closed.store(true, Ordering::Release);
-                }
-                shared.fail(&Failure::closed(err.to_string()));
-                return;
-            }
-        }
     }
 }
 
@@ -509,7 +201,7 @@ impl<O: StreamOpen> Connector for StreamConnector<O> {
     }
 
     fn is_alive(&self, conn: &StreamConn) -> bool {
-        !conn.shared.is_dead()
+        !conn.core.shared.is_dead()
     }
 
     fn close(&self, conn: &StreamConn) {
@@ -517,7 +209,7 @@ impl<O: StreamOpen> Connector for StreamConnector<O> {
     }
 
     fn peer_closed(&self, conn: &StreamConn) -> bool {
-        conn.shared.peer_closed.load(Ordering::Acquire)
+        conn.core.shared.peer_closed()
     }
 }
 
@@ -617,17 +309,17 @@ impl<O: StreamOpen> StreamPool<O> {
         // A connection failure is retried only when it plausibly is a stale
         // pooled connection and the query is safe to send again.
         let connection_failed = |failure: Failure| {
-            if failure.connection_level || conn.shared.is_dead() {
+            if failure.connection_level || conn.core.shared.is_dead() {
                 lease.mark_dead();
             }
             AttemptError {
                 retry: failure.connection_level
-                    && conn.has_answered()
+                    && conn.core.has_answered()
                     && matches!(query.header.opcode, Opcode::Query),
                 error: failure.error,
             }
         };
-        let Submitted { rx, mut guard } = match conn.submit(frame) {
+        let Submitted { rx, mut guard } = match conn.core.submit(frame, || Instant::now().into_std()) {
             Ok(submitted) => submitted,
             Err(failure) => return Err(connection_failed(failure)),
         };

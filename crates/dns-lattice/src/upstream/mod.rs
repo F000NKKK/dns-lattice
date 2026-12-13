@@ -138,6 +138,8 @@ pub(crate) mod tls_stream;
 #[cfg(feature = "tls-stream")]
 pub use tls_stream::{AsyncByteStream, RawStreamProvider, TlsStreamProvider};
 
+#[cfg(any(test, feature = "tokio-runtime"))]
+mod multiplex;
 #[cfg(feature = "tokio-runtime")]
 mod stream;
 #[cfg(feature = "tokio-runtime")]

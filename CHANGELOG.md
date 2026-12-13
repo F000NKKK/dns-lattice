@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Extracted the pipelined request registry, cancellation and response reader
+  into a runtime-neutral module with an explicit cancellation clock. Legacy
+  TCP/DoT reuses that module. Tests exercise fragmented, reordered responses
+  without starting Tokio, including the no-default-features test build.
+
 - Pipelined TCP/DoT read and write loops now use Async Lattice's typed
   borrowed-buffer I/O contracts. The Tokio bridge retains direct buffer
   append and delegates partial-write handling to the shared implementation.
