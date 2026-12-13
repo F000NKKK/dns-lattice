@@ -28,10 +28,10 @@ impl DnameTarget {
     /// truncation, trailing bytes after the name, an oversized total name, or
     /// a name with an empty interior label other than the root terminator.
     pub(crate) fn parse(data: &[u8]) -> Option<Self> {
-        if data.len() > usize::from(u16::MAX) {
+        if data.len() > 255 {
             return None;
         }
-        let mut labels: Vec<Vec<u8>> = Vec::new();
+        let mut labels = Vec::new();
         let mut total = 1usize;
         let mut cursor = 0usize;
         loop {
@@ -48,12 +48,14 @@ impl DnameTarget {
             if total > 255 {
                 return None;
             }
-            labels.push(label.to_vec());
+            labels.push(label);
             cursor += length;
         }
         if cursor != data.len() {
             return None;
         }
-        Some(Self { name: Name(labels) })
+        Some(Self {
+            name: Name::from_labels(labels).ok()?,
+        })
     }
 }
