@@ -1984,7 +1984,9 @@ mod tests {
     fn disabled_observability_does_not_build_events() {
         let resolver = Resolver::builder(SplitDnsPolicy::builder().build()).build();
         resolver.inner.emit(|| panic!("no observation sink"));
-        resolver.inner.emit_cache(|| panic!("no cache observation sink"));
+        resolver
+            .inner
+            .emit_cache(|| panic!("no cache observation sink"));
     }
 
     /// A minimal test-only fake [`UpstreamBackend`] that always returns a
