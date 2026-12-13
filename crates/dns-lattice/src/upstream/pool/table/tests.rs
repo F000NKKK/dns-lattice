@@ -6,8 +6,8 @@ fn table(capacity: usize, start: u16) -> PendingTable<&'static str> {
     PendingTable::with_start(capacity, Duration::from_secs(5), start)
 }
 
-#[tokio::test(start_paused = true)]
-async fn ids_are_unique_and_sequential_from_the_start() {
+#[test]
+fn ids_are_unique_and_sequential_from_the_start() {
     let mut t = table(8, 100);
     let now = Instant::now();
     let ids: Vec<u16> = (0..8).map(|_| t.register("q", now).unwrap()).collect();
@@ -16,8 +16,8 @@ async fn ids_are_unique_and_sequential_from_the_start() {
     assert_eq!(t.pending_len(), 8);
 }
 
-#[tokio::test(start_paused = true)]
-async fn random_start_stays_inside_the_id_space_and_allocates_unique_ids() {
+#[test]
+fn random_start_stays_inside_the_id_space_and_allocates_unique_ids() {
     for _ in 0..16 {
         let mut t = PendingTable::new(64, Duration::from_secs(5));
         let now = Instant::now();
@@ -27,8 +27,8 @@ async fn random_start_stays_inside_the_id_space_and_allocates_unique_ids() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn ids_wrap_around_and_skip_reserved_ids() {
+#[test]
+fn ids_wrap_around_and_skip_reserved_ids() {
     let mut t = table(4, u16::MAX - 1);
     let now = Instant::now();
     assert_eq!(t.register("a", now), Ok(u16::MAX - 1));
@@ -42,8 +42,8 @@ async fn ids_wrap_around_and_skip_reserved_ids() {
     assert_eq!(t.register("f", now), Ok(u16::MAX));
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_full_table_refuses_new_queries_and_gives_the_value_back() {
+#[test]
+fn a_full_table_refuses_new_queries_and_gives_the_value_back() {
     let mut t = table(2, 0);
     let now = Instant::now();
     t.register("a", now).unwrap();
@@ -52,8 +52,8 @@ async fn a_full_table_refuses_new_queries_and_gives_the_value_back() {
     assert_eq!(t.len(), 2);
 }
 
-#[tokio::test(start_paused = true)]
-async fn orphan_if_leaves_a_slot_that_the_caller_does_not_own() {
+#[test]
+fn orphan_if_leaves_a_slot_that_the_caller_does_not_own() {
     let mut t = table(8, 10);
     let now = Instant::now();
     let id = t.register("current", now).unwrap();
@@ -65,8 +65,8 @@ async fn orphan_if_leaves_a_slot_that_the_caller_does_not_own() {
     assert_eq!(t.take(id), Taken::Orphaned);
 }
 
-#[tokio::test(start_paused = true)]
-async fn take_distinguishes_pending_orphaned_and_unknown() {
+#[test]
+fn take_distinguishes_pending_orphaned_and_unknown() {
     let mut t = table(8, 10);
     let now = Instant::now();
     let a = t.register("a", now).unwrap();
@@ -91,8 +91,8 @@ async fn take_distinguishes_pending_orphaned_and_unknown() {
     assert!(t.is_empty());
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_tombstoned_id_is_not_reused_until_the_counter_wraps_or_it_expires() {
+#[test]
+fn a_tombstoned_id_is_not_reused_until_the_counter_wraps_or_it_expires() {
     let mut t = table(4, 0);
     let now = Instant::now();
     let a = t.register("a", now).unwrap();
@@ -102,13 +102,12 @@ async fn a_tombstoned_id_is_not_reused_until_the_counter_wraps_or_it_expires() {
     let fresh = t.register("b", now).unwrap();
     assert_ne!(fresh, a, "the reserved id is skipped");
     // After the tombstone expires the id becomes allocatable again.
-    tokio::time::advance(Duration::from_secs(6)).await;
     t.next_id = a;
-    assert_eq!(t.register("c", Instant::now()), Ok(a));
+    assert_eq!(t.register("c", now + Duration::from_secs(6)), Ok(a));
 }
 
-#[tokio::test(start_paused = true)]
-async fn tombstones_are_swept_after_their_ttl() {
+#[test]
+fn tombstones_are_swept_after_their_ttl() {
     let mut t = table(8, 0);
     let now = Instant::now();
     for _ in 0..3 {
@@ -116,22 +115,20 @@ async fn tombstones_are_swept_after_their_ttl() {
         t.orphan(id, now);
     }
     assert_eq!(t.len(), 3);
-    tokio::time::advance(Duration::from_secs(4)).await;
-    t.sweep(Instant::now());
+    t.sweep(now + Duration::from_secs(4));
     assert_eq!(t.len(), 3, "not yet expired");
-    tokio::time::advance(Duration::from_secs(1)).await;
-    t.sweep(Instant::now());
+    let expiry = now + Duration::from_secs(5);
+    t.sweep(expiry);
     assert_eq!(t.len(), 0);
     // Registration sweeps lazily too.
-    let id = t.register("q", Instant::now()).unwrap();
-    t.orphan(id, Instant::now());
-    tokio::time::advance(Duration::from_secs(5)).await;
-    t.register("r", Instant::now()).unwrap();
+    let id = t.register("q", expiry).unwrap();
+    t.orphan(id, expiry);
+    t.register("r", expiry + Duration::from_secs(5)).unwrap();
     assert_eq!(t.len(), 1);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_full_table_evicts_the_oldest_tombstone_for_a_new_query() {
+#[test]
+fn a_full_table_evicts_the_oldest_tombstone_for_a_new_query() {
     let mut t = table(3, 0);
     let now = Instant::now();
     let a = t.register("a", now).unwrap();
@@ -148,8 +145,8 @@ async fn a_full_table_evicts_the_oldest_tombstone_for_a_new_query() {
     assert_eq!(t.take(d), Taken::Pending("d"));
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_consumed_tombstone_does_not_expire_a_newer_one_for_the_same_id() {
+#[test]
+fn a_consumed_tombstone_does_not_expire_a_newer_one_for_the_same_id() {
     let mut t = table(4, 7);
     let now = Instant::now();
     let id = t.register("a", now).unwrap();
@@ -159,16 +156,15 @@ async fn a_consumed_tombstone_does_not_expire_a_newer_one_for_the_same_id() {
     // the expiry time of the first one.
     t.next_id = id;
     assert_eq!(t.register("b", now), Ok(id));
-    tokio::time::advance(Duration::from_secs(3)).await;
-    let later = Instant::now();
+    let later = now + Duration::from_secs(3);
     t.orphan(id, later);
-    tokio::time::advance(Duration::from_secs(3)).await; // first expiry passed
-    t.sweep(Instant::now());
+    // First expiry passed, but the newer reservation remains.
+    t.sweep(later + Duration::from_secs(3));
     assert_eq!(t.take(id), Taken::Orphaned);
 }
 
-#[tokio::test(start_paused = true)]
-async fn drain_pending_returns_pending_values_and_clears_the_table() {
+#[test]
+fn drain_pending_returns_pending_values_and_clears_the_table() {
     let mut t = table(8, 0);
     let now = Instant::now();
     let a = t.register("a", now).unwrap();
@@ -189,8 +185,8 @@ fn table_capacity_is_clamped_to_the_id_space() {
     assert_eq!(t.capacity, 1);
 }
 
-#[tokio::test(start_paused = true)]
-async fn removing_middle_and_tail_tombstones_preserves_fifo_links() {
+#[test]
+fn removing_middle_and_tail_tombstones_preserves_fifo_links() {
     let mut t = table(5, 0);
     let now = Instant::now();
     for _ in 0..5 {
@@ -209,8 +205,8 @@ async fn removing_middle_and_tail_tombstones_preserves_fifo_links() {
     assert!(t.is_empty());
 }
 
-#[tokio::test(start_paused = true)]
-async fn repeated_orphan_reuse_never_leaves_stale_links() {
+#[test]
+fn repeated_orphan_reuse_never_leaves_stale_links() {
     let mut t = table(3, 0);
     let now = Instant::now();
     let oldest = t.register("oldest", now).unwrap();
@@ -245,4 +241,14 @@ fn closing_transfers_move_only_waiters_and_releases_table_storage() {
     let mut values: Vec<_> = pending.map(|value| value.0).collect();
     values.sort_unstable();
     assert_eq!(values, (1..32).step_by(2).collect::<Vec<_>>());
+}
+
+#[test]
+fn legacy_tokio_clock_can_be_converted_at_the_boundary() {
+    let now = tokio::time::Instant::now();
+    let mut t = table(2, 0);
+    let id = t.register("q", now).unwrap();
+    assert_eq!(t.orphan(id, now), Some("q"));
+    t.sweep(now + Duration::from_secs(5));
+    assert!(t.is_empty());
 }
