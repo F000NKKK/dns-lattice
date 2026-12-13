@@ -193,8 +193,7 @@ fn native_dot_listener_reuses_session_and_survives_failed_handshake() {
                     write_frame(&mut session, &request.encode().unwrap())
                         .await
                         .unwrap();
-                    let answer =
-                        Message::decode(frames.next(&mut session).await.unwrap()).unwrap();
+                    let answer = Message::decode(frames.next(&mut session).await.unwrap()).unwrap();
                     validate_response(&request, &answer, IdCheck::Match).unwrap();
                     assert_eq!(answer.header.rcode, Rcode::ServFail);
                 }

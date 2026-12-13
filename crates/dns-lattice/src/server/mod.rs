@@ -23,10 +23,10 @@ pub use async_io::{AsyncIoDatagramListener, AsyncIoStreamListener};
 mod lattice_transport;
 #[cfg(feature = "lattice-transport")]
 mod transport_stream;
-#[cfg(feature = "lattice-tls")]
-pub use transport_stream::TlsListenerTimeouts;
 #[cfg(feature = "lattice-transport")]
 pub use lattice_transport::TransportDatagramListener;
+#[cfg(feature = "lattice-tls")]
+pub use transport_stream::TlsListenerTimeouts;
 
 #[cfg(feature = "tls-stream")]
 mod tls;

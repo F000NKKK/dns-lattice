@@ -120,12 +120,17 @@ impl RequestHandler {
         io_timeout: Duration,
         shutdown: impl Future<Output = ()> + Send,
     ) -> Result<()> {
-        serve_connections_until(listener, max_connections, shutdown, |connection| async move {
-            let (reader, writer) = connection.split();
-            let _ = self
-                .serve_transport_stream(reader, writer, clock, io_timeout)
-                .await;
-        })
+        serve_connections_until(
+            listener,
+            max_connections,
+            shutdown,
+            |connection| async move {
+                let (reader, writer) = connection.split();
+                let _ = self
+                    .serve_transport_stream(reader, writer, clock, io_timeout)
+                    .await;
+            },
+        )
         .await
     }
 
@@ -151,21 +156,22 @@ impl RequestHandler {
                 <L::Connection as TcpConnection>::Writer,
             >,
     {
-        serve_connections_until(listener, max_connections, shutdown, |connection| async move {
-            let Ok(end) = deadline(clock, timeouts.handshake) else {
-                return;
-            };
-            let (reader, writer) = connection.split();
-            let established = timeout_at(clock, end, async {
-                handshake.accept(reader, writer).await
-            })
-            .await;
-            if let TimeoutResult::Value(Ok(session)) = established {
-                let _ = self
-                    .serve_framed_session(session, clock, timeouts.io)
-                    .await;
-            }
-        })
+        serve_connections_until(
+            listener,
+            max_connections,
+            shutdown,
+            |connection| async move {
+                let Ok(end) = deadline(clock, timeouts.handshake) else {
+                    return;
+                };
+                let (reader, writer) = connection.split();
+                let established =
+                    timeout_at(clock, end, async { handshake.accept(reader, writer).await }).await;
+                if let TimeoutResult::Value(Ok(session)) = established {
+                    let _ = self.serve_framed_session(session, clock, timeouts.io).await;
+                }
+            },
+        )
         .await
     }
 }
