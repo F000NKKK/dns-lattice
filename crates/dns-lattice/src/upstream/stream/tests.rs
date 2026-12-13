@@ -631,3 +631,32 @@ async fn a_connection_closed_in_the_middle_of_a_frame_is_a_connection_failure() 
 
 #[path = "tests_remaining.rs"]
 mod remaining;
+
+#[tokio::test]
+async fn shared_fifo_writer_drains_owned_frames_in_order() {
+    let (sender, queue) = fifo::bounded(3);
+    let expected = [0, 1, 7, 0, 2, 8, 9, 0, 1, 10];
+    sender.try_send(vec![0, 1, 7]).unwrap();
+    sender.try_send(vec![0, 2, 8, 9]).unwrap();
+    sender.try_send(vec![0, 1, 10]).unwrap();
+    drop(sender);
+
+    let shared = Arc::new(ConnShared {
+        state: Mutex::new(ConnState {
+            table: PendingTable::new(3, Duration::from_secs(1)),
+            closed: false,
+            slack: 0,
+            slack_cap: 0,
+        }),
+        dead: AtomicBool::new(false),
+        peer_closed: AtomicBool::new(false),
+        answered: AtomicBool::new(false),
+        next_serial: AtomicU64::new(0),
+        closed: Completion::new(),
+    });
+    let (writer, mut reader) = tokio::io::duplex(64);
+    run_writer(writer, queue, shared, Duration::from_secs(1)).await;
+    let mut received = Vec::new();
+    reader.read_to_end(&mut received).await.unwrap();
+    assert_eq!(received, expected);
+}

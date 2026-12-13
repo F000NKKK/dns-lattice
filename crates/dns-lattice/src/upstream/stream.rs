@@ -66,11 +66,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use async_lattice::runtime::{
-    completion::Completion,
-    oneshot,
-    race::{Either, race},
-};
+use async_lattice::runtime::{completion::Completion, fifo, oneshot};
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, Opcode};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -197,7 +193,7 @@ impl ConnShared {
 /// and the two tasks (aborted when the connection is dropped).
 pub(crate) struct StreamConn {
     shared: Arc<ConnShared>,
-    frames: async_channel::Sender<Vec<u8>>,
+    frames: fifo::Sender<Vec<u8>>,
     reader: AbortOnDrop,
     writer: AbortOnDrop,
 }
@@ -258,7 +254,7 @@ impl StreamConn {
         S: AsyncRead + AsyncWrite + Send + 'static,
     {
         let (read_half, write_half) = tokio::io::split(stream);
-        let (frames, queue) = async_channel::bounded(max_in_flight.max(1));
+        let (frames, queue) = fifo::bounded(max_in_flight.max(1));
         let shared = Arc::new(ConnShared {
             state: Mutex::new(ConnState {
                 table: PendingTable::new(max_in_flight, read_timeout),
@@ -306,17 +302,18 @@ impl StreamConn {
                 )));
             }
         };
+        // Sending can wake the writer. Do not invoke that waker while
+        // holding the pending-table mutex. A concurrent close drains this
+        // registered waiter, and the writer prioritizes its close signal.
+        drop(st);
         set_wire_id(&mut frame, id);
         if self.frames.try_send(frame).is_err() {
-            // The writer is gone or cannot keep up: the connection is broken.
-            let removed = st.table.take(id);
-            drop(st);
-            drop(removed);
+            // Fail the whole connection, including the registered waiter.
+            // No ID-specific removal that could affect a newer registration.
             let failure = Failure::closed("upstream connection cannot take more writes");
             shared.fail(&failure);
             return Err(failure);
         }
-        drop(st);
         Ok(Submitted {
             rx,
             guard: PendingGuard {
@@ -407,9 +404,9 @@ async fn run_reader<R: AsyncRead + Unpin>(mut read: R, shared: Arc<ConnShared>, 
             let target = (buf.capacity() * 2).clamp(INITIAL_READ_BUFFER, MAX_FRAME_LEN);
             buf.reserve_exact(target.saturating_sub(buf.len()).max(1));
         }
-        let read_some = match race(shared.wait_closed(), read.read_buf(&mut buf)).await {
-            Either::First(()) => return,
-            Either::Second(result) => result,
+        let read_some = async_lattice::select! {
+            () = shared.wait_closed() => return,
+            result = read.read_buf(&mut buf) => result,
         };
         match read_some {
             Ok(0) => {
@@ -439,17 +436,17 @@ async fn run_reader<R: AsyncRead + Unpin>(mut read: R, shared: Arc<ConnShared>, 
 
 async fn run_writer<W: AsyncWrite + Unpin>(
     mut write: W,
-    queue: async_channel::Receiver<Vec<u8>>,
+    mut queue: fifo::Receiver<Vec<u8>>,
     shared: Arc<ConnShared>,
     write_timeout: Duration,
 ) {
     let mut out: Vec<u8> = Vec::new();
     loop {
-        let received = match race(shared.wait_closed(), queue.recv()).await {
-            Either::First(()) => return,
-            Either::Second(frame) => frame,
+        let received = async_lattice::select! {
+            () = shared.wait_closed() => return,
+            frame = queue.recv() => frame,
         };
-        let Ok(first) = received else { return };
+        let Some(first) = received else { return };
         // The common one-frame case writes directly from the owned frame.
         // For a burst, coalesce into the reusable buffer without allocating
         // a separate list of frame owners.
