@@ -149,11 +149,12 @@ impl<C: Fn() -> Instant> Drop for PendingGuard<C> {
         if !self.armed {
             return;
         }
+        let now = (self.now)();
         let mut st = lock(&self.shared.state);
         let serial = self.serial;
         let orphaned = st
             .table
-            .orphan_if(self.id, (self.now)(), |w| w.serial == serial);
+            .orphan_if(self.id, now, |w| w.serial == serial);
         if orphaned.is_some() {
             // Its answer may still arrive after the orphan was evicted, so
             // the connection earns one more tolerated unsolicited frame.
@@ -208,11 +209,12 @@ impl Connection {
         let shared = &self.shared;
         let (tx, rx) = oneshot::channel();
         let serial = shared.next_serial.fetch_add(1, Ordering::Relaxed);
+        let registered_at = now();
         let mut st = lock(&shared.state);
         if st.closed {
             return Err(Failure::closed("upstream connection is closed"));
         }
-        let id = match st.table.register(Waiter { serial, tx }, now()) {
+        let id = match st.table.register(Waiter { serial, tx }, registered_at) {
             Ok(id) => id,
             Err(waiter) => {
                 drop(st);
@@ -533,12 +535,18 @@ mod tests {
         let (conn, mut queue) = Connection::new(2, Duration::from_secs(5));
         let first = query("first.example");
         let second = query("second.example");
-        let Submitted { rx: a, guard: mut a_guard } = conn
+        let Submitted {
+            rx: a,
+            guard: mut a_guard,
+        } = conn
             .submit(super::super::encode_frame(&first).unwrap(), Instant::now)
-            .unwrap_or_else(|_| panic!("first submit failed"));
-        let Submitted { rx: b, guard: mut b_guard } = conn
+            .expect("first submit failed");
+        let Submitted {
+            rx: b,
+            guard: mut b_guard,
+        } = conn
             .submit(super::super::encode_frame(&second).unwrap(), Instant::now)
-            .unwrap_or_else(|_| panic!("second submit failed"));
+            .expect("second submit failed");
         let a_wire = queue.try_recv().unwrap();
         let b_wire = queue.try_recv().unwrap();
 

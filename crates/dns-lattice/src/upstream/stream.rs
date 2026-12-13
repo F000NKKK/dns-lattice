@@ -65,19 +65,16 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_lattice::{
-    io as lattice_io,
-    runtime::fifo,
-};
+use async_lattice::{io as lattice_io, runtime::fifo};
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, Opcode};
 use tokio::io::{AsyncRead, AsyncWrite};
 use crate::executor::legacy_timer::{Instant, timeout, timeout_at};
 
-use super::pool::{AbortOnDrop, Connector, Pool, PoolConfig, PoolHooks, PoolStats};
-use super::multiplex::{ConnShared, Connection, Failure, Submitted, run_reader};
 #[cfg(test)]
 use super::multiplex::set_wire_id;
+use super::multiplex::{ConnShared, Connection, Failure, Submitted, run_reader};
+use super::pool::{AbortOnDrop, Connector, Pool, PoolConfig, PoolHooks, PoolStats};
 use super::{IdCheck, encode_frame, validate_response};
 
 mod io_adapter;

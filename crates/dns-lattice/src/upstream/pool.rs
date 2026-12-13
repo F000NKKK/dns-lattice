@@ -46,7 +46,7 @@
 //!   lease is synchronous, so dropping an `acquire` future at any `.await`
 //!   cannot leak a permit or a lease.
 //!
-//! The wire-id table, [`PendingTable`], is the per-connection half a
+//! The wire-id table, [`super::pending_table::PendingTable`], is the per-connection half a
 //! multiplexing engine needs: a random-start allocator whose ids are unique
 //! among pending and orphaned (cancelled) queries.
 
@@ -74,7 +74,6 @@ pub(crate) use admission::Pool;
 use policy::Counters;
 pub use policy::{PoolConfig, PoolStats};
 pub(crate) use policy::{PoolHooks, PoolObserver};
-pub(crate) use super::pending_table::{PendingTable, Taken};
 
 #[cfg(test)]
 pub(crate) mod recorder;

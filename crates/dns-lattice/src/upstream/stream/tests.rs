@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use dns_lattice_model::{Class, Header, Name, Question, Rcode, RecordType};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
