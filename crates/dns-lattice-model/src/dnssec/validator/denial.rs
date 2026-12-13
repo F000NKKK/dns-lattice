@@ -272,7 +272,7 @@ fn authenticate_list<'a>(
 
 /// Drops `skip` leftmost labels of `name` and returns the remaining suffix.
 fn suffix(name: &Name, skip: usize) -> Name {
-    Name(name.labels().skip(skip).map(<[u8]>::to_vec).collect())
+    name.suffix(skip)
 }
 
 /// Returns the next-closer name strictly below `closest` towards `question`.
@@ -293,12 +293,7 @@ fn next_closer(question: &Name, closest: &Name) -> Option<Name> {
 
 /// The wildcard name `*.closest`.
 fn wildcard_below(closest: &Name) -> Option<Name> {
-    let mut labels = vec![vec![b'*']];
-    labels.extend(closest.labels().map(<[u8]>::to_vec));
-    let name = Name(labels);
-    let mut scratch = Vec::new();
-    crate::message::encode_name(&name, &mut scratch).ok()?;
-    Some(name)
+    Name::from_labels(std::iter::once(b"*".as_slice()).chain(closest.labels())).ok()
 }
 
 /// Authenticated negative TTL from the SOA (TTL/MINIMUM), its signature and
