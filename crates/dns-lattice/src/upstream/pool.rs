@@ -56,16 +56,16 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use async_lattice::executor::{BackgroundTask, TaskGuard};
-use async_lattice::runtime::{completion::Completion, semaphore::Semaphore, signal::ChangeSignal};
+use async_lattice::executor::{BackgroundTask, TaskGuard, TaskSpawner};
+use async_lattice::runtime::{
+    completion::Completion, semaphore::Semaphore, signal::ChangeSignal, timer::Clock,
+};
 use dns_lattice_core::{Error, Result};
 #[cfg(feature = "doh")]
 use tokio::task::AbortHandle;
-use async_lattice::runtime::timer::Clock;
 #[cfg(all(test, feature = "tokio-runtime"))]
 use crate::executor::legacy_timer::LegacyClock;
 
-use async_lattice::executor::TaskSpawner;
 use crate::observability::PoolCloseReason;
 #[cfg(feature = "doh")]
 use crate::executor::TokioTask;
@@ -76,7 +76,7 @@ mod admission;
 mod policy;
 
 pub(crate) use admission::RuntimePool;
-#[cfg(feature = "tokio-runtime")]
+#[cfg(any(feature = "doh", feature = "doq", all(test, feature = "tokio-runtime")))]
 pub(crate) type Pool<K> = RuntimePool<K, crate::executor::TokioSpawner>;
 use policy::Counters;
 pub use policy::{PoolConfig, PoolStats};
@@ -115,10 +115,6 @@ impl AbortOnDrop {
         self.0.is_finished()
     }
 
-    /// Aborts the task now, without waiting for the guard to be dropped.
-    pub(crate) fn abort(&self) {
-        self.0.cancel();
-    }
 }
 
 /// How a pool opens, probes and closes the connections of one upstream.

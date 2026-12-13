@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added `AsyncIoTcpProvider` for the shared pipelined backend. Both halves
+  share one reactor-registered socket; reads append directly into initialized
+  spare capacity and writes borrow the queued frame. Applications supply the
+  runtime, with no Tokio dependency required by the TCP transport.
+
 - Exposed a runtime-neutral `PipelinedStreamBackend` and split-stream provider
   contract. TCP/DoT legacy clients use the same engine; pool configuration,
   scheduling, query routing and retry logic compile without `tokio-runtime`.

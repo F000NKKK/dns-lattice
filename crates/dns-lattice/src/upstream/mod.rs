@@ -127,7 +127,7 @@ pub use byte_stream::{ByteStream, StreamBackend, StreamProvider};
 #[cfg(feature = "async-io")]
 pub(crate) mod async_io_provider;
 #[cfg(feature = "async-io")]
-pub use async_io_provider::AsyncIoProvider;
+pub use async_io_provider::{AsyncIoProvider, AsyncIoTcpProvider, TcpReadHalf, TcpWriteHalf};
 #[cfg(feature = "tls-stream")]
 pub(crate) mod tls_stream;
 #[cfg(feature = "tls-stream")]

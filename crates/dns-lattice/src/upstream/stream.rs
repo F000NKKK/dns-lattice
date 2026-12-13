@@ -4,7 +4,7 @@
 //! RFC 7766 §6.2.1.1 and RFC 7858 §3.3 allow a client to send several queries
 //! on one connection without waiting for the answers, and a server to answer
 //! them in any order. This engine does exactly that on top of the connection
-//! [`Pool`](super::pool::Pool): every pooled connection runs one reader task
+//! [pool](super::pool::RuntimePool): every pooled connection runs one reader task
 //! and one writer task, and many callers share it.
 //!
 //! # How a query travels
@@ -123,9 +123,15 @@ impl<O: StreamOpen> StreamPool<O> {
         server: &str,
     ) -> Self {
         Self(PipelinedStreamBackend::new(
-            config, LegacyOpen(opener), read_timeout, call_budget, transport, server,
+            config,
+            LegacyOpen(opener),
+            read_timeout,
+            call_budget,
+            transport,
+            server,
             Arc::new(TokioSpawner),
-        ).expect("legacy stream pool must be enabled"))
+        )
+        .expect("legacy stream pool must be enabled"))
     }
 
     pub(crate) fn stats(&self) -> PoolStats {

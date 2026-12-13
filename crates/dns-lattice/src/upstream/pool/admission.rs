@@ -9,7 +9,7 @@ use async_lattice::runtime::{
 };
 use dns_lattice_core::{Error, Result};
 use async_lattice::runtime::timer::{Clock, timeout_at};
-#[cfg(feature = "tokio-runtime")]
+#[cfg(any(feature = "doh", feature = "doq", all(test, feature = "tokio-runtime")))]
 use crate::executor::TokioSpawner;
 
 use super::{
@@ -142,7 +142,7 @@ pub(crate) struct RuntimePool<K: Connector, R: PoolRuntime> {
     pub(super) shared: Arc<Shared<K, R>>,
 }
 
-#[cfg(feature = "tokio-runtime")]
+#[cfg(any(feature = "doh", feature = "doq", all(test, feature = "tokio-runtime")))]
 impl<K: Connector> RuntimePool<K, TokioSpawner> {
     /// Creates a pool.
     ///
@@ -245,7 +245,7 @@ impl<K: Connector, R: PoolRuntime> RuntimePool<K, R> {
         self.acquire_inner(deadline.into(), false).await
     }
 
-    /// Like [`Pool::acquire`], for a retry after a reused connection failed:
+    /// Like [`RuntimePool::acquire`], for a retry after a reused connection failed:
     /// prefers a connection that has not answered a query yet, opening one
     /// when the pool has room, so the retry does not land on another
     /// possibly stale connection.

@@ -105,8 +105,12 @@ impl async_lattice::runtime::timer::Clock for TokioSpawner {
 pub(crate) mod legacy_timer {
     #[cfg(test)]
     use super::Duration;
-    use super::{Future, TimeoutError};
-    use async_lattice::runtime::timer::{Clock, timeout_at as clock_timeout_at};
+    use super::Future;
+    #[cfg(test)]
+    use super::TimeoutError;
+    use async_lattice::runtime::timer::Clock;
+    #[cfg(test)]
+    use async_lattice::runtime::timer::timeout_at as clock_timeout_at;
     pub(crate) use tokio::time::Instant;
 
     /// Zero-sized adapter preserving Tokio's virtual time domain.
@@ -125,7 +129,8 @@ pub(crate) mod legacy_timer {
         }
     }
 
-    pub(crate) async fn timeout_at<T>(
+    #[cfg(test)]
+    async fn timeout_at<T>(
         deadline: Instant,
         future: impl Future<Output = T>,
     ) -> Result<T, TimeoutError> {

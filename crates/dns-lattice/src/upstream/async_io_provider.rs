@@ -161,5 +161,8 @@ impl StreamProvider for AsyncIoProvider {
     }
 }
 
+mod pipelined;
+pub use pipelined::{AsyncIoTcpProvider, TcpReadHalf, TcpWriteHalf};
+
 #[cfg(test)]
 mod tests;

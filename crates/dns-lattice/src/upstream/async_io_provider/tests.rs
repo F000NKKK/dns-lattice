@@ -5,7 +5,7 @@ use crate::upstream::{
 use dns_lattice_model::{Class, Header, Message, Name, Opcode, Question, Rcode, RecordType};
 use std::sync::Arc;
 
-fn query() -> Message {
+pub(super) fn query() -> Message {
     Message {
         header: Header {
             id: 71,

@@ -136,6 +136,8 @@ pub struct PipelinedStreamBackend<O: SplitStreamProvider, R: StreamRuntime> {
 impl<O: SplitStreamProvider, R: StreamRuntime> PipelinedStreamBackend<O, R> {
     /// Creates the pool. No task is started and no connection opened until
     /// the first query. `call_budget` is the longest one call may take.
+    /// A disabled pool is rejected; use the sequential `StreamBackend`
+    /// for connections that must not be reused.
     pub fn new(
         config: PoolConfig,
         opener: O,
@@ -146,7 +148,9 @@ impl<O: SplitStreamProvider, R: StreamRuntime> PipelinedStreamBackend<O, R> {
         runtime: Arc<R>,
     ) -> Result<Self> {
         if !config.is_enabled() {
-            return Err(Error::Transport("pipelined backend requires an enabled pool".into()));
+            return Err(Error::Transport(
+                "pipelined backend requires an enabled pool".into(),
+            ));
         }
         let connector = Arc::new(StreamConnector {
             opener,
@@ -178,11 +182,14 @@ impl<O: SplitStreamProvider, R: StreamRuntime> PipelinedStreamBackend<O, R> {
     /// Sends `query` on a pooled connection and returns the answer, with the
     /// caller's message id restored.
     pub async fn query(&self, query: &Message) -> Result<Message> {
-        let mut frame = encode_frame(query)?;
         let now = self.runtime.now();
         let deadline = now
             .checked_add(self.call_budget)
-            .unwrap_or_else(|| now + Duration::from_secs(60 * 60 * 24 * 365));
+            .ok_or_else(|| Error::Transport("stream timeout exceeds clock range".into()))?;
+        if self.read_timeout.is_zero() || self.runtime.now() >= deadline {
+            return Err(Error::Timeout);
+        }
+        let mut frame = encode_frame(query)?;
         let mut fresh = false;
         loop {
             match self.attempt(frame, query, deadline, fresh).await {
@@ -232,7 +239,9 @@ impl<O: SplitStreamProvider, R: StreamRuntime> PipelinedStreamBackend<O, R> {
             Ok(submitted) => submitted,
             Err(failure) => return Err(connection_failed(failure)),
         };
-        let wait_until = self.runtime.now()
+        let wait_until = self
+            .runtime
+            .now()
             .checked_add(self.read_timeout)
             .map_or(deadline, |t| t.min(deadline));
         match timeout_at(self.runtime.as_ref(), wait_until, rx)
