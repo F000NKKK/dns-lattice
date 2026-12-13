@@ -59,3 +59,48 @@ impl DnameTarget {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packed_labels_preserve_binary_data_and_case() {
+        let wire = [3, b'A', b'.', 0xff, 2, b'B', b'c', 0];
+        let target = DnameTarget::parse(&wire).unwrap();
+        let name = target.name();
+        let labels: Vec<&[u8]> = name.labels().collect();
+        assert_eq!(labels, [b"A.\xff".as_slice(), b"Bc".as_slice()]);
+        assert_eq!(name.wire_len(), wire.len());
+
+        let suffix = name.suffix(1);
+        assert_eq!(suffix.labels().next(), Some(b"Bc".as_slice()));
+        assert!(name.suffix(2).is_root());
+        assert!(name.suffix(usize::MAX).is_root());
+        let mut encoded = Vec::new();
+        crate::message::encode_name(name, &mut encoded).unwrap();
+        assert_eq!(encoded, wire);
+    }
+
+    #[test]
+    fn checked_labels_reject_invalid_lengths_and_overlong_wildcards() {
+        let full = [b'a'; 63];
+        let last = [b'b'; 61];
+        let name = Name::from_labels([
+            full.as_slice(),
+            full.as_slice(),
+            full.as_slice(),
+            last.as_slice(),
+        ])
+        .unwrap();
+        assert_eq!(name.wire_len(), 255);
+        assert!(
+            Name::from_labels(std::iter::once(b"*".as_slice()).chain(name.labels())).is_err()
+        );
+        assert!(Name::from_labels([b"".as_slice()]).is_err());
+        assert!(Name::from_labels([[0; 64].as_slice()]).is_err());
+        assert!(DnameTarget::parse(&[0xc0, 0]).is_none());
+        assert!(DnameTarget::parse(&[0, 1]).is_none());
+        assert!(DnameTarget::parse(&[2, b'a', 0]).is_none());
+    }
+}
