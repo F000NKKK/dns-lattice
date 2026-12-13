@@ -38,23 +38,47 @@ pub(crate) async fn timeout<T>(
         .into_result()
 }
 
+/// Compatibility adapter for the legacy Tokio transport and test executor.
+/// The shared TaskGuard owns cancellation policy; only the backend's actual
+/// abort operation belongs here.
+#[cfg(any(test, feature = "tokio-runtime"))]
+#[derive(Debug)]
+pub(crate) struct TokioTask {
+    handle: tokio::task::AbortHandle,
+    cancelled: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(any(test, feature = "tokio-runtime"))]
+impl TokioTask {
+    pub(crate) fn new(handle: tokio::task::AbortHandle) -> Self {
+        Self {
+            handle,
+            cancelled: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "tokio-runtime"))]
+impl BackgroundTask for TokioTask {
+    fn is_finished(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::Acquire) || self.handle.is_finished()
+    }
+
+    fn cancel(&self) {
+        self.handle.abort();
+        self.cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests_support {
     use super::*;
     use std::sync::Arc;
-    struct TokioTask(tokio::task::JoinHandle<()>);
-    impl BackgroundTask for TokioTask {
-        fn is_finished(&self) -> bool {
-            self.0.is_finished()
-        }
-        fn cancel(&self) {
-            self.0.abort();
-        }
-    }
     struct TokioExecutor(tokio::runtime::Handle);
     impl BackgroundExecutor for TokioExecutor {
         fn spawn(&self, task: BoxTask) -> Box<dyn BackgroundTask> {
-            Box::new(TokioTask(self.0.spawn(task)))
+            Box::new(TokioTask::new(self.0.spawn(task).abort_handle()))
         }
         fn sleep(&self, duration: Duration) -> BoxTask {
             Box::pin(tokio::time::sleep(duration))

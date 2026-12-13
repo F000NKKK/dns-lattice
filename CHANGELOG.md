@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- TCP/DoT pool tasks and the legacy HTTP/3 driver share Async Lattice's
+  generic task cancellation guard. The Tokio adapter retains its concrete
+  abort handle without a boxed task or cloned handle; test executors use
+  the same adapter contract.
+
 - Pipelined TCP/DoT writing now moves frames through Async Lattice's bounded
   FIFO and uses its biased `select!` macro for shutdown-aware receive and
   read. Queue publication and writer wakeups no longer run under the

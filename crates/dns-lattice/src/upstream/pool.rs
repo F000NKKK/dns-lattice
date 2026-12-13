@@ -56,12 +56,13 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use async_lattice::executor::TaskGuard;
 use async_lattice::runtime::{completion::Completion, semaphore::Semaphore, signal::ChangeSignal};
 use dns_lattice_core::{Error, Result};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep_until};
 
-use crate::observability::PoolCloseReason;
+use crate::{executor::TokioTask, observability::PoolCloseReason};
 
 mod admission;
 mod policy;
@@ -84,14 +85,14 @@ const CONSECUTIVE_TIMEOUT_LIMIT: u32 = 3;
 /// scale-up connect, so a failing upstream is not hammered by every query.
 pub(crate) const SCALE_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 
-/// An owned task handle that aborts the task when dropped.
+/// Thin legacy-runtime adapter over Async Lattice's owned task guard.
 #[derive(Debug)]
-pub(crate) struct AbortOnDrop(AbortHandle);
+pub(crate) struct AbortOnDrop(TaskGuard<TokioTask>);
 
 impl AbortOnDrop {
     /// Wraps `handle` so the task is aborted when the guard is dropped.
     pub(crate) fn new(handle: AbortHandle) -> Self {
-        AbortOnDrop(handle)
+        Self(TaskGuard::new(TokioTask::new(handle)))
     }
 
     /// Whether the task has already completed.
@@ -101,13 +102,7 @@ impl AbortOnDrop {
 
     /// Aborts the task now, without waiting for the guard to be dropped.
     pub(crate) fn abort(&self) {
-        self.0.abort();
-    }
-}
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
+        self.0.cancel();
     }
 }
 
