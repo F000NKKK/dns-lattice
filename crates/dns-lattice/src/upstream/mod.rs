@@ -131,10 +131,15 @@ pub use async_io_provider::{AsyncIoProvider, AsyncIoTcpProvider, TcpReadHalf, Tc
 #[cfg(feature = "tls-stream")]
 pub(crate) mod tls_stream;
 #[cfg(feature = "tls-stream")]
-pub use tls_stream::{AsyncByteStream, RawStreamProvider, TlsStreamProvider};
+pub use tls_stream::{
+    AsyncByteStream, PipelinedTlsProvider, RawStreamProvider, TlsReadHalf, TlsStreamProvider,
+    TlsWriteHalf,
+};
 
 mod multiplex;
 mod pooled_stream;
+#[cfg(all(test, feature = "async-io"))]
+mod test_runtime;
 pub use pooled_stream::{PipelinedStreamBackend, SplitStreamProvider, StreamRuntime};
 #[cfg(feature = "tokio-runtime")]
 mod stream;

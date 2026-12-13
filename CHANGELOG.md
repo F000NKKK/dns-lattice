@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added `PipelinedTlsProvider` for executor-independent DoT, sharing the
+  sequential TLS provider's connection and certificate-verification path.
+  The TLS read and write halves use the existing pooled DNS engine; tests
+  cover reordered TLS responses and rejection of an incorrect server name.
+
 - Added `AsyncIoTcpProvider` for the shared pipelined backend. Both halves
   share one reactor-registered socket; reads append directly into initialized
   spare capacity and writes borrow the queued frame. Applications supply the

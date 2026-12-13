@@ -180,3 +180,108 @@ fn tls_connection_can_be_reused_without_a_runtime_dependency() {
     );
     worker.join().unwrap();
 }
+
+#[test]
+fn pipelined_tls_reorders_answers_and_preserves_certificate_validation() {
+    assert!(tokio::runtime::Handle::try_current().is_err());
+    async_io::block_on(async {
+        use crate::upstream::{
+            PipelinedStreamBackend, PoolConfig, test_runtime::TestRuntime,
+        };
+
+        let (server_config, client_config) = configs();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let listener = async_io::Async::new(listener).unwrap();
+        let timeout = Duration::from_secs(5);
+        let runtime = Arc::new(TestRuntime::default());
+        let provider = PipelinedTlsProvider::new(
+            TlsStreamProvider::new(
+                Arc::new(AsyncIoProvider),
+                Arc::new(client_config),
+                ServerName::try_from("localhost").unwrap(),
+            ),
+            addr,
+            timeout,
+        );
+        let backend = PipelinedStreamBackend::new(
+            PoolConfig::new().max_connections(1).max_in_flight(2),
+            provider,
+            timeout,
+            timeout,
+            "dot",
+            &addr.to_string(),
+            Arc::clone(&runtime),
+        )
+        .unwrap();
+
+        let server = async {
+            let (socket, _) = bounded(timeout, listener.accept()).await.unwrap();
+            let acceptor = futures_rustls::TlsAcceptor::from(Arc::new(server_config));
+            let stream = bounded(timeout, acceptor.accept(socket)).await.unwrap();
+            let mut stream = TlsStream(stream);
+            let mut replies = Vec::new();
+            for _ in 0..2 {
+                let mut prefix = [0; 2];
+                stream.read_exact(&mut prefix, timeout).await.unwrap();
+                let mut body = vec![0; usize::from(u16::from_be_bytes(prefix))];
+                stream.read_exact(&mut body, timeout).await.unwrap();
+                let mut answer = Message::decode(&body).unwrap();
+                answer.header.qr = true;
+                replies.push(crate::upstream::encode_frame(&answer).unwrap());
+            }
+            for frame in replies.into_iter().rev() {
+                stream.write_all(&frame, timeout).await.unwrap();
+            }
+            let mut eof = [0; 1];
+            let _ = stream.read_exact(&mut eof, timeout).await;
+        };
+        let client = async {
+            let first = query();
+            let mut second = query();
+            second.header.id = 42;
+            second.questions[0].name = Name::from_ascii("other.example").unwrap();
+            let (a, b) = async_lattice::join!(backend.resolve(&first), backend.resolve(&second));
+            let a = a.unwrap();
+            let b = b.unwrap();
+            assert_eq!(a.header.id, first.header.id);
+            assert_eq!(b.header.id, second.header.id);
+            assert_eq!(a.questions, first.questions);
+            assert_eq!(b.questions, second.questions);
+            assert_eq!(backend.stats().connections_opened(), 1);
+            drop(backend);
+        };
+        runtime.drive(async_lattice::runtime::join::join(server, client)).await;
+        runtime.tick(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+    });
+}
+
+#[test]
+fn pipelined_tls_rejects_wrong_server_name() {
+    async_io::block_on(async {
+        let (server_config, client_config) = configs();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let listener = async_io::Async::new(listener).unwrap();
+        let timeout = Duration::from_secs(3);
+        let provider = PipelinedTlsProvider::new(
+            TlsStreamProvider::new(
+                Arc::new(AsyncIoProvider),
+                Arc::new(client_config),
+                ServerName::try_from("wrong.example").unwrap(),
+            ),
+            addr,
+            timeout,
+        );
+        let server = async {
+            let (socket, _) = bounded(timeout, listener.accept()).await.unwrap();
+            let acceptor = futures_rustls::TlsAcceptor::from(Arc::new(server_config));
+            let _ = bounded(timeout, acceptor.accept(socket)).await;
+        };
+        let client = async {
+            use crate::upstream::SplitStreamProvider;
+            assert!(matches!(provider.open().await, Err(Error::Tls(_))));
+        };
+        async_lattice::join!(server, client);
+    });
+}

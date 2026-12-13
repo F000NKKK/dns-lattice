@@ -80,6 +80,32 @@ impl TlsStreamProvider {
     }
 }
 
+type ClientStream = futures_rustls::client::TlsStream<Box<dyn AsyncByteStream>>;
+
+impl TlsStreamProvider {
+    async fn open_tls(&self, server: SocketAddr, timeout: Duration) -> Result<ClientStream> {
+        if timeout.is_zero() {
+            return Err(Error::Timeout);
+        }
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| Error::Transport("TLS timeout exceeds clock range".into()))?;
+        let raw = self.raw.connect(server, timeout).await?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let connector = futures_rustls::TlsConnector::from(Arc::clone(&self.config));
+        let tls = bounded(remaining, connector.connect(self.server_name.clone(), raw))
+            .await
+            .map_err(|error| match error {
+                Error::Transport(message) => Error::Tls(message),
+                other => other,
+            })?;
+        Ok(tls)
+    }
+}
+
+mod pipelined;
+pub use pipelined::{PipelinedTlsProvider, TlsReadHalf, TlsWriteHalf};
+
 pub(crate) struct TlsStream<T>(pub(crate) T);
 #[async_trait]
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> ByteStream for TlsStream<T> {
@@ -105,22 +131,7 @@ impl StreamProvider for TlsStreamProvider {
     }
 
     async fn connect(&self, server: SocketAddr, timeout: Duration) -> Result<Box<dyn ByteStream>> {
-        if timeout.is_zero() {
-            return Err(Error::Timeout);
-        }
-        let deadline = Instant::now()
-            .checked_add(timeout)
-            .ok_or_else(|| Error::Transport("TLS timeout exceeds clock range".into()))?;
-        let raw = self.raw.connect(server, timeout).await?;
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let connector = futures_rustls::TlsConnector::from(self.config.clone());
-        let tls = bounded(remaining, connector.connect(self.server_name.clone(), raw))
-            .await
-            .map_err(|error| match error {
-                Error::Transport(message) => Error::Tls(message),
-                other => other,
-            })?;
-        Ok(Box::new(TlsStream(tls)))
+        Ok(Box::new(TlsStream(self.open_tls(server, timeout).await?)))
     }
 }
 
