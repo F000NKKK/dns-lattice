@@ -317,16 +317,12 @@ fn dname_step<'a>(
             }
             _ => return Err(bogus(ValidationReason::InvalidEvidence)),
         };
-        let mut prefix: Vec<Vec<u8>> = name
-            .labels()
-            .take(name.label_count() - owner.label_count())
-            .map(<[u8]>::to_vec)
-            .collect();
-        prefix.extend(target.name().labels().map(<[u8]>::to_vec));
-        let mut scratch = Vec::new();
-        let synthesized = Name(prefix);
-        crate::message::encode_name(&synthesized, &mut scratch)
-            .map_err(|_| bogus(ValidationReason::InvalidEvidence))?;
+        let synthesized = Name::from_labels(
+            name.labels()
+                .take(name.label_count() - owner.label_count())
+                .chain(target.name().labels()),
+        )
+        .map_err(|_| bogus(ValidationReason::InvalidEvidence))?;
         return Ok(Some(synthesized));
     }
     Ok(None)
