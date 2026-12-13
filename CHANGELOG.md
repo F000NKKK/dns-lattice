@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Reactor I/O deadlines use a concrete `Clock` without boxing timers.
+  The TLS connection path enforces one strict outer deadline over raw connect
+  and handshake, including unresponsive application-provided raw connectors.
+
 - Added `PipelinedTlsProvider` for executor-independent DoT, sharing the
   sequential TLS provider's connection and certificate-verification path.
   The TLS read and write halves use the existing pooled DNS engine; tests

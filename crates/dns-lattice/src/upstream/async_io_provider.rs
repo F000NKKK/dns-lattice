@@ -1,7 +1,7 @@
 //! Runtime-independent socket provider built on the `async-io` reactor.
 
 use super::{ByteStream, DatagramProvider, DatagramSocket, StreamProvider};
-use async_lattice::runtime::timer::{TimeoutResult, timeout_at_with_timer};
+use async_lattice::runtime::timer::{Clock, TimeoutResult, timeout_at};
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use std::{
@@ -39,6 +39,19 @@ pub(crate) fn sleep(duration: Duration) -> crate::executor::BoxTask {
     })
 }
 
+/// Reactor-backed clock, independent of the application's task scheduler.
+pub(crate) struct AsyncIoClock;
+
+impl Clock for AsyncIoClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    async fn sleep_until(&self, deadline: Instant) {
+        async_io::Timer::at(deadline).await;
+    }
+}
+
 pub(crate) async fn bounded<T>(
     duration: Duration,
     operation: impl Future<Output = std::io::Result<T>>,
@@ -49,11 +62,7 @@ pub(crate) async fn bounded<T>(
     let deadline = Instant::now()
         .checked_add(duration)
         .ok_or_else(|| Error::Transport("I/O timeout exceeds clock range".into()))?;
-    let timer = async_io::Timer::at(deadline);
-    let timer = Box::pin(async move {
-        timer.await;
-    });
-    match timeout_at_with_timer(deadline, timer, operation).await {
+    match timeout_at(&AsyncIoClock, deadline, operation).await {
         TimeoutResult::Value(value) => value.map_err(|error| Error::Transport(error.to_string())),
         TimeoutResult::Elapsed => Err(Error::Timeout),
     }

@@ -285,3 +285,35 @@ fn pipelined_tls_rejects_wrong_server_name() {
         async_lattice::join!(server, client);
     });
 }
+
+#[test]
+fn pipelined_tls_bounds_unresponsive_raw_provider() {
+    struct PendingRaw;
+
+    #[async_trait]
+    impl RawStreamProvider for PendingRaw {
+        async fn connect(
+            &self,
+            _: SocketAddr,
+            _: Duration,
+        ) -> Result<Box<dyn AsyncByteStream>> {
+            std::future::pending().await
+        }
+    }
+
+    let (_, client_config) = configs();
+    let provider = PipelinedTlsProvider::new(
+        TlsStreamProvider::new(
+            Arc::new(PendingRaw),
+            Arc::new(client_config),
+            ServerName::try_from("localhost").unwrap(),
+        ),
+        "127.0.0.1:853".parse().unwrap(),
+        Duration::from_millis(10),
+    );
+    use crate::upstream::SplitStreamProvider;
+    assert!(matches!(
+        async_io::block_on(provider.open()),
+        Err(Error::Timeout)
+    ));
+}

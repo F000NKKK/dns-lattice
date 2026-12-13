@@ -1,6 +1,10 @@
 //! Runtime-independent TLS stream provider using futures-rustls.
 
-use super::{AsyncIoProvider, ByteStream, StreamProvider, async_io_provider::bounded};
+use super::{
+    AsyncIoProvider, ByteStream, StreamProvider,
+    async_io_provider::{AsyncIoClock, bounded},
+};
+use async_lattice::runtime::timer::{TimeoutResult, timeout_at};
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use futures_lite::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -90,16 +94,20 @@ impl TlsStreamProvider {
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or_else(|| Error::Transport("TLS timeout exceeds clock range".into()))?;
-        let raw = self.raw.connect(server, timeout).await?;
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let connector = futures_rustls::TlsConnector::from(Arc::clone(&self.config));
-        let tls = bounded(remaining, connector.connect(self.server_name.clone(), raw))
-            .await
-            .map_err(|error| match error {
-                Error::Transport(message) => Error::Tls(message),
-                other => other,
-            })?;
-        Ok(tls)
+        let result = timeout_at(&AsyncIoClock, deadline, async {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let raw = self.raw.connect(server, remaining).await?;
+            let connector = futures_rustls::TlsConnector::from(Arc::clone(&self.config));
+            connector
+                .connect(self.server_name.clone(), raw)
+                .await
+                .map_err(|error| Error::Tls(error.to_string()))
+        })
+        .await;
+        match result {
+            TimeoutResult::Value(result) => result,
+            TimeoutResult::Elapsed => Err(Error::Timeout),
+        }
     }
 }
 
