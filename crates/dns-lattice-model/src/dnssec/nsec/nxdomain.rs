@@ -129,12 +129,10 @@ impl ApexNxdomainProof<'_> {
             return Err(ApexNxdomainError::InvalidInput);
         }
         let offset = self.query_name.label_count() - closest.label_count() - 1;
-        let next_closer = Name(self.query_name.0[offset..].to_vec());
-        let mut wildcard_labels = vec![vec![b'*']];
-        wildcard_labels.extend(closest.0.iter().cloned());
-        let wildcard_name = Name(wildcard_labels);
-        crate::message::encode_name(&wildcard_name, &mut Vec::new())
-            .map_err(|_| ApexNxdomainError::InvalidInput)?;
+        let next_closer = self.query_name.suffix(offset);
+        let wildcard_name =
+            Name::from_labels(std::iter::once(b"*".as_slice()).chain(closest.labels()))
+                .map_err(|_| ApexNxdomainError::InvalidInput)?;
         if !next.covers_name(self.next_closer.query_name, &next_closer)
             || !wildcard.covers_name(self.wildcard.query_name, &wildcard_name)
         {
