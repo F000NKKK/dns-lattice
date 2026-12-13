@@ -8,6 +8,9 @@ use transport_lattice::platform::{TcpConnection, TcpConnector};
 
 use super::{SplitStreamProvider, TcpBackendConfig};
 
+mod datagram;
+pub use datagram::TransportDatagramProvider;
+
 /// Runtime-independent DNS TCP opener using the canonical Transport Lattice
 /// provider. Connection establishment has a single absolute deadline; DNS
 /// framing and pooling remain the responsibility of the DNS backend.
@@ -44,11 +47,9 @@ impl<P: TcpConnector + 'static, C: Clock + 'static> SplitStreamProvider
         if self.config.connect_timeout == Duration::ZERO || self.clock.now() >= deadline {
             return Err(Error::Timeout);
         }
-        let connection = match timeout_at(
-            self.clock.as_ref(),
-            deadline,
-            async { self.provider.connect(self.config.server).await },
-        )
+        let connection = match timeout_at(self.clock.as_ref(), deadline, async {
+            self.provider.connect(self.config.server).await
+        })
         .await
         {
             TimeoutResult::Value(result) => {

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Shared Transport Lattice UDP upstream and inbound datagram listener, with native connected-peer filtering, truncation rejection, deadline enforcement and UDP-to-TCP fallback tests.
+
 - Add `lattice-transport` for generic TCP connectors and `native-transport` for Linux TCP with the Async Lattice runtime. The new path reuses the DNS pipelined pool without a production Tokio or async-io dependency; existing optional transports are not yet migrated.
 
 - Runtime-neutral DoH supports owned wire queries, bounded streaming body

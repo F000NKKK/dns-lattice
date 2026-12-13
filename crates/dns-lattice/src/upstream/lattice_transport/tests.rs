@@ -12,7 +12,10 @@ use transport_lattice::{
 };
 
 use super::*;
-use crate::upstream::{PipelinedStreamBackend, PoolConfig, encode_frame};
+use crate::upstream::{
+    DatagramBackend, PipelinedStreamBackend, PoolConfig, UdpBackendConfig, UpstreamBackend,
+    encode_frame,
+};
 
 fn query(id: u16, name: &str) -> Message {
     Message {
@@ -134,4 +137,125 @@ fn expired_connect_budget_does_not_open_a_socket() {
         .block_on_until(Instant::now() + Duration::from_secs(2), opener.open())
         .unwrap();
     assert!(matches!(result, Err(Error::Timeout)));
+}
+
+#[test]
+fn native_udp_falls_back_to_native_tcp_under_one_runtime() {
+    use transport_lattice::platform::{UdpBind, UdpSocket};
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(runtime.handle());
+    let timeout = Duration::from_secs(5);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let udp = UdpBind::bind(&provider, address).await.unwrap();
+            let fallback = PipelinedStreamBackend::new(
+                PoolConfig::new().max_connections(1),
+                TransportTcpProvider::new(
+                    provider.clone(),
+                    Arc::clone(&clock),
+                    TcpBackendConfig {
+                        server: address,
+                        connect_timeout: timeout,
+                        read_timeout: timeout,
+                    },
+                ),
+                timeout,
+                timeout,
+                "tcp",
+                &address.to_string(),
+                Arc::clone(&clock),
+            )
+            .unwrap();
+            let backend = DatagramBackend::new(
+                UdpBackendConfig {
+                    server: address,
+                    timeout,
+                    bind_addr: None,
+                },
+                Arc::new(TransportDatagramProvider::new(provider, Arc::clone(&clock))),
+                Arc::new(fallback),
+            );
+            let (done, wait) = oneshot::channel();
+            let server = async {
+                let mut buffer = [0; 512];
+                let packet = udp.recv_from(&mut buffer).await.unwrap();
+                let mut answer = Message::decode(&buffer[..packet.len]).unwrap();
+                answer.header.qr = true;
+                answer.header.truncated = true;
+                udp.send_to(&answer.encode().unwrap(), packet.peer)
+                    .await
+                    .unwrap();
+                let (mut reader, mut writer) = listener.accept().await.unwrap().split();
+                let mut answer = read_message(&mut reader, &mut Vec::new()).await;
+                answer.header.qr = true;
+                write_all(&mut writer, &encode_frame(&answer).unwrap())
+                    .await
+                    .unwrap();
+                wait.await.unwrap();
+            };
+            let client = async {
+                let answer = backend.resolve(&query(99, "example.com")).await.unwrap();
+                assert_eq!(answer.header.id, 99);
+                assert!(answer.header.qr);
+                assert!(!answer.header.truncated);
+                done.send(()).unwrap();
+            };
+            async_lattice::join!(server, client);
+        })
+        .unwrap();
+    runtime.shutdown();
+}
+
+#[test]
+fn native_udp_listener_serves_dns_without_external_runtime() {
+    use crate::{
+        engine::Resolver,
+        server::{RequestHandler, TransportDatagramListener},
+    };
+    use dns_lattice_model::SplitDnsPolicy;
+    use transport_lattice::platform::{ConnectedUdpSocket, UdpConnect};
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = runtime.handle();
+    runtime
+        .block_on_until(Instant::now() + Duration::from_secs(5), async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener =
+                TransportDatagramListener::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                    .await
+                    .unwrap();
+            let client = UdpConnect::connect(
+                &provider,
+                "127.0.0.1:0".parse().unwrap(),
+                listener.local_addr().unwrap(),
+            )
+            .await
+            .unwrap();
+            let handler = RequestHandler::new(Arc::new(
+                Resolver::builder(SplitDnsPolicy::builder().build()).build(),
+            ));
+            let server = async {
+                handler.serve_datagram_once(&listener).await.unwrap();
+            };
+            let request = async {
+                client
+                    .send(&query(101, "example.com").encode().unwrap())
+                    .await
+                    .unwrap();
+                let mut buffer = [0; 512];
+                let response = client.recv(&mut buffer).await.unwrap();
+                assert!(!response.truncated);
+                let message = Message::decode(&buffer[..response.len]).unwrap();
+                assert_eq!(message.header.id, 101);
+                assert_eq!(message.header.rcode, Rcode::ServFail);
+            };
+            async_lattice::join!(server, request);
+        })
+        .unwrap();
 }

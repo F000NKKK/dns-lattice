@@ -139,7 +139,7 @@ pub use tls_stream::{
 #[cfg(feature = "lattice-transport")]
 mod lattice_transport;
 #[cfg(feature = "lattice-transport")]
-pub use lattice_transport::TransportTcpProvider;
+pub use lattice_transport::{TransportDatagramProvider, TransportTcpProvider};
 
 mod multiplex;
 mod pooled_stream;
