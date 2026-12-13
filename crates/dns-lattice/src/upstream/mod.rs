@@ -115,7 +115,7 @@ mod pending_table;
 mod pool;
 pub use pool::{PoolConfig, PoolStats};
 mod http_transport;
-pub use http_transport::{DohResponse, DohTransport, HttpBackend};
+pub use http_transport::{DohBody, DohResponse, DohTransport, HttpBackend, MAX_DNS_MESSAGE};
 
 mod nameservers;
 pub use nameservers::{NameServerBalancer, NameServerPool, RoundRobin};

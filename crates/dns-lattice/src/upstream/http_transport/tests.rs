@@ -10,7 +10,7 @@ struct Mock {
 impl DohTransport for Mock {
     async fn exchange(&self, query: &[u8], timeout: Duration, max: usize) -> Result<DohResponse> {
         assert_eq!(Message::decode(query).unwrap().header.id, 0);
-        assert_eq!(timeout, Duration::from_secs(2));
+        assert!(!timeout.is_zero() && timeout <= Duration::from_secs(2));
         assert_eq!(max, 65535);
         Ok(DohResponse {
             status: self.status,
@@ -122,4 +122,105 @@ fn zero_timeout_does_not_call_transport() {
         async_io::block_on(backend.resolve(&query())),
         Err(Error::Timeout)
     ));
+}
+
+#[test]
+fn body_moves_first_chunk_and_rejects_overflow_without_mutation() {
+    let first = vec![1, 2, 3];
+    let address = first.as_ptr();
+    let mut body = DohBody::new(4);
+    body.append_owned(first).unwrap();
+    assert_eq!(body.bytes.as_ptr(), address);
+    assert!(body.append(&[4, 5]).is_err());
+    assert_eq!(body.bytes, [1, 2, 3]);
+    body.append(&[4]).unwrap();
+    assert_eq!(body.into_bytes(), [1, 2, 3, 4]);
+
+    let mut body = DohBody::new(usize::MAX);
+    assert!(body.append_owned(vec![0; MAX_DNS_MESSAGE + 1]).is_err());
+    assert!(body.into_bytes().is_empty());
+}
+
+#[test]
+fn backend_uses_owned_exchange_when_transport_supports_it() {
+    struct Owned;
+
+    #[async_trait]
+    impl DohTransport for Owned {
+        async fn exchange(&self, _: &[u8], _: Duration, _: usize) -> Result<DohResponse> {
+            panic!("borrowed exchange must not be used")
+        }
+
+        async fn exchange_owned(
+            &self,
+            query: Vec<u8>,
+            _: Duration,
+            max: usize,
+        ) -> Result<DohResponse> {
+            let mut answer = Message::decode(&query).unwrap();
+            assert_eq!(answer.header.id, 0);
+            answer.header.qr = true;
+            let mut body = DohBody::new(max);
+            body.append_owned(answer.encode().unwrap())?;
+            Ok(DohResponse {
+                status: 200,
+                content_type: Some("application/dns-message".into()),
+                body: body.into_bytes(),
+            })
+        }
+    }
+
+    let backend = HttpBackend::new(Arc::new(Owned), Duration::from_secs(2));
+    assert_eq!(
+        async_io::block_on(backend.resolve(&query())).unwrap().header.id,
+        42
+    );
+}
+
+#[test]
+fn outer_deadline_cancels_unresponsive_http_exchange() {
+    use async_lattice::executor::{BackgroundTask, BoxTask};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct TimerExecutor;
+    impl BackgroundExecutor for TimerExecutor {
+        fn spawn(&self, _: BoxTask) -> Box<dyn BackgroundTask> {
+            panic!("HTTP backend must not spawn background tasks")
+        }
+
+        fn sleep(&self, duration: Duration) -> BoxTask {
+            Box::pin(async move {
+                async_io::Timer::after(duration).await;
+            })
+        }
+    }
+
+    struct Pending(Arc<AtomicBool>);
+    struct DropProbe<'a>(&'a AtomicBool);
+
+    impl Drop for DropProbe<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    #[async_trait]
+    impl DohTransport for Pending {
+        async fn exchange(&self, _: &[u8], _: Duration, _: usize) -> Result<DohResponse> {
+            let _probe = DropProbe(&self.0);
+            std::future::pending().await
+        }
+    }
+
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let backend = HttpBackend::new(
+        Arc::new(Pending(Arc::clone(&cancelled))),
+        Duration::from_millis(100),
+    )
+    .with_executor(Arc::new(TimerExecutor));
+    assert!(matches!(
+        async_io::block_on(backend.resolve(&query())),
+        Err(Error::Timeout)
+    ));
+    assert!(cancelled.load(Ordering::Acquire));
 }
