@@ -140,8 +140,7 @@ impl DatagramBackend {
                     .exchange(socket.as_ref(), sent, deadline, &mut buffer)
                     .await?;
                 if rejects_edns(&first) {
-                    self
-                        .exchange(socket.as_ref(), query, deadline, &mut buffer)
+                    self.exchange(socket.as_ref(), query, deadline, &mut buffer)
                         .await?
                 } else {
                     let mut answer = first;
