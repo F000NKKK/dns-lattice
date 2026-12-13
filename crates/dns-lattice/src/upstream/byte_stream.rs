@@ -140,12 +140,8 @@ impl StreamBackend {
             Err(TryAcquireError::NoPermits) => {}
         }
         let budget = phase_budget(deadline, budget)?;
-        match timeout_at_with_timer(
-            deadline,
-            self.provider.sleep(budget),
-            admission.acquire(),
-        )
-        .await
+        match timeout_at_with_timer(deadline, self.provider.sleep(budget), admission.acquire())
+            .await
         {
             TimeoutResult::Value(Ok(permit)) => Ok(Some(permit)),
             TimeoutResult::Value(Err(_)) => Err(Error::Transport("stream admission closed".into())),
