@@ -243,6 +243,7 @@ fn closing_transfers_move_only_waiters_and_releases_table_storage() {
     assert_eq!(values, (1..32).step_by(2).collect::<Vec<_>>());
 }
 
+#[cfg(feature = "tokio-runtime")]
 #[test]
 fn legacy_tokio_clock_can_be_converted_at_the_boundary() {
     let now = tokio::time::Instant::now();
@@ -250,5 +251,36 @@ fn legacy_tokio_clock_can_be_converted_at_the_boundary() {
     let id = t.register("q", now).unwrap();
     assert_eq!(t.orphan(id, now), Some("q"));
     t.sweep(now + Duration::from_secs(5));
+    assert!(t.is_empty());
+}
+
+#[test]
+fn response_routing_handles_out_of_order_ids_and_late_answers() {
+    let now = Instant::now();
+    let mut t = table(4, u16::MAX - 1);
+    let first = t.register("first", now).unwrap();
+    let second = t.register("second", now).unwrap();
+    let cancelled = t.register("cancelled", now).unwrap();
+    assert_eq!(t.orphan(cancelled, now), Some("cancelled"));
+
+    assert_eq!(t.take_response(&[]), None);
+    assert_eq!(t.take_response(&[0]), None);
+    assert_eq!(t.pending_len(), 2);
+    assert_eq!(
+        t.take_response(&second.to_be_bytes()),
+        Some(Taken::Pending("second"))
+    );
+    assert_eq!(
+        t.take_response(&cancelled.to_be_bytes()),
+        Some(Taken::Orphaned)
+    );
+    assert_eq!(
+        t.take_response(&first.to_be_bytes()),
+        Some(Taken::Pending("first"))
+    );
+    assert_eq!(
+        t.take_response(&second.to_be_bytes()),
+        Some(Taken::Unknown)
+    );
     assert!(t.is_empty());
 }

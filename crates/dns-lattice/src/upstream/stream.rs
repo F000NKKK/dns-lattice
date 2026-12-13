@@ -341,16 +341,14 @@ impl StreamConn {
 
 /// Tells one frame what to do. Returns `false` when the connection ended.
 fn dispatch(shared: &ConnShared, hooks: &PoolHooks, frame: &[u8]) -> bool {
-    let Some(id_bytes) = frame.first_chunk::<2>() else {
-        // Too short to carry an id: not a DNS message at all, and no query
-        // is the offender.
-        shared.fail(&Failure::closed("upstream sent an undecodable response"));
-        return false;
-    };
-    let id = u16::from_be_bytes(*id_bytes);
     let taken = {
         let mut st = lock(&shared.state);
-        let taken = st.table.take(id);
+        let Some(taken) = st.table.take_response(frame) else {
+            // A short frame cannot identify the query that caused it.
+            drop(st);
+            shared.fail(&Failure::closed("upstream sent an undecodable response"));
+            return false;
+        };
         match &taken {
             Taken::Pending(_) => st.slack = st.slack.max(UNSOLICITED_LIMIT),
             Taken::Orphaned => {}

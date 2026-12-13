@@ -109,6 +109,12 @@ use tokio::net::{TcpStream, UdpSocket};
 #[cfg(feature = "tokio-runtime")]
 use tokio::time::{Instant, timeout, timeout_at};
 
+// Shared query bookkeeping is also compiled and tested without the legacy
+// runtime. Production users currently enter through the legacy stream pool.
+#[cfg(any(test, feature = "tokio-runtime"))]
+#[path = "pool/table.rs"]
+mod pending_table;
+
 #[cfg(feature = "tokio-runtime")]
 mod pool;
 #[cfg(feature = "tokio-runtime")]

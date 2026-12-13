@@ -65,13 +65,12 @@ use crate::observability::PoolCloseReason;
 
 mod admission;
 mod policy;
-mod table;
 
 pub(crate) use admission::Pool;
 use policy::Counters;
 pub use policy::{PoolConfig, PoolStats};
 pub(crate) use policy::{PoolHooks, PoolObserver};
-pub(crate) use table::{PendingTable, Taken};
+pub(crate) use super::pending_table::{PendingTable, Taken};
 
 #[cfg(test)]
 pub(crate) mod recorder;

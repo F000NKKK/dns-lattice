@@ -214,6 +214,14 @@ impl<T> PendingTable<T> {
         Some(value)
     }
 
+    /// Routes a response by its wire ID. A short frame cannot identify any
+    /// query and leaves every slot intact. Decoding and question validation
+    /// remain the transport's responsibility.
+    pub(crate) fn take_response(&mut self, frame: &[u8]) -> Option<Taken<T>> {
+        let id = u16::from_be_bytes(*frame.first_chunk::<2>()?);
+        Some(self.take(id))
+    }
+
     /// Removes the slot for an answer that arrived with `id`.
     pub(crate) fn take(&mut self, id: u16) -> Taken<T> {
         match self.slots.remove(&id) {
@@ -243,4 +251,5 @@ impl<T> PendingTable<T> {
 }
 
 #[cfg(test)]
+#[path = "table/tests.rs"]
 mod tests;
