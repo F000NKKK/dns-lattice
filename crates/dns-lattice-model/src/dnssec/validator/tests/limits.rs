@@ -267,7 +267,7 @@ fn configured_nsec3_limit_above_default_and_u16_max() {
         let mut labels = vec![label];
         labels.extend(party.zone.labels().map(<[u8]>::to_vec));
         let record = ResourceRecord {
-            name: crate::Name(labels),
+            name: crate::Name::from_labels(labels.iter().map(Vec::as_slice)).unwrap(),
             ..record
         };
         let (rrset, sigs) = signed_proof(&party, &record.name.clone(), vec![record]);

@@ -1,0 +1,121 @@
+use std::{sync::Arc, time::Instant};
+
+use async_lattice::{native::Runtime, runtime::oneshot};
+use dns_lattice_model::{
+    Class, Header, Message, Name, Opcode, Question, Rcode, RecordType, SplitDnsPolicy,
+};
+use transport_lattice::{
+    NativeProvider,
+    platform::{TcpBind, TcpConnector, TcpListener},
+};
+
+use super::*;
+use crate::{engine::Resolver, upstream::encode_frame};
+
+fn query(id: u16) -> Message {
+    Message {
+        header: Header {
+            id,
+            qr: false,
+            opcode: Opcode::Query,
+            authoritative: false,
+            truncated: false,
+            recursion_desired: true,
+            recursion_available: false,
+            authenticated_data: false,
+            checking_disabled: false,
+            rcode: Rcode::NoError,
+        },
+        questions: vec![Question {
+            name: Name::from_ascii("example.com").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::In,
+        }],
+        answers: vec![],
+        authorities: vec![],
+        additionals: vec![],
+    }
+}
+
+#[test]
+fn native_server_reads_coalesced_frames_and_shuts_down() {
+    let mut runtime = Runtime::new().unwrap();
+    let clock = runtime.handle();
+    let timeout = Duration::from_secs(5);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let handler = RequestHandler::new(Arc::new(
+                Resolver::builder(SplitDnsPolicy::builder().build()).build(),
+            ));
+            let (done, stop) = oneshot::channel();
+            let server = handler.serve_transport_streams_until(
+                &listener,
+                &clock,
+                NonZeroUsize::new(2).unwrap(),
+                timeout,
+                async {
+                    stop.await.unwrap();
+                },
+            );
+            let client = async {
+                let (mut reader, mut writer) = TcpConnector::connect(&provider, address)
+                    .await
+                    .unwrap()
+                    .split();
+                let mut data = encode_frame(&query(10)).unwrap();
+                data.extend_from_slice(&encode_frame(&query(11)).unwrap());
+                write_all(&mut writer, &data).await.unwrap();
+                let mut frames = Frames::default();
+                for id in [10, 11] {
+                    let message = Message::decode(frames.next(&mut reader).await.unwrap()).unwrap();
+                    assert_eq!(message.header.id, id);
+                    assert_eq!(message.header.rcode, Rcode::ServFail);
+                }
+                done.send(()).unwrap();
+            };
+            let (result, ()) = async_lattice::join!(server, client);
+            result.unwrap();
+        })
+        .unwrap();
+}
+
+#[test]
+fn partial_frame_expires_without_waiting_for_more_bytes() {
+    let mut runtime = Runtime::new().unwrap();
+    let clock = runtime.handle();
+    runtime
+        .block_on_until(Instant::now() + Duration::from_secs(5), async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let handler = RequestHandler::new(Arc::new(
+                Resolver::builder(SplitDnsPolicy::builder().build()).build(),
+            ));
+            let (done, wait) = oneshot::channel();
+            let server = async {
+                let (reader, writer) = listener.accept().await.unwrap().split();
+                let result = handler
+                    .serve_transport_stream(reader, writer, &clock, Duration::from_millis(50))
+                    .await;
+                assert!(matches!(result, Err(Error::Timeout)));
+                done.send(()).unwrap();
+            };
+            let client = async {
+                let (_reader, mut writer) = TcpConnector::connect(&provider, address)
+                    .await
+                    .unwrap()
+                    .split();
+                write_all(&mut writer, &[0, 100, 1]).await.unwrap();
+                wait.await.unwrap();
+            };
+            async_lattice::join!(server, client);
+        })
+        .unwrap();
+}

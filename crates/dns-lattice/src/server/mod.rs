@@ -22,6 +22,8 @@ pub use async_io::{AsyncIoDatagramListener, AsyncIoStreamListener};
 #[cfg(feature = "lattice-transport")]
 mod lattice_transport;
 #[cfg(feature = "lattice-transport")]
+mod transport_stream;
+#[cfg(feature = "lattice-transport")]
 pub use lattice_transport::TransportDatagramListener;
 
 #[cfg(feature = "tls-stream")]

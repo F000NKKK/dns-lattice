@@ -429,7 +429,7 @@ pub(super) fn nsec3_record(
     types: &[u16],
 ) -> ResourceRecord {
     ResourceRecord {
-        name: Name(vec![nsec3_owner_label(hash)]),
+        name: Name::from_labels([nsec3_owner_label(hash).as_slice()]).unwrap(),
         rtype: RecordType::Other(50),
         class: Class::In,
         ttl: 60,

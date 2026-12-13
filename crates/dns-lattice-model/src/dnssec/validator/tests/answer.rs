@@ -413,7 +413,7 @@ fn wildcard_expansion_nsec3_rfc_5155_8_8_is_secure() {
         let mut labels = vec![label];
         labels.extend(party.zone.labels().map(<[u8]>::to_vec));
         crate::ResourceRecord {
-            name: crate::Name(labels),
+            name: crate::Name::from_labels(labels.iter().map(Vec::as_slice)).unwrap(),
             ..record
         }
     };
@@ -473,7 +473,7 @@ fn effect_dummy(
     let label = record.name.labels().next().unwrap().to_vec();
     let mut labels = vec![label];
     labels.extend(party.zone.labels().map(<[u8]>::to_vec));
-    record.name = crate::Name(labels);
+    record.name = crate::Name::from_labels(labels.iter().map(Vec::as_slice)).unwrap();
     signed_proof(party, &record.name.clone(), vec![record])
 }
 

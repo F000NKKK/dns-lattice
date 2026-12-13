@@ -106,7 +106,7 @@ fn place(record: ResourceRecord, zone: &crate::Name) -> ResourceRecord {
     let mut labels = vec![label];
     labels.extend(zone.labels().map(<[u8]>::to_vec));
     ResourceRecord {
-        name: crate::Name(labels),
+        name: crate::Name::from_labels(labels.iter().map(Vec::as_slice)).unwrap(),
         ..record
     }
 }
