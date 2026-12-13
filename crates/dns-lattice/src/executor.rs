@@ -89,7 +89,9 @@ impl TaskSpawner for TokioSpawner {
 /// paused-clock tests and production deadlines agree.
 #[cfg(feature = "tokio-runtime")]
 pub(crate) mod legacy_timer {
-    use super::{Duration, Future, TimeoutError};
+    #[cfg(test)]
+    use super::Duration;
+    use super::{Future, TimeoutError};
     use async_lattice::runtime::timer::timeout_with_deadline;
     pub(crate) use tokio::time::{Instant, sleep_until};
 
@@ -102,7 +104,8 @@ pub(crate) mod legacy_timer {
             .into_result()
     }
 
-    pub(crate) async fn timeout<T>(
+    #[cfg(test)]
+    async fn timeout<T>(
         duration: Duration,
         future: impl Future<Output = T>,
     ) -> Result<T, TimeoutError> {

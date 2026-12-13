@@ -19,6 +19,9 @@ use dns_lattice_model::Message;
 
 use super::pending_table::{PendingTable, Taken};
 
+mod writer;
+pub(super) use writer::run_writer;
+
 /// The most bytes one length-prefixed frame can occupy: the 2-byte prefix and
 /// a 65 535-byte message.
 const MAX_FRAME_LEN: usize = 2 + u16::MAX as usize;

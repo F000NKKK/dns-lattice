@@ -65,23 +65,19 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use async_lattice::{io as lattice_io, runtime::fifo};
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, Opcode};
 use tokio::io::{AsyncRead, AsyncWrite};
-use crate::executor::legacy_timer::{Instant, timeout, timeout_at};
+use crate::executor::legacy_timer::{Instant, sleep_until, timeout_at};
 
 #[cfg(test)]
 use super::multiplex::set_wire_id;
-use super::multiplex::{ConnShared, Connection, Failure, Submitted, run_reader};
+use super::multiplex::{Connection, Failure, Submitted, run_reader, run_writer};
 use super::pool::{AbortOnDrop, Connector, Pool, PoolConfig, PoolHooks, PoolStats};
 use super::{IdCheck, encode_frame, validate_response};
 
 mod io_adapter;
 use io_adapter::{Reader, Writer};
-
-/// Most frames the writer coalesces into one `write_all`.
-const WRITE_BATCH: usize = 64;
 
 /// How a stream pool opens the transport of one upstream.
 pub(crate) trait StreamOpen: Send + Sync + 'static {
@@ -118,6 +114,8 @@ impl StreamConn {
             queue,
             Arc::clone(&core.shared),
             read_timeout,
+            || Instant::now().into_std(),
+            |deadline| sleep_until(Instant::from_std(deadline)),
         ));
         Self { core, reader, writer }
     }
@@ -126,53 +124,6 @@ impl StreamConn {
         self.core.shutdown();
         self.reader.abort();
         self.writer.abort();
-    }
-}
-
-async fn run_writer<W: lattice_io::AsyncWrite>(
-    mut write: W,
-    mut queue: fifo::Receiver<Vec<u8>>,
-    shared: Arc<ConnShared>,
-    write_timeout: Duration,
-) {
-    let mut out: Vec<u8> = Vec::new();
-    loop {
-        let received = async_lattice::select! {
-            () = shared.wait_closed() => return,
-            frame = queue.recv() => frame,
-        };
-        let Some(first) = received else { return };
-        // The common one-frame case writes directly from the owned frame.
-        // For a burst, coalesce into the reusable buffer without allocating
-        // a separate list of frame owners.
-        let bytes = if let Ok(second) = queue.try_recv() {
-            out.clear();
-            out.extend_from_slice(&first);
-            out.extend_from_slice(&second);
-            for _ in 2..WRITE_BATCH {
-                let Ok(frame) = queue.try_recv() else { break };
-                out.extend_from_slice(&frame);
-            }
-            out.as_slice()
-        } else {
-            first.as_slice()
-        };
-        let written = timeout(write_timeout, async {
-            lattice_io::write_all(&mut write, bytes).await?;
-            write.flush().await
-        })
-        .await;
-        match written {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => {
-                shared.fail(&Failure::closed(err.to_string()));
-                return;
-            }
-            Err(_) => {
-                shared.fail(&Failure::terminal(Error::Timeout));
-                return;
-            }
-        }
     }
 }
 

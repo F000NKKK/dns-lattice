@@ -1,4 +1,6 @@
 use std::collections::VecDeque;
+
+use async_lattice::runtime::fifo;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use dns_lattice_model::{Class, Header, Name, Question, Rcode, RecordType};
@@ -518,7 +520,15 @@ async fn shared_fifo_writer_drains_owned_frames_in_order() {
     let (core, _unused_queue) = Connection::new(3, Duration::from_secs(1));
     let shared = Arc::clone(&core.shared);
     let (writer, mut reader) = tokio::io::duplex(64);
-    run_writer(Writer(writer), queue, shared, Duration::from_secs(1)).await;
+    run_writer(
+        Writer(writer),
+        queue,
+        shared,
+        Duration::from_secs(1),
+        || Instant::now().into_std(),
+        |deadline| sleep_until(Instant::from_std(deadline)),
+    )
+    .await;
     let mut received = Vec::new();
     reader.read_to_end(&mut received).await.unwrap();
     assert_eq!(received, expected);

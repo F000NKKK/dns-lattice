@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The multiplex writer now uses only Async Lattice I/O, FIFO and strict
+  caller-clock deadlines. Closing a connection cancels a pending write
+  without waiting for its timer. The legacy transport supplies the clock
+  and timer adapter; independent tests cover short writes, closure and
+  timeout. Updated the Async Lattice pin to include upstream CI corrections.
+
 - Extracted the pipelined request registry, cancellation and response reader
   into a runtime-neutral module with an explicit cancellation clock. Legacy
   TCP/DoT reuses that module. Tests exercise fragmented, reordered responses
