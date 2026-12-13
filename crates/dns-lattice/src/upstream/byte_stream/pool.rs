@@ -62,7 +62,11 @@ impl<S, B> IdlePool<S, B> {
         }
     }
 
-    pub(in crate::upstream) fn with_idle_config(self, max_idle: usize, idle_timeout: Duration) -> Self {
+    pub(in crate::upstream) fn with_idle_config(
+        self,
+        max_idle: usize,
+        idle_timeout: Duration,
+    ) -> Self {
         Self {
             max_lifetime: self.max_lifetime,
             ..Self::new(max_idle, idle_timeout)
@@ -171,6 +175,29 @@ impl IdlePool<Box<dyn ByteStream>, Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_pool_expiry_uses_the_supplied_clock() {
+        let now = Instant::now();
+        let pool = IdlePool::<String, usize>::new(1, Duration::from_secs(5))
+            .with_max_lifetime(Duration::from_secs(10));
+        pool.put_at(
+            Connection::with_buffer(String::from("session"), now, 7),
+            now,
+        );
+        let connection = pool.take_at(now + Duration::from_secs(4)).unwrap();
+        assert_eq!(connection.stream, "session");
+        assert_eq!(connection.response_buffer, 7);
+        pool.put_at(connection, now + Duration::from_secs(4));
+        assert_eq!(pool.purge_expired_at(now + Duration::from_secs(8)), 0);
+        assert_eq!(pool.purge_expired_at(now + Duration::from_secs(9)), 1);
+        pool.put_at(
+            Connection::with_buffer(String::from("expired"), now, 0),
+            now + Duration::from_secs(10),
+        );
+        assert!(pool.take_at(now + Duration::from_secs(10)).is_none());
+    }
+
     use async_trait::async_trait;
     use dns_lattice_core::Result;
     use std::sync::{

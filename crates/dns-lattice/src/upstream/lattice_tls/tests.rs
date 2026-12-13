@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{num::NonZeroUsize, time::Duration};
 
 use async_lattice::native::Runtime;
 use dns_lattice_model::{Class, Header, Name, Opcode, Question, Rcode, RecordType};
@@ -83,6 +83,11 @@ fn roundtrip(name: &'static str, valid: bool) {
                 provider,
                 RustlsClient::new(client_config, name.try_into().unwrap()),
                 Arc::clone(&clock),
+            )
+            .with_sequential_pool(
+                NonZeroUsize::new(1).unwrap(),
+                Duration::from_secs(30),
+                Duration::from_secs(60),
             );
             let server = async {
                 let (reader, writer) = listener.accept().await.unwrap().split();
@@ -95,17 +100,24 @@ fn roundtrip(name: &'static str, valid: bool) {
                 }
                 let mut session = result.unwrap();
                 let mut frames = Frames::default();
-                let mut answer = Message::decode(frames.next(&mut session).await.unwrap()).unwrap();
-                answer.header.qr = true;
-                write_frame(&mut session, &answer.encode().unwrap())
-                    .await
-                    .unwrap();
+                for _ in 0..2 {
+                    let mut answer =
+                        Message::decode(frames.next(&mut session).await.unwrap()).unwrap();
+                    answer.header.qr = true;
+                    write_frame(&mut session, &answer.encode().unwrap())
+                        .await
+                        .unwrap();
+                }
             };
             let client = async {
-                let request = query();
+                let mut request = query();
                 let result = backend.resolve(&request).await;
                 if valid {
                     let answer = result.unwrap();
+                    assert_eq!(answer.header.id, request.header.id);
+                    assert_eq!(answer.questions, request.questions);
+                    request.header.id += 1;
+                    let answer = backend.resolve(&request).await.unwrap();
                     assert_eq!(answer.header.id, request.header.id);
                     assert_eq!(answer.questions, request.questions);
                 } else {
@@ -118,15 +130,13 @@ fn roundtrip(name: &'static str, valid: bool) {
 }
 
 #[test]
-fn native_dot_validates_server_identity() {
+fn native_dot_reuses_one_authenticated_session_and_rejects_wrong_identity() {
     roundtrip("localhost", true);
     roundtrip("wrong.example", false);
 }
 
 #[test]
 fn native_dot_listener_reuses_session_and_survives_failed_handshake() {
-    use std::num::NonZeroUsize;
-
     use async_lattice::runtime::oneshot;
     use dns_lattice_model::SplitDnsPolicy;
 
