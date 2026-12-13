@@ -305,7 +305,7 @@ async fn pool_respects_explicit_runtime_clock_and_scheduler() {
     }
 
     impl TaskSpawner for ShiftedRuntime {
-        type Handle = TokioTask;
+        type Handle = TestTokioTask;
 
         fn spawn_task(&self, task: impl Future<Output = ()> + Send + 'static) -> Self::Handle {
             self.spawned.fetch_add(1, Ordering::SeqCst);
@@ -317,7 +317,7 @@ async fn pool_respects_explicit_runtime_clock_and_scheduler() {
     let runtime = Arc::new(ShiftedRuntime {
         spawned: AtomicUsize::new(0),
     });
-    let pool = Pool::with_runtime(
+    let pool = RuntimePool::with_runtime(
         config(1, 1),
         Arc::clone(&fake),
         Duration::from_secs(5),

@@ -109,15 +109,10 @@ use tokio::net::{TcpStream, UdpSocket};
 #[cfg(feature = "tokio-runtime")]
 use tokio::time::{Instant, timeout, timeout_at};
 
-// Shared query bookkeeping is also compiled and tested without the legacy
-// runtime. Production users currently enter through the legacy stream pool.
-#[cfg(any(test, feature = "tokio-runtime"))]
 #[path = "pool/table.rs"]
 mod pending_table;
 
-#[cfg(feature = "tokio-runtime")]
 mod pool;
-#[cfg(feature = "tokio-runtime")]
 pub use pool::{PoolConfig, PoolStats};
 mod http_transport;
 pub use http_transport::{DohResponse, DohTransport, HttpBackend};
@@ -138,8 +133,9 @@ pub(crate) mod tls_stream;
 #[cfg(feature = "tls-stream")]
 pub use tls_stream::{AsyncByteStream, RawStreamProvider, TlsStreamProvider};
 
-#[cfg(any(test, feature = "tokio-runtime"))]
 mod multiplex;
+mod pooled_stream;
+pub use pooled_stream::{PipelinedStreamBackend, SplitStreamProvider, StreamRuntime};
 #[cfg(feature = "tokio-runtime")]
 mod stream;
 #[cfg(feature = "tokio-runtime")]

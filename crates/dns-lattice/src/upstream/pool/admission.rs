@@ -9,6 +9,7 @@ use async_lattice::runtime::{
 };
 use dns_lattice_core::{Error, Result};
 use async_lattice::runtime::timer::{Clock, timeout_at};
+#[cfg(feature = "tokio-runtime")]
 use crate::executor::TokioSpawner;
 
 use super::{
@@ -22,7 +23,7 @@ use super::{
 /// connection. Dropping it, including when the owning future is cancelled,
 /// releases both and records the connection's activity. A lease never
 /// outlives the pool it came from by more than the `Arc` it holds.
-pub(crate) struct Lease<K: Connector, R: PoolRuntime = TokioSpawner> {
+pub(crate) struct Lease<K: Connector, R: PoolRuntime> {
     shared: Arc<Shared<K, R>>,
     entry_id: u64,
     conn: Arc<K::Conn>,
@@ -137,17 +138,18 @@ impl<K: Connector, R: PoolRuntime> Drop for Lease<K, R> {
 /// The pool is the owner of every task and connection it creates; dropping it
 /// aborts the tasks and closes the connections. Methods that may start a
 /// task use the supplied runtime.
-pub(crate) struct Pool<K: Connector, R: PoolRuntime = TokioSpawner> {
+pub(crate) struct RuntimePool<K: Connector, R: PoolRuntime> {
     pub(super) shared: Arc<Shared<K, R>>,
 }
 
-impl<K: Connector> Pool<K, TokioSpawner> {
+#[cfg(feature = "tokio-runtime")]
+impl<K: Connector> RuntimePool<K, TokioSpawner> {
     /// Creates a pool.
     ///
     /// `drain_grace` is how long a connection past its maximum lifetime may
     /// keep serving its in-flight queries before it is closed regardless; a
     /// transport passes its read timeout. No task is started and no
-    /// connection opened until the first [`Pool::acquire`].
+    /// connection opened until the first [`RuntimePool::acquire`].
     pub(crate) fn new(
         config: PoolConfig,
         connector: Arc<K>,
@@ -166,7 +168,7 @@ impl<K: Connector> Pool<K, TokioSpawner> {
     }
 }
 
-impl<K: Connector, R: PoolRuntime> Pool<K, R> {
+impl<K: Connector, R: PoolRuntime> RuntimePool<K, R> {
     /// Creates a pool with an explicit scheduler and clock.
     pub(crate) fn with_runtime(
         config: PoolConfig,
@@ -183,7 +185,7 @@ impl<K: Connector, R: PoolRuntime> Pool<K, R> {
         let drain_grace = config
             .max_lifetime_value()
             .map_or(drain_grace, |lifetime| drain_grace.min(lifetime));
-        Pool {
+        RuntimePool {
             shared: Arc::new(Shared {
                 config,
                 observer,

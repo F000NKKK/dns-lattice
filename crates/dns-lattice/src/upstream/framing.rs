@@ -33,7 +33,6 @@ pub(crate) async fn read_payload(
 /// Visits complete length-prefixed frames in arrival order, retaining the
 /// incomplete suffix. The callback borrows each payload without copying.
 /// A false result stops processing; the caller must discard the connection.
-#[cfg(any(test, feature = "tokio-runtime"))]
 pub(super) fn visit_frames(buffer: &mut Vec<u8>, mut visit: impl FnMut(&[u8]) -> bool) -> bool {
     let mut consumed = 0;
     while let Some(rest) = buffer.get(consumed..) {

@@ -65,16 +65,25 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dns_lattice_core::{Error, Result};
-use dns_lattice_model::{Message, Opcode};
+use dns_lattice_core::Result;
+#[cfg(test)]
+use dns_lattice_core::Error;
+use dns_lattice_model::Message;
+#[cfg(test)]
+use dns_lattice_model::Opcode;
 use tokio::io::{AsyncRead, AsyncWrite};
-use crate::executor::legacy_timer::{Instant, LegacyClock, timeout_at};
+use crate::executor::TokioSpawner;
+#[cfg(test)]
+use crate::executor::legacy_timer::{Instant, LegacyClock};
 
 #[cfg(test)]
 use super::multiplex::set_wire_id;
-use super::multiplex::{Connection, Failure, Submitted, run_reader, run_writer};
-use super::pool::{AbortOnDrop, Connector, Pool, PoolConfig, PoolHooks, PoolStats};
-use super::{IdCheck, encode_frame, validate_response};
+#[cfg(test)]
+use super::multiplex::{Connection, run_writer};
+use super::pool::{PoolConfig, PoolStats};
+use super::{PipelinedStreamBackend, SplitStreamProvider};
+#[cfg(test)]
+use super::encode_frame;
 
 mod io_adapter;
 use io_adapter::{Reader, Writer};
@@ -90,103 +99,21 @@ pub(crate) trait StreamOpen: Send + Sync + 'static {
     fn open(&self) -> impl Future<Output = Result<Self::Stream>> + Send;
 }
 
-/// A pooled connection using the legacy scheduler and the shared engine.
-pub(crate) struct StreamConn {
-    core: Connection,
-    reader: AbortOnDrop,
-    writer: AbortOnDrop,
-}
+struct LegacyOpen<O>(O);
 
-impl StreamConn {
-    fn spawn<S>(stream: S, hooks: PoolHooks, max_in_flight: usize, read_timeout: Duration) -> Self
-    where
-        S: AsyncRead + AsyncWrite + Send + 'static,
-    {
-        let (read_half, write_half) = tokio::io::split(stream);
-        let (core, queue) = Connection::new(max_in_flight, read_timeout);
-        let reader = AbortOnDrop::spawn(run_reader(
-            Reader(read_half),
-            Arc::clone(&core.shared),
-            move || hooks.record_unsolicited(),
-        ));
-        let writer = AbortOnDrop::spawn(run_writer(
-            Writer(write_half),
-            queue,
-            Arc::clone(&core.shared),
-            read_timeout,
-            LegacyClock,
-        ));
-        Self { core, reader, writer }
-    }
+impl<O: StreamOpen> SplitStreamProvider for LegacyOpen<O> {
+    type Reader = Reader<tokio::io::ReadHalf<O::Stream>>;
+    type Writer = Writer<tokio::io::WriteHalf<O::Stream>>;
 
-    fn shutdown(&self) {
-        self.core.shutdown();
-        self.reader.abort();
-        self.writer.abort();
+    async fn open(&self) -> Result<(Self::Reader, Self::Writer)> {
+        let (reader, writer) = tokio::io::split(self.0.open().await?);
+        Ok((Reader(reader), Writer(writer)))
     }
 }
 
-/// Opens stream connections for the pool and describes how to probe and close
-/// them.
-pub(crate) struct StreamConnector<O: StreamOpen> {
-    opener: O,
-    max_in_flight: usize,
-    read_timeout: Duration,
-}
-
-impl<O: StreamOpen> Connector for StreamConnector<O> {
-    type Conn = StreamConn;
-
-    async fn connect(&self, hooks: PoolHooks) -> Result<StreamConn> {
-        let stream = self.opener.open().await?;
-        Ok(StreamConn::spawn(
-            stream,
-            hooks,
-            self.max_in_flight,
-            self.read_timeout,
-        ))
-    }
-
-    fn is_alive(&self, conn: &StreamConn) -> bool {
-        !conn.core.shared.is_dead()
-    }
-
-    fn close(&self, conn: &StreamConn) {
-        conn.shutdown();
-    }
-
-    fn peer_closed(&self, conn: &StreamConn) -> bool {
-        conn.core.shared.peer_closed()
-    }
-}
-
-/// A failed attempt and whether the retry rule allows another one.
-struct AttemptError {
-    error: Error,
-    retry: bool,
-}
-
-impl AttemptError {
-    fn final_(error: Error) -> Self {
-        AttemptError {
-            error,
-            retry: false,
-        }
-    }
-}
-
-/// The pooled, pipelined client of one stream upstream.
-pub(crate) struct StreamPool<O: StreamOpen> {
-    pool: Pool<StreamConnector<O>>,
-    /// How long a query waits for its answer, and how long a write may take.
-    read_timeout: Duration,
-    /// The longest one call may take in total, retry included.
-    call_budget: Duration,
-}
+pub(crate) struct StreamPool<O: StreamOpen>(PipelinedStreamBackend<LegacyOpen<O>, TokioSpawner>);
 
 impl<O: StreamOpen> StreamPool<O> {
-    /// Creates the pool. No task is started and no connection opened until
-    /// the first query. `call_budget` is the longest one call may take.
     pub(crate) fn new(
         config: PoolConfig,
         opener: O,
@@ -195,112 +122,18 @@ impl<O: StreamOpen> StreamPool<O> {
         transport: &'static str,
         server: &str,
     ) -> Self {
-        let connector = Arc::new(StreamConnector {
-            opener,
-            max_in_flight: config.max_in_flight_value(),
-            read_timeout,
-        });
-        StreamPool {
-            pool: Pool::new(config, connector, read_timeout, transport, server),
-            read_timeout,
-            call_budget,
-        }
+        Self(PipelinedStreamBackend::new(
+            config, LegacyOpen(opener), read_timeout, call_budget, transport, server,
+            Arc::new(TokioSpawner),
+        ).expect("legacy stream pool must be enabled"))
     }
 
-    /// The pool's counters, after retiring connections that have died.
     pub(crate) fn stats(&self) -> PoolStats {
-        self.pool.sweep();
-        self.pool.stats()
+        self.0.stats()
     }
 
-    /// Sends `query` on a pooled connection and returns the answer, with the
-    /// caller's message id restored.
     pub(crate) async fn query(&self, query: &Message) -> Result<Message> {
-        let mut frame = encode_frame(query)?;
-        let now = Instant::now();
-        let deadline = now
-            .checked_add(self.call_budget)
-            .unwrap_or_else(|| now + Duration::from_secs(60 * 60 * 24 * 365));
-        let mut fresh = false;
-        loop {
-            match self.attempt(frame, query, deadline, fresh).await {
-                Ok(answer) => return Ok(answer),
-                Err(failed) => {
-                    if failed.retry && !fresh && Instant::now() < deadline {
-                        self.pool.record_retry();
-                        fresh = true;
-                        frame = encode_frame(query)?;
-                        continue;
-                    }
-                    return Err(failed.error);
-                }
-            }
-        }
-    }
-
-    async fn attempt(
-        &self,
-        frame: Vec<u8>,
-        query: &Message,
-        deadline: Instant,
-        fresh: bool,
-    ) -> std::result::Result<Message, AttemptError> {
-        let lease = if fresh {
-            self.pool.acquire_fresh(deadline).await
-        } else {
-            self.pool.acquire(deadline).await
-        }
-        .map_err(AttemptError::final_)?;
-        // The lease owns the connection throughout this attempt.
-        let conn = lease.conn();
-        // A connection failure is retried only when it plausibly is a stale
-        // pooled connection and the query is safe to send again.
-        let connection_failed = |failure: Failure| {
-            if failure.connection_level || conn.core.shared.is_dead() {
-                lease.mark_dead();
-            }
-            AttemptError {
-                retry: failure.connection_level
-                    && conn.core.has_answered()
-                    && matches!(query.header.opcode, Opcode::Query),
-                error: failure.error,
-            }
-        };
-        let Submitted { rx, mut guard } = match conn.core.submit(frame, || Instant::now().into_std()) {
-            Ok(submitted) => submitted,
-            Err(failure) => return Err(connection_failed(failure)),
-        };
-        let wait_until = Instant::now()
-            .checked_add(self.read_timeout)
-            .map_or(deadline, |t| t.min(deadline));
-        match timeout_at(wait_until, rx).await {
-            Err(_) => {
-                // Dropping the guard orphans the slot: a late answer is
-                // recognised and dropped.
-                drop(guard);
-                lease.note_timeout();
-                Err(AttemptError::final_(Error::Timeout))
-            }
-            Ok(Err(_)) => {
-                guard.disarm();
-                Err(connection_failed(Failure::closed(
-                    "upstream connection was closed",
-                )))
-            }
-            Ok(Ok(Err(failure))) => {
-                guard.disarm();
-                Err(connection_failed(failure))
-            }
-            Ok(Ok(Ok(mut answer))) => {
-                guard.disarm();
-                // The wire id matched; the question and QR bit are checked
-                // against the caller's query.
-                validate_response(query, &answer, IdCheck::Ignore).map_err(AttemptError::final_)?;
-                answer.header.id = query.header.id;
-                lease.complete();
-                Ok(answer)
-            }
-        }
+        self.0.query(query).await
     }
 }
 

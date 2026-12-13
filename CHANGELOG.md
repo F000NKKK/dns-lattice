@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Exposed a runtime-neutral `PipelinedStreamBackend` and split-stream provider
+  contract. TCP/DoT legacy clients use the same engine; pool configuration,
+  scheduling, query routing and retry logic compile without `tokio-runtime`.
+
 - Pool admission, connection creation and maintenance now share a generic
   runtime that implements Async Lattice `Clock` and `TaskSpawner`. The pool
   retains concrete task guards; legacy clients retain their Tokio defaults.

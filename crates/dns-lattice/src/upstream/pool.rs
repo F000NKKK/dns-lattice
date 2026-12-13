@@ -59,27 +59,36 @@ use std::time::{Duration, Instant};
 use async_lattice::executor::{BackgroundTask, TaskGuard};
 use async_lattice::runtime::{completion::Completion, semaphore::Semaphore, signal::ChangeSignal};
 use dns_lattice_core::{Error, Result};
+#[cfg(feature = "doh")]
 use tokio::task::AbortHandle;
 use async_lattice::runtime::timer::Clock;
-#[cfg(test)]
+#[cfg(all(test, feature = "tokio-runtime"))]
 use crate::executor::legacy_timer::LegacyClock;
 
-use crate::{
-    executor::{TaskSpawner, TokioSpawner, TokioTask},
-    observability::PoolCloseReason,
-};
+use async_lattice::executor::TaskSpawner;
+use crate::observability::PoolCloseReason;
+#[cfg(feature = "doh")]
+use crate::executor::TokioTask;
+#[cfg(all(test, feature = "tokio-runtime"))]
+use crate::executor::{TokioSpawner, TokioTask as TestTokioTask};
 
 mod admission;
 mod policy;
 
-pub(crate) use admission::Pool;
+pub(crate) use admission::RuntimePool;
+#[cfg(feature = "tokio-runtime")]
+pub(crate) type Pool<K> = RuntimePool<K, crate::executor::TokioSpawner>;
 use policy::Counters;
 pub use policy::{PoolConfig, PoolStats};
-pub(crate) use policy::{PoolHooks, PoolObserver};
+pub(crate) use policy::PoolHooks;
+#[cfg(not(feature = "doh"))]
+use policy::PoolObserver;
+#[cfg(feature = "doh")]
+pub(crate) use policy::PoolObserver;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tokio-runtime"))]
 pub(crate) mod recorder;
-#[cfg(test)]
+#[cfg(all(test, feature = "tokio-runtime"))]
 mod tests;
 
 /// Consecutive deadline expiries on one connection, without a success in
@@ -90,18 +99,15 @@ const CONSECUTIVE_TIMEOUT_LIMIT: u32 = 3;
 pub(crate) const SCALE_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 
 /// Thin legacy-runtime adapter over Async Lattice's owned task guard.
+#[cfg(feature = "doh")]
 #[derive(Debug)]
 pub(crate) struct AbortOnDrop(TaskGuard<TokioTask>);
 
+#[cfg(feature = "doh")]
 impl AbortOnDrop {
     /// Wraps `handle` so the task is aborted when the guard is dropped.
     pub(crate) fn new(handle: AbortHandle) -> Self {
         Self(TaskGuard::new(TokioTask::new(handle)))
-    }
-
-    /// Schedules an owned future using the shared static scheduling contract.
-    pub(crate) fn spawn(task: impl Future<Output = ()> + Send + 'static) -> Self {
-        Self(TokioSpawner.spawn_guarded(task))
     }
 
     /// Whether the task has already completed.
@@ -122,7 +128,7 @@ impl AbortOnDrop {
 /// inspect them.
 pub(crate) trait Connector: Send + Sync + 'static {
     /// The connection type handed to leases. Its background tasks (readers,
-    /// writers, QUIC drivers) should be held through [`AbortOnDrop`] so they
+    /// writers, QUIC drivers) should be held through [`TaskGuard`] so they
     /// end when the pool drops the connection.
     type Conn: Send + Sync + 'static;
 
