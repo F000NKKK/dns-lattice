@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The pipelined TCP/DoT transport uses Async Lattice move-only oneshot
+  delivery and allocation-free future races for reader/writer shutdown.
+  Shutdown is checked before starting another I/O operation. Existing
+  pipelined tests are separated from the production stream implementation.
+
 - Inbound and outbound runtime-neutral DNS streams share a deadline-aware
   frame payload reader. The legacy pipelined transport uses a shared
   incremental frame visitor that handles fragmented and coalesced frames
