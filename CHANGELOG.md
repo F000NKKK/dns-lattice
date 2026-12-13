@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Pipelined TCP/DoT read and write loops now use Async Lattice's typed
+  borrowed-buffer I/O contracts. The Tokio bridge retains direct buffer
+  append and delegates partial-write handling to the shared implementation.
+
 - Pool admission, connect waiting and stream read/write deadlines now use
   Async Lattice's concrete timer race and strict clock predicate through
   the legacy clock adapter. Tokio virtual time is retained for compatibility;

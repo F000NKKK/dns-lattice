@@ -66,16 +66,22 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use async_lattice::runtime::{completion::Completion, fifo, oneshot};
+use async_lattice::{
+    io as lattice_io,
+    runtime::{completion::Completion, fifo, oneshot},
+};
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, Opcode};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use crate::executor::legacy_timer::{Instant, timeout, timeout_at};
 
 use super::pool::{
     AbortOnDrop, Connector, PendingTable, Pool, PoolConfig, PoolHooks, PoolStats, Taken,
 };
 use super::{IdCheck, encode_frame, validate_response};
+
+mod io_adapter;
+use io_adapter::{Reader, Writer};
 
 /// The most bytes one length-prefixed frame can occupy: the 2-byte prefix and
 /// a 65 535-byte message.
@@ -268,9 +274,9 @@ impl StreamConn {
             next_serial: AtomicU64::new(0),
             closed: Completion::new(),
         });
-        let reader = AbortOnDrop::spawn(run_reader(read_half, Arc::clone(&shared), hooks));
+        let reader = AbortOnDrop::spawn(run_reader(Reader(read_half), Arc::clone(&shared), hooks));
         let writer = AbortOnDrop::spawn(run_writer(
-            write_half,
+            Writer(write_half),
             queue,
             Arc::clone(&shared),
             read_timeout,
@@ -392,7 +398,7 @@ fn dispatch(shared: &ConnShared, hooks: &PoolHooks, frame: &[u8]) -> bool {
     }
 }
 
-async fn run_reader<R: AsyncRead + Unpin>(mut read: R, shared: Arc<ConnShared>, hooks: PoolHooks) {
+async fn run_reader<R: lattice_io::AsyncRead>(mut read: R, shared: Arc<ConnShared>, hooks: PoolHooks) {
     let mut buf: Vec<u8> = Vec::with_capacity(INITIAL_READ_BUFFER);
     loop {
         if !super::framing::visit_frames(&mut buf, |frame| dispatch(&shared, &hooks, frame)) {
@@ -406,7 +412,7 @@ async fn run_reader<R: AsyncRead + Unpin>(mut read: R, shared: Arc<ConnShared>, 
         }
         let read_some = async_lattice::select! {
             () = shared.wait_closed() => return,
-            result = read.read_buf(&mut buf) => result,
+            result = read.read_append(&mut buf) => result,
         };
         match read_some {
             Ok(0) => {
@@ -434,7 +440,7 @@ async fn run_reader<R: AsyncRead + Unpin>(mut read: R, shared: Arc<ConnShared>, 
     }
 }
 
-async fn run_writer<W: AsyncWrite + Unpin>(
+async fn run_writer<W: lattice_io::AsyncWrite>(
     mut write: W,
     mut queue: fifo::Receiver<Vec<u8>>,
     shared: Arc<ConnShared>,
@@ -463,7 +469,7 @@ async fn run_writer<W: AsyncWrite + Unpin>(
             first.as_slice()
         };
         let written = timeout(write_timeout, async {
-            write.write_all(bytes).await?;
+            lattice_io::write_all(&mut write, bytes).await?;
             write.flush().await
         })
         .await;
