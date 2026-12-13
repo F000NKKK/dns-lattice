@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add opt-in bounded sequential DoT session reuse, sharing the generic idle pool with plain streams. Admission and expiry use the injected clock; failures and cancelled exchanges discard sessions without replay. The TLS full-duplex capability contract is available, but its driver is not implemented yet.
+
 - Native DoT listener with bounded concurrent handshakes, independent handshake and frame deadlines, reusable authenticated sessions, and shared TCP/TLS frame processing.
 - Fix native TCP test helper visibility and retry shared ephemeral TCP/UDP port allocation in the legacy loopback fixture.
 

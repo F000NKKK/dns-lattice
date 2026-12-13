@@ -6,18 +6,28 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) struct Connection {
-    pub(super) stream: Box<dyn ByteStream>,
+pub(in crate::upstream) struct Connection<S = Box<dyn ByteStream>, B = Vec<u8>> {
+    pub(in crate::upstream) stream: S,
     opened_at: Instant,
-    pub(super) response_buffer: Vec<u8>,
+    pub(in crate::upstream) response_buffer: B,
 }
 
-impl Connection {
-    pub(super) fn new(stream: Box<dyn ByteStream>) -> Self {
+impl Connection<Box<dyn ByteStream>, Vec<u8>> {
+    pub(in crate::upstream) fn new(stream: Box<dyn ByteStream>) -> Self {
+        Self::with_buffer(stream, Instant::now(), Vec::new())
+    }
+}
+
+impl<S, B> Connection<S, B> {
+    pub(in crate::upstream) fn with_buffer(
+        stream: S,
+        opened_at: Instant,
+        response_buffer: B,
+    ) -> Self {
         Self {
             stream,
-            opened_at: Instant::now(),
-            response_buffer: Vec::new(),
+            opened_at,
+            response_buffer,
         }
     }
 
@@ -26,24 +36,24 @@ impl Connection {
     }
 }
 
-struct Idle {
-    connection: Connection,
+struct Idle<S, B> {
+    connection: Connection<S, B>,
     since: Instant,
 }
 
-pub(super) struct IdlePool {
-    streams: Mutex<Vec<Idle>>,
+pub(in crate::upstream) struct IdlePool<S = Box<dyn ByteStream>, B = Vec<u8>> {
+    streams: Mutex<Vec<Idle<S, B>>>,
     max_idle: usize,
     idle_timeout: Duration,
     max_lifetime: Option<Duration>,
 }
 
-impl IdlePool {
-    pub(super) fn disabled() -> Self {
+impl<S, B> IdlePool<S, B> {
+    pub(in crate::upstream) fn disabled() -> Self {
         Self::new(0, Duration::ZERO)
     }
 
-    pub(super) fn new(max_idle: usize, idle_timeout: Duration) -> Self {
+    pub(in crate::upstream) fn new(max_idle: usize, idle_timeout: Duration) -> Self {
         Self {
             streams: Mutex::new(Vec::new()),
             max_idle,
@@ -52,14 +62,14 @@ impl IdlePool {
         }
     }
 
-    pub(super) fn with_idle_config(self, max_idle: usize, idle_timeout: Duration) -> Self {
+    pub(in crate::upstream) fn with_idle_config(self, max_idle: usize, idle_timeout: Duration) -> Self {
         Self {
             max_lifetime: self.max_lifetime,
             ..Self::new(max_idle, idle_timeout)
         }
     }
 
-    pub(super) fn with_max_lifetime(mut self, max_lifetime: Duration) -> Self {
+    pub(in crate::upstream) fn with_max_lifetime(mut self, max_lifetime: Duration) -> Self {
         self.max_lifetime = Some(max_lifetime);
         self
     }
@@ -68,12 +78,12 @@ impl IdlePool {
         self.max_idle > 0 && !self.idle_timeout.is_zero()
     }
 
-    fn expired(&self, idle: &Idle, now: Instant) -> bool {
+    fn expired(&self, idle: &Idle<S, B>, now: Instant) -> bool {
         now.saturating_duration_since(idle.since) >= self.idle_timeout
             || idle.connection.expired(now, self.max_lifetime)
     }
 
-    pub(super) fn take(&self) -> Option<Connection> {
+    pub(in crate::upstream) fn take_at(&self, now: Instant) -> Option<Connection<S, B>> {
         if !self.enabled() {
             return None;
         }
@@ -83,7 +93,7 @@ impl IdlePool {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .pop()?;
-            if !self.expired(&idle, Instant::now()) {
+            if !self.expired(&idle, now) {
                 return Some(idle.connection);
             }
             // A provider-owned stream may execute arbitrary code in Drop.
@@ -95,11 +105,10 @@ impl IdlePool {
     /// Removes idle entries expired at the start of this maintenance pass.
     /// No stream destructor runs under the lock, and no background task is
     /// required. A single pass preserves the order of retained connections.
-    pub(super) fn purge_expired(&self) -> usize {
+    pub(in crate::upstream) fn purge_expired_at(&self, now: Instant) -> usize {
         if !self.enabled() {
             return 0;
         }
-        let now = Instant::now();
         let retired = {
             let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
             streams
@@ -111,20 +120,12 @@ impl IdlePool {
         removed
     }
 
-    pub(super) fn put(&self, mut connection: Connection) {
+    pub(in crate::upstream) fn put_at(&self, connection: Connection<S, B>, now: Instant) {
         if !self.enabled() {
             return;
         }
-        // Retain a small receive buffer per idle connection, not the largest
-        // response ever received. Large allocations are freed before locking.
-        const MAX_RETAINED_RESPONSE_CAPACITY: usize = 4096;
-        connection.response_buffer.clear();
-        if connection.response_buffer.capacity() > MAX_RETAINED_RESPONSE_CAPACITY {
-            connection.response_buffer = Vec::new();
-        }
         let retired = {
             let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
-            let now = Instant::now();
             if connection.expired(now, self.max_lifetime) {
                 return;
             }
@@ -145,6 +146,25 @@ impl IdlePool {
             retired
         };
         drop(retired);
+    }
+}
+
+impl IdlePool<Box<dyn ByteStream>, Vec<u8>> {
+    pub(in crate::upstream) fn take(&self) -> Option<Connection> {
+        self.take_at(Instant::now())
+    }
+
+    pub(in crate::upstream) fn purge_expired(&self) -> usize {
+        self.purge_expired_at(Instant::now())
+    }
+
+    pub(in crate::upstream) fn put(&self, mut connection: Connection) {
+        // Keep only small receive allocations across idle periods.
+        connection.response_buffer.clear();
+        if connection.response_buffer.capacity() > 4096 {
+            connection.response_buffer = Vec::new();
+        }
+        self.put_at(connection, Instant::now());
     }
 }
 

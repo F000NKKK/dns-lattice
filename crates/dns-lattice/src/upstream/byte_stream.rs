@@ -4,7 +4,7 @@ use super::{
     IdCheck, TcpBackendConfig, UpstreamBackend, decode_upstream_response, encode_frame,
     validate_response,
 };
-mod pool;
+pub(super) mod pool;
 use crate::executor::{
     BoxTask,
     runtime::{

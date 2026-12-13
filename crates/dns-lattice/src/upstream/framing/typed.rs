@@ -16,6 +16,20 @@ pub(crate) struct Frames {
 }
 
 impl Frames {
+    #[cfg(feature = "lattice-tls")]
+    pub(crate) fn prepare_for_idle(&mut self) -> bool {
+        // Never reuse a connection with an unsolicited buffered frame.
+        if self.consumed != self.bytes.len() {
+            return false;
+        }
+        self.bytes.clear();
+        self.consumed = 0;
+        if self.bytes.capacity() > 8192 {
+            self.bytes = Vec::new();
+        }
+        true
+    }
+
     pub(crate) async fn next<'a>(&'a mut self, reader: &mut impl AsyncRead) -> Result<&'a [u8]> {
         loop {
             let start = self.consumed;
