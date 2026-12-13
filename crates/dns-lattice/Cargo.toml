@@ -25,6 +25,9 @@ dnssec-ring = ["dns-lattice-model/dnssec-ring"]
 # validation, discovery and cache integration build on this foundation.
 dnssec-validation = ["dns-lattice-model/dnssec-validation"]
 async-io = ["dep:async-io"]
+# The shared transport contract is platform-independent; native is opt-in.
+lattice-transport = ["dep:transport-lattice"]
+native-transport = ["lattice-transport", "transport-lattice/native", "async-lattice/native"]
 tls-stream = ["async-io", "dep:futures-rustls", "dep:futures-lite", "dep:rustls", "dep:rustls-pki-types"]
 tls-aws-lc = ["rustls?/aws-lc-rs", "hyper-rustls?/aws-lc-rs", "quinn?/rustls-aws-lc-rs"]
 # Enables rustls's ring provider for caller-supplied TLS configurations.
@@ -58,6 +61,7 @@ doq = ["tokio-runtime", "dep:quinn", "dep:rustls", "dep:rustls-pki-types", "dep:
 
 [dependencies]
 async-lattice = { workspace = true }
+transport-lattice = { workspace = true, optional = true }
 dns-lattice-core = { workspace = true }
 dns-lattice-model = { workspace = true }
 async-trait = { workspace = true }

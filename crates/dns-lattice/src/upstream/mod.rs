@@ -136,6 +136,11 @@ pub use tls_stream::{
     TlsWriteHalf,
 };
 
+#[cfg(feature = "lattice-transport")]
+mod lattice_transport;
+#[cfg(feature = "lattice-transport")]
+pub use lattice_transport::TransportTcpProvider;
+
 mod multiplex;
 mod pooled_stream;
 #[cfg(all(test, feature = "async-io"))]
