@@ -9,7 +9,7 @@ use async_lattice::runtime::{
 };
 use dns_lattice_core::{Error, Result};
 use async_lattice::runtime::timer::{Clock, timeout_at};
-use crate::executor::legacy_timer::LegacyClock;
+use crate::executor::{TaskSpawner, TokioSpawner};
 
 use super::{
     CONSECUTIVE_TIMEOUT_LIMIT, CloseReason, ConnectSignal, Connector, Counters, Pick, PoolConfig,
@@ -22,8 +22,8 @@ use super::{
 /// connection. Dropping it, including when the owning future is cancelled,
 /// releases both and records the connection's activity. A lease never
 /// outlives the pool it came from by more than the `Arc` it holds.
-pub(crate) struct Lease<K: Connector> {
-    shared: Arc<Shared<K>>,
+pub(crate) struct Lease<K: Connector, R: Clock + TaskSpawner + 'static = TokioSpawner> {
+    shared: Arc<Shared<K, R>>,
     entry_id: u64,
     conn: Arc<K::Conn>,
     /// The connection had answered a query when the lease was granted; only
@@ -35,7 +35,7 @@ pub(crate) struct Lease<K: Connector> {
     _permit: OwnedPermit,
 }
 
-impl<K: Connector> Lease<K> {
+impl<K: Connector, R: Clock + TaskSpawner + 'static> Lease<K, R> {
     /// The leased connection.
     pub(crate) fn conn(&self) -> &Arc<K::Conn> {
         &self.conn
@@ -97,10 +97,10 @@ impl<K: Connector> Lease<K> {
     }
 }
 
-impl<K: Connector> Drop for Lease<K> {
+impl<K: Connector, R: Clock + TaskSpawner + 'static> Drop for Lease<K, R> {
     fn drop(&mut self) {
-        let now = LegacyClock.now();
         let shared = &self.shared;
+        let now = shared.runtime.now();
         let mut closing = Vec::new();
         let mut wake = false;
         {
@@ -136,12 +136,12 @@ impl<K: Connector> Drop for Lease<K> {
 ///
 /// The pool is the owner of every task and connection it creates; dropping it
 /// aborts the tasks and closes the connections. Methods that may start a
-/// task must be called from inside a Tokio runtime.
-pub(crate) struct Pool<K: Connector> {
-    pub(super) shared: Arc<Shared<K>>,
+/// task use the supplied runtime.
+pub(crate) struct Pool<K: Connector, R: Clock + TaskSpawner + 'static = TokioSpawner> {
+    pub(super) shared: Arc<Shared<K, R>>,
 }
 
-impl<K: Connector> Pool<K> {
+impl<K: Connector> Pool<K, TokioSpawner> {
     /// Creates a pool.
     ///
     /// `drain_grace` is how long a connection past its maximum lifetime may
@@ -154,6 +154,20 @@ impl<K: Connector> Pool<K> {
         drain_grace: Duration,
         transport: &'static str,
         server: &str,
+    ) -> Self {
+        Self::with_runtime(config, connector, drain_grace, transport, server, Arc::new(TokioSpawner))
+    }
+}
+
+impl<K: Connector, R: Clock + TaskSpawner + 'static> Pool<K, R> {
+    /// Creates a pool with an explicit scheduler and clock.
+    pub(crate) fn with_runtime(
+        config: PoolConfig,
+        connector: Arc<K>,
+        drain_grace: Duration,
+        transport: &'static str,
+        server: &str,
+        runtime: Arc<R>,
     ) -> Self {
         let observer = PoolObserver::new(&config, transport, server);
         let admission = Semaphore::new(config.capacity());
@@ -168,6 +182,7 @@ impl<K: Connector> Pool<K> {
                 observer,
                 drain_grace,
                 connector,
+                runtime,
                 admission,
                 state: Mutex::new(State {
                     entries: Vec::new(),
@@ -198,11 +213,11 @@ impl<K: Connector> Pool<K> {
     /// Retires idle, rotated and dead connections now, without waiting for
     /// the janitor.
     pub(crate) fn sweep(&self) {
+        let now = self.shared.runtime.now();
         let mut closing = Vec::new();
         {
             let mut st = lock(&self.shared.state);
-            self.shared
-                .sweep_locked(&mut st, LegacyClock.now(), &mut closing);
+            self.shared.sweep_locked(&mut st, now, &mut closing);
         }
         self.shared.close_all(closing);
     }
@@ -214,7 +229,7 @@ impl<K: Connector> Pool<K> {
     /// it holds, and a connect it started keeps running for the callers
     /// waiting on it. A connect failure is returned to every caller that was
     /// waiting for it.
-    pub(crate) async fn acquire(&self, deadline: impl Into<Instant> + Send) -> Result<Lease<K>> {
+    pub(crate) async fn acquire(&self, deadline: impl Into<Instant> + Send) -> Result<Lease<K, R>> {
         self.acquire_inner(deadline.into(), false).await
     }
 
@@ -225,12 +240,12 @@ impl<K: Connector> Pool<K> {
     pub(crate) async fn acquire_fresh(
         &self,
         deadline: impl Into<Instant> + Send,
-    ) -> Result<Lease<K>> {
+    ) -> Result<Lease<K, R>> {
         self.acquire_inner(deadline.into(), true).await
     }
 
-    async fn acquire_inner(&self, deadline: Instant, fresh: bool) -> Result<Lease<K>> {
-        if LegacyClock.now() >= deadline {
+    async fn acquire_inner(&self, deadline: Instant, fresh: bool) -> Result<Lease<K, R>> {
+        if self.shared.runtime.now() >= deadline {
             return Err(Error::Timeout);
         }
         let shared = &self.shared;
@@ -240,7 +255,7 @@ impl<K: Connector> Pool<K> {
             Err(TryAcquireError::NoPermits) => {
                 queued = true;
                 Counters::bump(&shared.counters.queued);
-                match timeout_at(&LegacyClock, deadline, shared.admission.acquire_owned())
+                match timeout_at(shared.runtime.as_ref(), deadline, shared.admission.acquire_owned())
                     .await
                     .into_result()
                 {
@@ -253,7 +268,7 @@ impl<K: Connector> Pool<K> {
         };
         let mut permit = Some(permit);
         loop {
-            let now = LegacyClock.now();
+            let now = shared.runtime.now();
             if now >= deadline {
                 return Err(Error::Timeout);
             }
@@ -298,14 +313,14 @@ impl<K: Connector> Pool<K> {
             };
             shared.close_all(closing);
             match step {
-                Ok(lease) if LegacyClock.now() < deadline => return Ok(lease),
+                Ok(lease) if shared.runtime.now() < deadline => return Ok(lease),
                 Ok(_) => return Err(Error::Timeout),
                 Err(Some(rx)) => {
                     if !queued {
                         queued = true;
                         Counters::bump(&shared.counters.queued);
                     }
-                    wait_connect(rx, deadline).await?;
+                    wait_connect(shared.runtime.as_ref(), rx, deadline).await?;
                 }
                 Err(None) => return Err(pool_closed()),
             }
@@ -317,8 +332,8 @@ fn pool_closed() -> Error {
     Error::Transport("upstream connection pool has no capacity".to_string())
 }
 
-async fn wait_connect(signal: Arc<ConnectSignal>, deadline: Instant) -> Result<()> {
-    match timeout_at(&LegacyClock, deadline, signal.wait())
+async fn wait_connect(clock: &impl Clock, signal: Arc<ConnectSignal>, deadline: Instant) -> Result<()> {
+    match timeout_at(clock, deadline, signal.wait())
         .await
         .into_result()
     {

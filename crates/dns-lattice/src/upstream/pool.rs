@@ -56,11 +56,12 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use async_lattice::executor::TaskGuard;
+use async_lattice::executor::{BackgroundTask, TaskGuard};
 use async_lattice::runtime::{completion::Completion, semaphore::Semaphore, signal::ChangeSignal};
 use dns_lattice_core::{Error, Result};
 use tokio::task::AbortHandle;
 use async_lattice::runtime::timer::Clock;
+#[cfg(test)]
 use crate::executor::legacy_timer::LegacyClock;
 
 use crate::{
@@ -193,11 +194,11 @@ impl Drop for ConnectPublisher {
 }
 
 /// The connect currently in progress.
-struct Connecting {
+struct Connecting<H: BackgroundTask> {
     epoch: u64,
     tx: ConnectPublisher,
     // Held for abort-on-drop only.
-    _task: AbortOnDrop,
+    _task: TaskGuard<H>,
 }
 
 /// Bookkeeping for one open connection.
@@ -224,13 +225,13 @@ enum CloseReason {
 }
 
 /// Mutable pool state, guarded by [`Shared::state`].
-struct State<C> {
+struct State<C, H: BackgroundTask> {
     entries: Vec<Entry<C>>,
     next_entry_id: u64,
     next_epoch: u64,
-    connecting: Option<Connecting>,
+    connecting: Option<Connecting<H>>,
     last_connect_failure: Option<Instant>,
-    janitor: Option<AbortOnDrop>,
+    janitor: Option<TaskGuard<H>>,
     /// The instant the janitor is currently sleeping until, so a lease that
     /// ends earlier than that can wake it.
     janitor_deadline: Option<Instant>,
@@ -254,13 +255,14 @@ enum Pick {
 /// are closed and reported after the lock is released.
 type Closing<C> = Vec<(Arc<C>, PoolCloseReason)>;
 
-struct Shared<K: Connector> {
+struct Shared<K: Connector, R: Clock + TaskSpawner + 'static> {
     config: PoolConfig,
     observer: PoolObserver,
     drain_grace: Duration,
     connector: Arc<K>,
     admission: Arc<Semaphore>,
-    state: Mutex<State<K::Conn>>,
+    runtime: Arc<R>,
+    state: Mutex<State<K::Conn, R::Handle>>,
     counters: Counters,
     wake: Arc<ChangeSignal>,
 }
@@ -273,10 +275,10 @@ fn after(instant: Instant, duration: Duration) -> Option<Instant> {
     instant.checked_add(duration)
 }
 
-impl<K: Connector> Shared<K> {
+impl<K: Connector, R: Clock + TaskSpawner + 'static> Shared<K, R> {
     fn retire(
         &self,
-        st: &mut State<K::Conn>,
+        st: &mut State<K::Conn, R::Handle>,
         idx: usize,
         reason: CloseReason,
         closing: &mut Closing<K::Conn>,
@@ -303,7 +305,7 @@ impl<K: Connector> Shared<K> {
     /// Retires every connection that is dead, idle, past its lifetime and
     /// idle, or draining past its grace period, and marks connections that
     /// just reached their lifetime as draining.
-    fn sweep_locked(&self, st: &mut State<K::Conn>, now: Instant, closing: &mut Closing<K::Conn>) {
+    fn sweep_locked(&self, st: &mut State<K::Conn, R::Handle>, now: Instant, closing: &mut Closing<K::Conn>) {
         let lifetime = self.config.max_lifetime_value();
         let idle = self.config.idle_timeout_value();
         let mut i = 0;
@@ -336,7 +338,7 @@ impl<K: Connector> Shared<K> {
     }
 
     /// The earliest instant a connection needs attention.
-    fn next_deadline_locked(&self, st: &State<K::Conn>) -> Option<Instant> {
+    fn next_deadline_locked(&self, st: &State<K::Conn, R::Handle>) -> Option<Instant> {
         let lifetime = self.config.max_lifetime_value();
         let idle = self.config.idle_timeout_value();
         let mut next: Option<Instant> = None;
@@ -366,7 +368,7 @@ impl<K: Connector> Shared<K> {
         }
     }
 
-    fn scale_suppressed(st: &State<K::Conn>, now: Instant) -> bool {
+    fn scale_suppressed(st: &State<K::Conn, R::Handle>, now: Instant) -> bool {
         st.last_connect_failure
             .and_then(|t| after(t, SCALE_RETRY_BACKOFF))
             .is_some_and(|until| now < until)
@@ -378,7 +380,7 @@ impl<K: Connector> Shared<K> {
     /// connect is waited for or started when there is room for one, and only
     /// a pool already at `max_connections` falls back to the least loaded
     /// connection.
-    fn pick(&self, st: &State<K::Conn>, now: Instant, fresh: bool) -> Pick {
+    fn pick(&self, st: &State<K::Conn, R::Handle>, now: Instant, fresh: bool) -> Pick {
         let cap = self.config.max_in_flight_value();
         let max_connections = self.config.max_connections_value();
         let threshold = (cap / 4).max(1);
@@ -423,13 +425,13 @@ impl<K: Connector> Shared<K> {
     }
 
     /// Starts the pool's connect task and records it as the connect in
-    /// progress. Must be called inside a Tokio runtime, with no connect
+    /// progress. The supplied runtime schedules independently, with no connect
     /// already in progress.
-    fn start_connect_locked(this: &Arc<Self>, st: &mut State<K::Conn>) {
+    fn start_connect_locked(this: &Arc<Self>, st: &mut State<K::Conn, R::Handle>) {
         let epoch = st.next_epoch;
         st.next_epoch += 1;
         let tx = ConnectPublisher(Arc::new(ConnectSignal::new()));
-        let handle = AbortOnDrop::spawn(run_connect(
+        let handle = this.runtime.spawn_guarded(run_connect(
             Arc::downgrade(this),
             Arc::clone(&this.connector),
             epoch,
@@ -441,13 +443,14 @@ impl<K: Connector> Shared<K> {
         });
     }
 
-    fn ensure_janitor_locked(this: &Arc<Self>, st: &mut State<K::Conn>) {
+    fn ensure_janitor_locked(this: &Arc<Self>, st: &mut State<K::Conn, R::Handle>) {
         if st.janitor.as_ref().is_some_and(|j| !j.is_finished()) {
             return;
         }
-        st.janitor = Some(AbortOnDrop::spawn(run_janitor(
+        st.janitor = Some(this.runtime.spawn_guarded(run_janitor(
             Arc::downgrade(this),
             Arc::clone(&this.wake),
+            Arc::clone(&this.runtime),
         )));
         st.janitor_deadline = None;
     }
@@ -455,7 +458,7 @@ impl<K: Connector> Shared<K> {
     /// Records the outcome of the connect task `epoch` and wakes its
     /// waiters.
     fn finish_connect(this: &Arc<Self>, epoch: u64, result: Result<K::Conn>) {
-        let now = LegacyClock.now();
+        let now = this.runtime.now();
         let mut stale = None;
         let mut opened = false;
         let notify = {
@@ -516,7 +519,7 @@ impl<K: Connector> Shared<K> {
     }
 }
 
-impl<K: Connector> Drop for Shared<K> {
+impl<K: Connector, R: Clock + TaskSpawner + 'static> Drop for Shared<K, R> {
     fn drop(&mut self) {
         let st = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
         for entry in st.entries.drain(..) {
@@ -528,13 +531,13 @@ impl<K: Connector> Drop for Shared<K> {
 
 /// Publishes a failure for a connect task that is dropped before it
 /// reports, so waiters are never stranded and the slot is freed.
-struct ConnectGuard<K: Connector> {
-    shared: Weak<Shared<K>>,
+struct ConnectGuard<K: Connector, R: Clock + TaskSpawner + 'static> {
+    shared: Weak<Shared<K, R>>,
     epoch: u64,
     armed: bool,
 }
 
-impl<K: Connector> Drop for ConnectGuard<K> {
+impl<K: Connector, R: Clock + TaskSpawner + 'static> Drop for ConnectGuard<K, R> {
     fn drop(&mut self) {
         if self.armed
             && let Some(shared) = self.shared.upgrade()
@@ -550,7 +553,11 @@ impl<K: Connector> Drop for ConnectGuard<K> {
     }
 }
 
-async fn run_connect<K: Connector>(shared: Weak<Shared<K>>, connector: Arc<K>, epoch: u64) {
+async fn run_connect<K: Connector, R: Clock + TaskSpawner + 'static>(
+    shared: Weak<Shared<K, R>>,
+    connector: Arc<K>,
+    epoch: u64,
+) {
     let mut guard = ConnectGuard {
         shared: shared.clone(),
         epoch,
@@ -576,7 +583,11 @@ async fn run_connect<K: Connector>(shared: Weak<Shared<K>>, connector: Arc<K>, e
     }
 }
 
-async fn run_janitor<K: Connector>(shared: Weak<Shared<K>>, wake: Arc<ChangeSignal>) {
+async fn run_janitor<K: Connector, R: Clock + TaskSpawner + 'static>(
+    shared: Weak<Shared<K, R>>,
+    wake: Arc<ChangeSignal>,
+    runtime: Arc<R>,
+) {
     loop {
         // Subscribe before reading the predicate: changes during the sweep
         // or between the sweep and await are retained by this listener.
@@ -584,10 +595,11 @@ async fn run_janitor<K: Connector>(shared: Weak<Shared<K>>, wake: Arc<ChangeSign
         let Some(strong) = shared.upgrade() else {
             return;
         };
+        let now = runtime.now();
         let mut closing = Vec::new();
         let deadline = {
             let mut st = lock(&strong.state);
-            strong.sweep_locked(&mut st, LegacyClock.now(), &mut closing);
+            strong.sweep_locked(&mut st, now, &mut closing);
             let next = strong.next_deadline_locked(&st);
             st.janitor_deadline = next;
             if st.entries.is_empty() {
@@ -612,7 +624,7 @@ async fn run_janitor<K: Connector>(shared: Weak<Shared<K>>, wake: Arc<ChangeSign
         match deadline {
             Some(deadline) => {
                 async_lattice::select! {
-                    () = LegacyClock.sleep_until(deadline) => {},
+                    () = runtime.sleep_until(deadline) => {},
                     () = changed.wait() => {},
                 }
             }

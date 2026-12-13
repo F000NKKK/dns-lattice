@@ -84,6 +84,20 @@ impl TaskSpawner for TokioSpawner {
     }
 }
 
+#[cfg(feature = "tokio-runtime")]
+impl async_lattice::runtime::timer::Clock for TokioSpawner {
+    fn now(&self) -> std::time::Instant {
+        legacy_timer::LegacyClock.now()
+    }
+
+    fn sleep_until(
+        &self,
+        deadline: std::time::Instant,
+    ) -> impl Future<Output = ()> + Send + '_ {
+        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline))
+    }
+}
+
 /// Legacy runtime clock adapter. Timeout policy is implemented by Async
 /// Lattice; the clock and timer remain in the same Tokio time domain so
 /// paused-clock tests and production deadlines agree.

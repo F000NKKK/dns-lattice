@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Pool admission, connection creation and maintenance now share a generic
+  runtime that implements Async Lattice `Clock` and `TaskSpawner`. The pool
+  retains concrete task guards; legacy clients retain their Tokio defaults.
+
 - Pool timestamps use standard monotonic instants, with the shared Async
   Lattice `Clock` contract supplying time, maintenance timers and strict
   deadlines. Legacy callers can still pass their Tokio instants at the
