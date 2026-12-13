@@ -268,8 +268,8 @@ impl StreamConn {
             next_serial: AtomicU64::new(0),
             closed: Completion::new(),
         });
-        let reader = tokio::spawn(run_reader(read_half, Arc::clone(&shared), hooks));
-        let writer = tokio::spawn(run_writer(
+        let reader = AbortOnDrop::spawn(run_reader(read_half, Arc::clone(&shared), hooks));
+        let writer = AbortOnDrop::spawn(run_writer(
             write_half,
             queue,
             Arc::clone(&shared),
@@ -278,8 +278,8 @@ impl StreamConn {
         StreamConn {
             shared,
             frames,
-            reader: AbortOnDrop::new(reader.abort_handle()),
-            writer: AbortOnDrop::new(writer.abort_handle()),
+            reader,
+            writer,
         }
     }
 

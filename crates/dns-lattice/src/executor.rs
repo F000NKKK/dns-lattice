@@ -18,7 +18,7 @@ use std::{future::Future, time::Duration};
 
 /// Shared executor, task and timer contracts from Async Lattice.
 pub(crate) use async_lattice::executor::TaskSet;
-pub use async_lattice::executor::{BackgroundExecutor, BackgroundTask, BoxTask};
+pub use async_lattice::executor::{BackgroundExecutor, BackgroundTask, BoxTask, TaskSpawner};
 
 #[cfg(test)]
 use std::task::Poll;
@@ -68,6 +68,19 @@ impl BackgroundTask for TokioTask {
         self.handle.abort();
         self.cancelled
             .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Statically dispatched adapter for the caller's current Tokio scheduler.
+#[cfg(feature = "tokio-runtime")]
+pub(crate) struct TokioSpawner;
+
+#[cfg(feature = "tokio-runtime")]
+impl TaskSpawner for TokioSpawner {
+    type Handle = TokioTask;
+
+    fn spawn_task(&self, task: impl Future<Output = ()> + Send + 'static) -> Self::Handle {
+        TokioTask::new(tokio::spawn(task).abort_handle())
     }
 }
 

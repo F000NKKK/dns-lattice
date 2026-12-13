@@ -62,7 +62,10 @@ use dns_lattice_core::{Error, Result};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep_until};
 
-use crate::{executor::TokioTask, observability::PoolCloseReason};
+use crate::{
+    executor::{TaskSpawner, TokioSpawner, TokioTask},
+    observability::PoolCloseReason,
+};
 
 mod admission;
 mod policy;
@@ -93,6 +96,11 @@ impl AbortOnDrop {
     /// Wraps `handle` so the task is aborted when the guard is dropped.
     pub(crate) fn new(handle: AbortHandle) -> Self {
         Self(TaskGuard::new(TokioTask::new(handle)))
+    }
+
+    /// Schedules an owned future using the shared static scheduling contract.
+    pub(crate) fn spawn(task: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self(TokioSpawner.spawn_guarded(task))
     }
 
     /// Whether the task has already completed.
@@ -421,7 +429,7 @@ impl<K: Connector> Shared<K> {
         let epoch = st.next_epoch;
         st.next_epoch += 1;
         let tx = ConnectPublisher(Arc::new(ConnectSignal::new()));
-        let handle = tokio::spawn(run_connect(
+        let handle = AbortOnDrop::spawn(run_connect(
             Arc::downgrade(this),
             Arc::clone(&this.connector),
             epoch,
@@ -429,7 +437,7 @@ impl<K: Connector> Shared<K> {
         st.connecting = Some(Connecting {
             epoch,
             tx,
-            _task: AbortOnDrop::new(handle.abort_handle()),
+            _task: handle,
         });
     }
 
@@ -437,8 +445,10 @@ impl<K: Connector> Shared<K> {
         if st.janitor.as_ref().is_some_and(|j| !j.is_finished()) {
             return;
         }
-        let handle = tokio::spawn(run_janitor(Arc::downgrade(this), Arc::clone(&this.wake)));
-        st.janitor = Some(AbortOnDrop::new(handle.abort_handle()));
+        st.janitor = Some(AbortOnDrop::spawn(run_janitor(
+            Arc::downgrade(this),
+            Arc::clone(&this.wake),
+        )));
         st.janitor_deadline = None;
     }
 
@@ -601,9 +611,9 @@ async fn run_janitor<K: Connector>(shared: Weak<Shared<K>>, wake: Arc<ChangeSign
         // that becomes idle is still closed at its idle timeout.
         match deadline {
             Some(deadline) => {
-                tokio::select! {
-                    () = sleep_until(deadline) => {}
-                    () = changed.wait() => {}
+                async_lattice::select! {
+                    () = sleep_until(deadline) => {},
+                    () = changed.wait() => {},
                 }
             }
             None => changed.wait().await,

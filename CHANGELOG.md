@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Pool connect/maintenance tasks and TCP/DoT reader/writer scheduling now
+  pass through Async Lattice's typed `TaskSpawner` contract. The legacy
+  adapter passes concrete futures directly to Tokio without an extra box.
+  The janitor also uses the shared `select!` macro.
+
 - TCP/DoT pool tasks and the legacy HTTP/3 driver share Async Lattice's
   generic task cancellation guard. The Tokio adapter retains its concrete
   abort handle without a boxed task or cloned handle; test executors use
