@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Pool admission, connect waiting and stream read/write deadlines now use
+  Async Lattice's concrete timer race and strict clock predicate through
+  the legacy clock adapter. Tokio virtual time is retained for compatibility;
+  expired requests cannot acquire a lease or accept a ready late response.
+
 - Pool connect/maintenance tasks and TCP/DoT reader/writer scheduling now
   pass through Async Lattice's typed `TaskSpawner` contract. The legacy
   adapter passes concrete futures directly to Tokio without an extra box.

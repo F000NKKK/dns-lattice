@@ -70,7 +70,7 @@ use async_lattice::runtime::{completion::Completion, fifo, oneshot};
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, Opcode};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::time::{Instant, timeout, timeout_at};
+use crate::executor::legacy_timer::{Instant, timeout, timeout_at};
 
 use super::pool::{
     AbortOnDrop, Connector, PendingTable, Pool, PoolConfig, PoolHooks, PoolStats, Taken,

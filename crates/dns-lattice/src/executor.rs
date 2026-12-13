@@ -84,6 +84,56 @@ impl TaskSpawner for TokioSpawner {
     }
 }
 
+/// Legacy runtime clock adapter. Timeout policy is implemented by Async
+/// Lattice; the clock and timer remain in the same Tokio time domain so
+/// paused-clock tests and production deadlines agree.
+#[cfg(feature = "tokio-runtime")]
+pub(crate) mod legacy_timer {
+    use super::{Duration, Future, TimeoutError};
+    use async_lattice::runtime::timer::timeout_with_deadline;
+    pub(crate) use tokio::time::{Instant, sleep_until};
+
+    pub(crate) async fn timeout_at<T>(
+        deadline: Instant,
+        future: impl Future<Output = T>,
+    ) -> Result<T, TimeoutError> {
+        timeout_with_deadline(sleep_until(deadline), || Instant::now() >= deadline, future)
+            .await
+            .into_result()
+    }
+
+    pub(crate) async fn timeout<T>(
+        duration: Duration,
+        future: impl Future<Output = T>,
+    ) -> Result<T, TimeoutError> {
+        let deadline = Instant::now()
+            .checked_add(duration)
+            .ok_or(TimeoutError::Elapsed)?;
+        timeout_at(deadline, future).await
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[tokio::test(start_paused = true)]
+        async fn expired_deadline_rejects_ready_operation() {
+            assert_eq!(
+                timeout_at(Instant::now(), std::future::ready(7)).await,
+                Err(TimeoutError::Elapsed)
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn virtual_clock_drives_shared_timeout() {
+            let start = Instant::now();
+            let result = timeout(Duration::from_secs(5), std::future::pending::<()>()).await;
+            assert_eq!(result, Err(TimeoutError::Elapsed));
+            assert_eq!(start.elapsed(), Duration::from_secs(5));
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests_support {
     use super::*;

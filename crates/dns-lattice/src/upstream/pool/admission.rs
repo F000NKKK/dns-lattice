@@ -8,7 +8,7 @@ use async_lattice::runtime::{
     signal::ChangeSignal,
 };
 use dns_lattice_core::{Error, Result};
-use tokio::time::{Instant, timeout_at};
+use crate::executor::legacy_timer::{Instant, timeout_at};
 
 use super::{
     CONSECUTIVE_TIMEOUT_LIMIT, CloseReason, ConnectSignal, Connector, Counters, Pick, PoolConfig,
@@ -244,6 +244,9 @@ impl<K: Connector> Pool<K> {
         let mut permit = Some(permit);
         loop {
             let now = Instant::now();
+            if now >= deadline {
+                return Err(Error::Timeout);
+            }
             let mut closing = Vec::new();
             let step = {
                 let mut st = lock(&shared.state);
@@ -285,7 +288,8 @@ impl<K: Connector> Pool<K> {
             };
             shared.close_all(closing);
             match step {
-                Ok(lease) => return Ok(lease),
+                Ok(lease) if Instant::now() < deadline => return Ok(lease),
+                Ok(_) => return Err(Error::Timeout),
                 Err(Some(rx)) => {
                     if !queued {
                         queued = true;

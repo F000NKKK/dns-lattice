@@ -60,7 +60,7 @@ use async_lattice::executor::TaskGuard;
 use async_lattice::runtime::{completion::Completion, semaphore::Semaphore, signal::ChangeSignal};
 use dns_lattice_core::{Error, Result};
 use tokio::task::AbortHandle;
-use tokio::time::{Instant, sleep_until};
+use crate::executor::legacy_timer::{Instant, sleep_until};
 
 use crate::{
     executor::{TaskSpawner, TokioSpawner, TokioTask},
