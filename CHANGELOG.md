@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Initial typed DoT client over TLS Lattice, with explicit certificate policy, one TCP+TLS deadline and a bounded framed exchange. Shared typed framing is reused by inbound TCP. The new path uses no external asynchronous runtime; TLS pooling and migration of legacy encrypted transports are pending.
+
 - Typed inbound TCP serving over Transport Lattice, with reusable receive storage, borrowed frames, bounded concurrency and caller-clock frame deadlines. Responses are written directly without assembling a second full frame.
 - Updated DNSSEC validation test fixtures for the canonical packed Name representation.
 

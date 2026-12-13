@@ -54,6 +54,11 @@ pub(super) fn visit_frames(buffer: &mut Vec<u8>, mut visit: impl FnMut(&[u8]) ->
     true
 }
 
+#[cfg(feature = "lattice-transport")]
+mod typed;
+#[cfg(feature = "lattice-transport")]
+pub(crate) use typed::{Frames, write_frame};
+
 #[cfg(test)]
 mod tests {
     use super::*;

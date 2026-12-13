@@ -45,6 +45,10 @@ jobs:
             cargo_args: --no-default-features --features native-transport
           - name: async-io
             cargo_args: --no-default-features --features async-io
+          - name: lattice-tls-ring
+            cargo_args: --no-default-features --features native-transport,lattice-tls-ring
+          - name: lattice-tls-aws-lc
+            cargo_args: --no-default-features --features native-transport,lattice-tls-aws-lc
           - name: tls-stream-ring
             cargo_args: --no-default-features --features tls-stream,tls-ring
           - name: tls-stream-aws-lc
@@ -84,11 +88,11 @@ jobs:
           fi
 
       - name: Verify native transport dependency tree
-        if: matrix.feature.name == 'native-transport' || matrix.feature.name == 'lattice-transport'
+        if: matrix.feature.name == 'native-transport' || matrix.feature.name == 'lattice-transport' || startsWith(matrix.feature.name, 'lattice-tls-')
         shell: bash
         run: |
           deps=$(cargo tree -p dns-lattice ${{ matrix.feature.cargo_args }} -e normal --prefix none --format '{p}')
-          if printf '%s\n' "$deps" | grep -E '^(tokio|tokio-macros|async-io|async-executor|async-std|smol) v'; then
+          if printf '%s\n' "$deps" | grep -E '^(tokio|tokio-macros|async-io|async-executor|async-std|smol|futures-rustls) v'; then
             echo "Unexpected external async runtime in shared transport path"
             exit 1
           fi

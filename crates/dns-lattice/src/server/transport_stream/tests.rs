@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Instant};
 
-use async_lattice::{native::Runtime, runtime::oneshot};
+use async_lattice::{io::write_all, native::Runtime, runtime::oneshot};
 use dns_lattice_model::{
     Class, Header, Message, Name, Opcode, Question, Rcode, RecordType, SplitDnsPolicy,
 };

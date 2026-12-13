@@ -141,6 +141,11 @@ mod lattice_transport;
 #[cfg(feature = "lattice-transport")]
 pub use lattice_transport::{TransportDatagramProvider, TransportTcpProvider};
 
+#[cfg(feature = "lattice-tls")]
+mod lattice_tls;
+#[cfg(feature = "lattice-tls")]
+pub use lattice_tls::TransportTlsBackend;
+
 mod multiplex;
 mod pooled_stream;
 #[cfg(all(test, feature = "async-io"))]
