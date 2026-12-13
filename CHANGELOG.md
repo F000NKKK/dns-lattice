@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add `lattice-transport` for generic TCP connectors and `native-transport` for Linux TCP with the Async Lattice runtime. The new path reuses the DNS pipelined pool without a production Tokio or async-io dependency; existing optional transports are not yet migrated.
+
 - Runtime-neutral DoH supports owned wire queries, bounded streaming body
   assembly and an optional application timer enforcing a strict outer
   request deadline. Existing borrowed transports remain compatible, and

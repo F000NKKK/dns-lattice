@@ -26,7 +26,8 @@ def verify_package(name, revision):
     print(f"One {name} package: {source}")
 
 
-verify_package("async-lattice", dependencies["async-lattice"]["rev"])
+for shared in ("async-lattice", "async-lattice-core", "async-lattice-platform"):
+    verify_package(shared, dependencies["async-lattice"]["rev"])
 for facade in ("net-lattice", "tunnel-lattice"):
     adapter = f"{facade}-async"
     revision = dependencies[facade]["rev"]

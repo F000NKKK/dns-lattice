@@ -12,7 +12,7 @@ publish = false
 # published DNS Lattice package or its normal workspace dependency graph.
 [dependencies]
 async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "cb4abe291ef72725b65cdfd3901a8f30cf06bc2c", version = "0.1.0" }
-dns-lattice = { path = "../../crates/dns-lattice", default-features = false, features = ["async-io"] }
+dns-lattice = { path = "../../crates/dns-lattice", default-features = false, features = ["async-io", "lattice-transport"] }
 net-lattice = { git = "https://github.com/F000NKKK/net-lattice", rev = "ed57235bb196fe2b500631a6b934959cf219aa76", features = ["async"] }
 tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "36e7f9868acad3f58832f56214881693ceaec187", default-features = false, features = ["async-io"] }
 

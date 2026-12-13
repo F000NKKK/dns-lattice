@@ -39,6 +39,10 @@ jobs:
         feature:
           - name: no-default-features
             cargo_args: --no-default-features
+          - name: lattice-transport
+            cargo_args: --no-default-features --features lattice-transport
+          - name: native-transport
+            cargo_args: --no-default-features --features native-transport
           - name: async-io
             cargo_args: --no-default-features --features async-io
           - name: tls-stream-ring
@@ -76,6 +80,16 @@ jobs:
         run: |
           if cargo tree -p dns-lattice --no-default-features --features tls-stream,tls-ring -e normal --prefix none --format '{p}' | grep -E '^(tokio|tokio-macros|aws-lc-rs|aws-lc-sys) v'; then
             echo "Unexpected Tokio or AWS-LC dependency in runtime-neutral ring build"
+            exit 1
+          fi
+
+      - name: Verify native transport dependency tree
+        if: matrix.feature.name == 'native-transport' || matrix.feature.name == 'lattice-transport'
+        shell: bash
+        run: |
+          deps=$(cargo tree -p dns-lattice ${{ matrix.feature.cargo_args }} -e normal --prefix none --format '{p}')
+          if printf '%s\n' "$deps" | grep -E '^(tokio|tokio-macros|async-io|async-executor|async-std|smol) v'; then
+            echo "Unexpected external async runtime in shared transport path"
             exit 1
           fi
 
