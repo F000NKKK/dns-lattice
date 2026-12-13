@@ -742,7 +742,7 @@ where
 
 /// Encodes directly after the TCP/DoT length prefix. The frame owns the
 /// wire bytes from their creation; no intermediate payload is copied.
-fn encode_frame(message: &Message) -> Result<Vec<u8>> {
+pub(crate) fn encode_frame(message: &Message) -> Result<Vec<u8>> {
     encode_frame_with_id(message, message.header.id)
 }
 

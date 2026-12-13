@@ -35,7 +35,10 @@ impl Frames {
             // read increment; the allocation is reused across requests.
             self.bytes.reserve(8192);
             let before = self.bytes.len();
-            let count = reader.read_append(&mut self.bytes).await.map_err(transport)?;
+            let count = reader
+                .read_append(&mut self.bytes)
+                .await
+                .map_err(transport)?;
             if self.bytes.len().checked_sub(before) != Some(count) {
                 return Err(Error::Transport("invalid stream read length".into()));
             }

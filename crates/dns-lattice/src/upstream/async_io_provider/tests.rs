@@ -31,9 +31,26 @@ pub(super) fn query() -> Message {
 }
 
 async fn udp_to_tcp_fallback() {
-    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = tcp.local_addr().unwrap();
-    let udp = UdpSocket::bind(address).unwrap();
+    // TCP and UDP have distinct port spaces. A TCP ephemeral port can
+    // already be occupied by an unrelated UDP socket on Windows.
+    let (tcp, udp, address) = (0..32)
+        .find_map(|_| {
+            let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = tcp.local_addr().unwrap();
+            match UdpSocket::bind(address) {
+                Ok(udp) => Some((tcp, udp, address)),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    None
+                }
+                Err(error) => panic!("UDP bind failed: {error}"),
+            }
+        })
+        .expect("could not reserve a shared TCP/UDP loopback port");
     udp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     tcp.set_nonblocking(true).unwrap();
     let worker = std::thread::spawn(move || {

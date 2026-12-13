@@ -37,6 +37,29 @@ fn outcome<T>(result: TimeoutResult<Result<T>>) -> Result<T> {
     }
 }
 
+// The same framed session loop serves raw TCP and authenticated TLS. This
+// adapter transfers the two transport halves without allocating.
+struct SplitIo<R, W> {
+    reader: R,
+    writer: W,
+}
+
+impl<R: AsyncRead, W: AsyncWrite> AsyncRead for SplitIo<R, W> {
+    async fn read_append(&mut self, buffer: &mut Vec<u8>) -> std::io::Result<usize> {
+        self.reader.read_append(buffer).await
+    }
+}
+
+impl<R: AsyncRead, W: AsyncWrite> AsyncWrite for SplitIo<R, W> {
+    async fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.writer.write(buffer).await
+    }
+
+    async fn flush(&mut self) -> std::io::Result<()> {
+        self.writer.flush().await
+    }
+}
+
 impl RequestHandler {
     /// Serves DNS frames on typed read/write halves using the caller's clock.
     /// The prefix and body share one read deadline; the entire response and
@@ -44,21 +67,31 @@ impl RequestHandler {
     /// I/O terminate the connection. No connection or I/O future is boxed.
     pub async fn serve_transport_stream(
         &self,
-        mut reader: impl AsyncRead,
-        mut writer: impl AsyncWrite,
+        reader: impl AsyncRead,
+        writer: impl AsyncWrite,
+        clock: &impl Clock,
+        io_timeout: Duration,
+    ) -> Result<()> {
+        self.serve_framed_session(SplitIo { reader, writer }, clock, io_timeout)
+            .await
+    }
+
+    async fn serve_framed_session(
+        &self,
+        mut session: impl AsyncRead + AsyncWrite,
         clock: &impl Clock,
         io_timeout: Duration,
     ) -> Result<()> {
         let mut frames = Frames::default();
         loop {
             let end = deadline(clock, io_timeout)?;
-            let payload = outcome(timeout_at(clock, end, frames.next(&mut reader)).await)?;
+            let payload = outcome(timeout_at(clock, end, frames.next(&mut session)).await)?;
             let response = self
                 .handle_stream_message(payload)
                 .await
                 .ok_or_else(|| Error::Transport("malformed or unencodable DNS message".into()))?;
             let end = deadline(clock, io_timeout)?;
-            outcome(timeout_at(clock, end, write_frame(&mut writer, &response)).await)?;
+            outcome(timeout_at(clock, end, write_frame(&mut session, &response)).await)?;
             // A stream with continuously ready frames must yield to other
             // connections and shutdown, even if its handler is synchronous.
             let mut yielded = false;
@@ -87,36 +120,101 @@ impl RequestHandler {
         io_timeout: Duration,
         shutdown: impl Future<Output = ()> + Send,
     ) -> Result<()> {
-        let mut shutdown = std::pin::pin!(shutdown);
-        let mut connections = FuturesUnordered::new();
-        loop {
-            let accepted = {
-                let mut accept = std::pin::pin!(listener.accept());
-                poll_fn(|cx| {
-                    if shutdown.as_mut().poll(cx).is_ready() {
-                        return Poll::Ready(Ok(None));
-                    }
-                    while let Poll::Ready(Some(())) = Pin::new(&mut connections).poll_next(cx) {}
-                    if connections.len() < max_connections.get() {
-                        return accept
-                            .as_mut()
-                            .poll(cx)
-                            .map(|result| result.map(Some).map_err(transport));
-                    }
-                    Poll::Pending
-                })
-                .await?
-            };
-            let Some(connection) = accepted else {
-                return Ok(());
+        serve_connections_until(listener, max_connections, shutdown, |connection| async move {
+            let (reader, writer) = connection.split();
+            let _ = self
+                .serve_transport_stream(reader, writer, clock, io_timeout)
+                .await;
+        })
+        .await
+    }
+
+    /// Serves DNS-over-TLS with an injected secure-session engine. The
+    /// connection limit includes handshakes, and shutdown cancels them.
+    /// Each handshake has its own absolute deadline; subsequent frames use
+    /// the same I/O limits as plain TCP. Handshake failures close only the
+    /// affected connection and never fall back to plaintext.
+    #[cfg(feature = "lattice-tls")]
+    pub async fn serve_transport_tls_until<L, H>(
+        &self,
+        listener: &L,
+        handshake: &H,
+        clock: &impl Clock,
+        max_connections: NonZeroUsize,
+        timeouts: TlsListenerTimeouts,
+        shutdown: impl Future<Output = ()> + Send,
+    ) -> Result<()>
+    where
+        L: TcpListener,
+        H: tls_lattice::platform::ServerHandshake<
+                <L::Connection as TcpConnection>::Reader,
+                <L::Connection as TcpConnection>::Writer,
+            >,
+    {
+        serve_connections_until(listener, max_connections, shutdown, |connection| async move {
+            let Ok(end) = deadline(clock, timeouts.handshake) else {
+                return;
             };
             let (reader, writer) = connection.split();
-            connections.push(async move {
+            let established = timeout_at(clock, end, async {
+                handshake.accept(reader, writer).await
+            })
+            .await;
+            if let TimeoutResult::Value(Ok(session)) = established {
                 let _ = self
-                    .serve_transport_stream(reader, writer, clock, io_timeout)
+                    .serve_framed_session(session, clock, timeouts.io)
                     .await;
-            });
-        }
+            }
+        })
+        .await
+    }
+}
+
+/// Server-side TLS time budgets.
+#[cfg(feature = "lattice-tls")]
+#[derive(Debug, Clone, Copy)]
+pub struct TlsListenerTimeouts {
+    /// Maximum duration of a TLS handshake after acceptance.
+    pub handshake: Duration,
+    /// Maximum duration of each complete frame read or write.
+    pub io: Duration,
+}
+
+async fn serve_connections_until<L, H, F>(
+    listener: &L,
+    max_connections: NonZeroUsize,
+    shutdown: impl Future<Output = ()> + Send,
+    mut handle: H,
+) -> Result<()>
+where
+    L: TcpListener,
+    H: FnMut(L::Connection) -> F + Send,
+    F: Future<Output = ()> + Send,
+{
+    let mut shutdown = std::pin::pin!(shutdown);
+    let mut connections = FuturesUnordered::new();
+    loop {
+        let accepted = {
+            let mut accept = std::pin::pin!(listener.accept());
+            poll_fn(|cx| {
+                if shutdown.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Ok(None));
+                }
+                while let Poll::Ready(Some(())) = Pin::new(&mut connections).poll_next(cx) {}
+                if connections.len() < max_connections.get() {
+                    return accept
+                        .as_mut()
+                        .poll(cx)
+                        .map(|result| result.map(Some).map_err(transport));
+                }
+                Poll::Pending
+            })
+            .await?
+        };
+        let Some(connection) = accepted else {
+            return Ok(());
+        };
+        connections.push(handle(connection));
     }
 }
 
