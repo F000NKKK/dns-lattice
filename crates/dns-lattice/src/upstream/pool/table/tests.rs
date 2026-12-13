@@ -278,9 +278,6 @@ fn response_routing_handles_out_of_order_ids_and_late_answers() {
         t.take_response(&first.to_be_bytes()),
         Some(Taken::Pending("first"))
     );
-    assert_eq!(
-        t.take_response(&second.to_be_bytes()),
-        Some(Taken::Unknown)
-    );
+    assert_eq!(t.take_response(&second.to_be_bytes()), Some(Taken::Unknown));
     assert!(t.is_empty());
 }

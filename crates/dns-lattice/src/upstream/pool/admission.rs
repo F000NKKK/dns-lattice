@@ -3,14 +3,14 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(any(feature = "doh", feature = "doq", all(test, feature = "tokio-runtime")))]
+use crate::executor::TokioSpawner;
+use async_lattice::runtime::timer::{Clock, timeout_at};
 use async_lattice::runtime::{
     semaphore::{OwnedPermit, Semaphore, TryAcquireError},
     signal::ChangeSignal,
 };
 use dns_lattice_core::{Error, Result};
-use async_lattice::runtime::timer::{Clock, timeout_at};
-#[cfg(any(feature = "doh", feature = "doq", all(test, feature = "tokio-runtime")))]
-use crate::executor::TokioSpawner;
 
 use super::{
     CONSECUTIVE_TIMEOUT_LIMIT, CloseReason, ConnectSignal, Connector, Counters, Pick, PoolConfig,
@@ -238,10 +238,7 @@ impl<K: Connector, R: PoolRuntime> RuntimePool<K, R> {
     /// it holds, and a connect it started keeps running for the callers
     /// waiting on it. A connect failure is returned to every caller that was
     /// waiting for it.
-    pub(crate) async fn acquire(
-        &self,
-        deadline: impl Into<Instant> + Send,
-    ) -> Result<Lease<K, R>> {
+    pub(crate) async fn acquire(&self, deadline: impl Into<Instant> + Send) -> Result<Lease<K, R>> {
         self.acquire_inner(deadline.into(), false).await
     }
 
@@ -272,8 +269,8 @@ impl<K: Connector, R: PoolRuntime> RuntimePool<K, R> {
                     deadline,
                     shared.admission.acquire_owned(),
                 )
-                    .await
-                    .into_result()
+                .await
+                .into_result()
                 {
                     Ok(Ok(permit)) => permit,
                     Ok(Err(_)) => return Err(pool_closed()),
@@ -348,7 +345,11 @@ fn pool_closed() -> Error {
     Error::Transport("upstream connection pool has no capacity".to_string())
 }
 
-async fn wait_connect(clock: &impl Clock, signal: Arc<ConnectSignal>, deadline: Instant) -> Result<()> {
+async fn wait_connect(
+    clock: &impl Clock,
+    signal: Arc<ConnectSignal>,
+    deadline: Instant,
+) -> Result<()> {
     match timeout_at(clock, deadline, signal.wait())
         .await
         .into_result()

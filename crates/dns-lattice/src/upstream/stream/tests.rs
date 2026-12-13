@@ -64,9 +64,7 @@ async fn write_message(stream: &mut DuplexStream, message: &Message) {
 /// What a scripted server does on one connection; `index` counts
 /// connections from 0.
 type Script = Arc<
-    dyn Fn(usize, DuplexStream) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>>
-        + Send
-        + Sync,
+    dyn Fn(usize, DuplexStream) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync,
 >;
 
 struct Scripted {

@@ -94,9 +94,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(name.wire_len(), 255);
-        assert!(
-            Name::from_labels(std::iter::once(b"*".as_slice()).chain(name.labels())).is_err()
-        );
+        assert!(Name::from_labels(std::iter::once(b"*".as_slice()).chain(name.labels())).is_err());
         assert!(Name::from_labels([b"".as_slice()]).is_err());
         assert!(Name::from_labels([[0; 64].as_slice()]).is_err());
         assert!(DnameTarget::parse(&[0xc0, 0]).is_none());

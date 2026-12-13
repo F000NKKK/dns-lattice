@@ -185,9 +185,7 @@ fn tls_connection_can_be_reused_without_a_runtime_dependency() {
 fn pipelined_tls_reorders_answers_and_preserves_certificate_validation() {
     assert!(tokio::runtime::Handle::try_current().is_err());
     async_io::block_on(async {
-        use crate::upstream::{
-            PipelinedStreamBackend, PoolConfig, test_runtime::TestRuntime,
-        };
+        use crate::upstream::{PipelinedStreamBackend, PoolConfig, test_runtime::TestRuntime};
 
         let (server_config, client_config) = configs();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -251,7 +249,9 @@ fn pipelined_tls_reorders_answers_and_preserves_certificate_validation() {
             assert_eq!(backend.stats().connections_opened(), 1);
             drop(backend);
         };
-        runtime.drive(async_lattice::runtime::join::join(server, client)).await;
+        runtime
+            .drive(async_lattice::runtime::join::join(server, client))
+            .await;
         runtime.tick(&mut std::task::Context::from_waker(std::task::Waker::noop()));
     });
 }
@@ -292,11 +292,7 @@ fn pipelined_tls_bounds_unresponsive_raw_provider() {
 
     #[async_trait]
     impl RawStreamProvider for PendingRaw {
-        async fn connect(
-            &self,
-            _: SocketAddr,
-            _: Duration,
-        ) -> Result<Box<dyn AsyncByteStream>> {
+        async fn connect(&self, _: SocketAddr, _: Duration) -> Result<Box<dyn AsyncByteStream>> {
             std::future::pending().await
         }
     }

@@ -90,10 +90,7 @@ impl async_lattice::runtime::timer::Clock for TokioSpawner {
         async_lattice::runtime::timer::Clock::now(&legacy_timer::LegacyClock)
     }
 
-    fn sleep_until(
-        &self,
-        deadline: std::time::Instant,
-    ) -> impl Future<Output = ()> + Send + '_ {
+    fn sleep_until(&self, deadline: std::time::Instant) -> impl Future<Output = ()> + Send + '_ {
         tokio::time::sleep_until(tokio::time::Instant::from_std(deadline))
     }
 }

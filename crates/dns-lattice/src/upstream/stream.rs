@@ -65,25 +65,25 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dns_lattice_core::Result;
+use crate::executor::TokioSpawner;
+#[cfg(test)]
+use crate::executor::legacy_timer::{Instant, LegacyClock};
 #[cfg(test)]
 use dns_lattice_core::Error;
+use dns_lattice_core::Result;
 use dns_lattice_model::Message;
 #[cfg(test)]
 use dns_lattice_model::Opcode;
 use tokio::io::{AsyncRead, AsyncWrite};
-use crate::executor::TokioSpawner;
-#[cfg(test)]
-use crate::executor::legacy_timer::{Instant, LegacyClock};
 
+#[cfg(test)]
+use super::encode_frame;
 #[cfg(test)]
 use super::multiplex::set_wire_id;
 #[cfg(test)]
 use super::multiplex::{Connection, run_writer};
 use super::pool::{PoolConfig, PoolStats};
 use super::{PipelinedStreamBackend, SplitStreamProvider};
-#[cfg(test)]
-use super::encode_frame;
 
 mod io_adapter;
 use io_adapter::{Reader, Writer};
@@ -122,16 +122,18 @@ impl<O: StreamOpen> StreamPool<O> {
         transport: &'static str,
         server: &str,
     ) -> Self {
-        Self(PipelinedStreamBackend::new(
-            config,
-            LegacyOpen(opener),
-            read_timeout,
-            call_budget,
-            transport,
-            server,
-            Arc::new(TokioSpawner),
+        Self(
+            PipelinedStreamBackend::new(
+                config,
+                LegacyOpen(opener),
+                read_timeout,
+                call_budget,
+                transport,
+                server,
+                Arc::new(TokioSpawner),
+            )
+            .expect("legacy stream pool must be enabled"),
         )
-        .expect("legacy stream pool must be enabled"))
     }
 
     pub(crate) fn stats(&self) -> PoolStats {

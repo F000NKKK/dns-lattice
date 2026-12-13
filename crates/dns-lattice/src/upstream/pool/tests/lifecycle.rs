@@ -314,7 +314,7 @@ async fn connection_change_wakes_observers_after_releasing_pool_lock() {
     use std::task::{Context, Wake, Waker};
 
     struct LockProbe {
-        shared: Weak<Shared<Fake>>,
+        shared: Weak<Shared<Fake, crate::executor::TokioSpawner>>,
         unlocked: AtomicBool,
     }
 

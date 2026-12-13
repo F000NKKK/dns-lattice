@@ -155,9 +155,7 @@ impl<C: Fn() -> Instant> Drop for PendingGuard<C> {
         let now = (self.now)();
         let mut st = lock(&self.shared.state);
         let serial = self.serial;
-        let orphaned = st
-            .table
-            .orphan_if(self.id, now, |w| w.serial == serial);
+        let orphaned = st.table.orphan_if(self.id, now, |w| w.serial == serial);
         if orphaned.is_some() {
             // Its answer may still arrive after the orphan was evicted, so
             // the connection earns one more tolerated unsolicited frame.

@@ -16,9 +16,10 @@ use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, Opcode};
 
 use super::{
-    IdCheck, UpstreamBackend, encode_frame, validate_response,
+    IdCheck, UpstreamBackend, encode_frame,
     multiplex::{Connection, Failure, Submitted, run_reader, run_writer},
     pool::{Connector, PoolConfig, PoolHooks, PoolStats, RuntimePool},
+    validate_response,
 };
 
 /// Explicit runtime for a pipelined stream backend. Its task handles may
@@ -80,11 +81,11 @@ impl<O: SplitStreamProvider, R: StreamRuntime> Connector for StreamConnector<O, 
     async fn connect(&self, hooks: PoolHooks) -> Result<Self::Conn> {
         let (reader, writer) = self.opener.open().await?;
         let (core, queue) = Connection::new(self.max_in_flight, self.read_timeout);
-        let reader = self.runtime.spawn_guarded(run_reader(
-            reader,
-            Arc::clone(&core.shared),
-            move || hooks.record_unsolicited(),
-        ));
+        let reader =
+            self.runtime
+                .spawn_guarded(run_reader(reader, Arc::clone(&core.shared), move || {
+                    hooks.record_unsolicited()
+                }));
         let writer = self.runtime.spawn_guarded(run_writer(
             writer,
             queue,
@@ -92,7 +93,11 @@ impl<O: SplitStreamProvider, R: StreamRuntime> Connector for StreamConnector<O, 
             self.read_timeout,
             SharedClock(Arc::clone(&self.runtime)),
         ));
-        Ok(StreamConn { core, reader, writer })
+        Ok(StreamConn {
+            core,
+            reader,
+            writer,
+        })
     }
 
     fn is_alive(&self, conn: &Self::Conn) -> bool {

@@ -56,6 +56,8 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+#[cfg(all(test, feature = "tokio-runtime"))]
+use crate::executor::legacy_timer::LegacyClock;
 use async_lattice::executor::{BackgroundTask, TaskGuard, TaskSpawner};
 use async_lattice::runtime::{
     completion::Completion, semaphore::Semaphore, signal::ChangeSignal, timer::Clock,
@@ -63,14 +65,12 @@ use async_lattice::runtime::{
 use dns_lattice_core::{Error, Result};
 #[cfg(feature = "doh")]
 use tokio::task::AbortHandle;
-#[cfg(all(test, feature = "tokio-runtime"))]
-use crate::executor::legacy_timer::LegacyClock;
 
-use crate::observability::PoolCloseReason;
 #[cfg(feature = "doh")]
 use crate::executor::TokioTask;
 #[cfg(all(test, feature = "tokio-runtime"))]
 use crate::executor::{TokioSpawner, TokioTask as TestTokioTask};
+use crate::observability::PoolCloseReason;
 
 mod admission;
 mod policy;
@@ -79,12 +79,12 @@ pub(crate) use admission::RuntimePool;
 #[cfg(any(feature = "doh", feature = "doq", all(test, feature = "tokio-runtime")))]
 pub(crate) type Pool<K> = RuntimePool<K, crate::executor::TokioSpawner>;
 use policy::Counters;
-pub use policy::{PoolConfig, PoolStats};
 pub(crate) use policy::PoolHooks;
 #[cfg(not(feature = "doh"))]
 use policy::PoolObserver;
 #[cfg(feature = "doh")]
 pub(crate) use policy::PoolObserver;
+pub use policy::{PoolConfig, PoolStats};
 
 #[cfg(all(test, feature = "tokio-runtime"))]
 pub(crate) mod recorder;
@@ -114,7 +114,6 @@ impl AbortOnDrop {
     pub(crate) fn is_finished(&self) -> bool {
         self.0.is_finished()
     }
-
 }
 
 /// How a pool opens, probes and closes the connections of one upstream.
@@ -313,7 +312,12 @@ impl<K: Connector, R: PoolRuntime> Shared<K, R> {
     /// Retires every connection that is dead, idle, past its lifetime and
     /// idle, or draining past its grace period, and marks connections that
     /// just reached their lifetime as draining.
-    fn sweep_locked(&self, st: &mut State<K::Conn, R::Handle>, now: Instant, closing: &mut Closing<K::Conn>) {
+    fn sweep_locked(
+        &self,
+        st: &mut State<K::Conn, R::Handle>,
+        now: Instant,
+        closing: &mut Closing<K::Conn>,
+    ) {
         let lifetime = self.config.max_lifetime_value();
         let idle = self.config.idle_timeout_value();
         let mut i = 0;

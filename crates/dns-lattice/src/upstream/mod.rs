@@ -121,8 +121,8 @@ mod nameservers;
 pub use nameservers::{NameServerBalancer, NameServerPool, RoundRobin};
 mod datagram;
 pub use datagram::{DatagramBackend, DatagramProvider, DatagramSocket};
-pub(crate) mod framing;
 mod byte_stream;
+pub(crate) mod framing;
 pub use byte_stream::{ByteStream, StreamBackend, StreamProvider};
 #[cfg(feature = "async-io")]
 pub(crate) mod async_io_provider;

@@ -64,7 +64,9 @@ fn pipelined_tcp_reorders_two_queries_without_tokio() {
             assert_eq!(backend.stats().connections_opened(), 1);
             drop(backend);
         };
-        runtime.drive(async_lattice::runtime::join::join(server, client)).await;
+        runtime
+            .drive(async_lattice::runtime::join::join(server, client))
+            .await;
         runtime.tick(&mut Context::from_waker(std::task::Waker::noop()));
     });
 }

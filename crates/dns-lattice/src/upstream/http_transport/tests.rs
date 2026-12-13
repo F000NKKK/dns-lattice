@@ -172,7 +172,10 @@ fn backend_uses_owned_exchange_when_transport_supports_it() {
 
     let backend = HttpBackend::new(Arc::new(Owned), Duration::from_secs(2));
     assert_eq!(
-        async_io::block_on(backend.resolve(&query())).unwrap().header.id,
+        async_io::block_on(backend.resolve(&query()))
+            .unwrap()
+            .header
+            .id,
         42
     );
 }
