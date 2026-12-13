@@ -1,14 +1,15 @@
 //! Query admission, connection leases, and their cancellation-safe release.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_lattice::runtime::{
     semaphore::{OwnedPermit, Semaphore, TryAcquireError},
     signal::ChangeSignal,
 };
 use dns_lattice_core::{Error, Result};
-use crate::executor::legacy_timer::{Instant, timeout_at};
+use async_lattice::runtime::timer::{Clock, timeout_at};
+use crate::executor::legacy_timer::LegacyClock;
 
 use super::{
     CONSECUTIVE_TIMEOUT_LIMIT, CloseReason, ConnectSignal, Connector, Counters, Pick, PoolConfig,
@@ -98,7 +99,7 @@ impl<K: Connector> Lease<K> {
 
 impl<K: Connector> Drop for Lease<K> {
     fn drop(&mut self) {
-        let now = Instant::now();
+        let now = LegacyClock.now();
         let shared = &self.shared;
         let mut closing = Vec::new();
         let mut wake = false;
@@ -201,7 +202,7 @@ impl<K: Connector> Pool<K> {
         {
             let mut st = lock(&self.shared.state);
             self.shared
-                .sweep_locked(&mut st, Instant::now(), &mut closing);
+                .sweep_locked(&mut st, LegacyClock.now(), &mut closing);
         }
         self.shared.close_all(closing);
     }
@@ -213,16 +214,16 @@ impl<K: Connector> Pool<K> {
     /// it holds, and a connect it started keeps running for the callers
     /// waiting on it. A connect failure is returned to every caller that was
     /// waiting for it.
-    pub(crate) async fn acquire(&self, deadline: Instant) -> Result<Lease<K>> {
-        self.acquire_inner(deadline, false).await
+    pub(crate) async fn acquire(&self, deadline: impl Into<Instant> + Send) -> Result<Lease<K>> {
+        self.acquire_inner(deadline.into(), false).await
     }
 
     /// Like [`Pool::acquire`], for a retry after a reused connection failed:
     /// prefers a connection that has not answered a query yet, opening one
     /// when the pool has room, so the retry does not land on another
     /// possibly stale connection.
-    pub(crate) async fn acquire_fresh(&self, deadline: Instant) -> Result<Lease<K>> {
-        self.acquire_inner(deadline, true).await
+    pub(crate) async fn acquire_fresh(&self, deadline: impl Into<Instant> + Send) -> Result<Lease<K>> {
+        self.acquire_inner(deadline.into(), true).await
     }
 
     async fn acquire_inner(&self, deadline: Instant, fresh: bool) -> Result<Lease<K>> {
@@ -233,7 +234,10 @@ impl<K: Connector> Pool<K> {
             Err(TryAcquireError::NoPermits) => {
                 queued = true;
                 Counters::bump(&shared.counters.queued);
-                match timeout_at(deadline, shared.admission.acquire_owned()).await {
+                match timeout_at(&LegacyClock, deadline, shared.admission.acquire_owned())
+                    .await
+                    .into_result()
+                {
                     Ok(Ok(permit)) => permit,
                     Ok(Err(_)) => return Err(pool_closed()),
                     Err(_) => return Err(Error::Timeout),
@@ -243,7 +247,7 @@ impl<K: Connector> Pool<K> {
         };
         let mut permit = Some(permit);
         loop {
-            let now = Instant::now();
+            let now = LegacyClock.now();
             if now >= deadline {
                 return Err(Error::Timeout);
             }
@@ -288,7 +292,7 @@ impl<K: Connector> Pool<K> {
             };
             shared.close_all(closing);
             match step {
-                Ok(lease) if Instant::now() < deadline => return Ok(lease),
+                Ok(lease) if LegacyClock.now() < deadline => return Ok(lease),
                 Ok(_) => return Err(Error::Timeout),
                 Err(Some(rx)) => {
                     if !queued {
@@ -308,7 +312,10 @@ fn pool_closed() -> Error {
 }
 
 async fn wait_connect(signal: Arc<ConnectSignal>, deadline: Instant) -> Result<()> {
-    match timeout_at(deadline, signal.wait()).await {
+    match timeout_at(&LegacyClock, deadline, signal.wait())
+        .await
+        .into_result()
+    {
         Err(_) => Err(Error::Timeout),
         Ok(outcome) => outcome,
     }

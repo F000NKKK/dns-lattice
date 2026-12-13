@@ -1,16 +1,15 @@
 //! Pipelined DNS writer with a caller-provided clock and timer.
 
 use std::{
-    future::Future,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use async_lattice::{
     io as lattice_io,
     runtime::{
         fifo,
-        timer::{TimeoutResult, timeout_with_deadline},
+        timer::{Clock, TimeoutResult, timeout_at},
     },
 };
 use dns_lattice_core::Error;
@@ -20,18 +19,15 @@ use super::{ConnShared, Failure};
 /// Most frames coalesced into one write.
 const WRITE_BATCH: usize = 64;
 
-pub(in crate::upstream) async fn run_writer<W, C, S, T>(
+pub(in crate::upstream) async fn run_writer<W, C>(
     mut write: W,
     mut queue: fifo::Receiver<Vec<u8>>,
     shared: Arc<ConnShared>,
     write_timeout: Duration,
-    now: C,
-    sleep_until: S,
+    clock: C,
 ) where
     W: lattice_io::AsyncWrite,
-    C: Fn() -> Instant + Send + Sync,
-    S: Fn(Instant) -> T + Send + Sync,
-    T: Future<Output = ()> + Send,
+    C: Clock,
 {
     let mut out: Vec<u8> = Vec::new();
     loop {
@@ -55,15 +51,15 @@ pub(in crate::upstream) async fn run_writer<W, C, S, T>(
         } else {
             first.as_slice()
         };
-        let Some(deadline) = now().checked_add(write_timeout) else {
+        let Some(deadline) = clock.now().checked_add(write_timeout) else {
             shared.fail(&Failure::terminal(Error::Timeout));
             return;
         };
         let written = async_lattice::select! {
             () = shared.wait_closed() => return,
-            result = timeout_with_deadline(
-                sleep_until(deadline),
-                || now() >= deadline,
+            result = timeout_at(
+                &clock,
+                deadline,
                 async {
                     lattice_io::write_all(&mut write, bytes).await?;
                     write.flush().await
@@ -88,12 +84,27 @@ pub(in crate::upstream) async fn run_writer<W, C, S, T>(
 mod tests {
     use super::*;
     use std::{
-        future::pending,
+        future::{Future, pending},
         io,
-        task::{Context, Waker},
+        task::{Context, Poll, Waker},
+        time::Instant,
     };
 
     use super::super::Connection;
+
+    struct TestClock {
+        fire: bool,
+    }
+
+    impl Clock for TestClock {
+        fn now(&self) -> Instant {
+            Instant::now()
+        }
+
+        fn sleep_until(&self, _: Instant) -> impl Future<Output = ()> + Send + '_ {
+            std::future::poll_fn(|_| if self.fire { Poll::Ready(()) } else { Poll::Pending })
+        }
+    }
 
     struct Collect<'a>(&'a mut Vec<u8>);
 
@@ -136,8 +147,7 @@ mod tests {
             queue,
             Arc::clone(&core.shared),
             Duration::from_secs(5),
-            Instant::now,
-            |_| pending(),
+            TestClock { fire: false },
         ));
         assert_eq!(bytes, [0, 1, 7, 0, 2, 8, 9, 0, 1, 10]);
     }
@@ -151,8 +161,7 @@ mod tests {
             queue,
             Arc::clone(&core.shared),
             Duration::from_secs(60),
-            Instant::now,
-            |_| pending(),
+            TestClock { fire: false },
         ));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(writer.as_mut().poll(&mut cx).is_pending());
@@ -170,8 +179,7 @@ mod tests {
             queue,
             Arc::clone(&core.shared),
             Duration::from_secs(60),
-            Instant::now,
-            |_| std::future::ready(()),
+            TestClock { fire: true },
         ));
         assert!(matches!(
             async_io::block_on(submitted.rx),

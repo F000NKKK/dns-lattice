@@ -92,14 +92,30 @@ pub(crate) mod legacy_timer {
     #[cfg(test)]
     use super::Duration;
     use super::{Future, TimeoutError};
-    use async_lattice::runtime::timer::timeout_with_deadline;
-    pub(crate) use tokio::time::{Instant, sleep_until};
+    use async_lattice::runtime::timer::{Clock, timeout_at as clock_timeout_at};
+    pub(crate) use tokio::time::Instant;
+
+    /// Zero-sized adapter preserving Tokio's virtual time domain.
+    pub(crate) struct LegacyClock;
+
+    impl Clock for LegacyClock {
+        fn now(&self) -> std::time::Instant {
+            Instant::now().into_std()
+        }
+
+        fn sleep_until(
+            &self,
+            deadline: std::time::Instant,
+        ) -> impl Future<Output = ()> + Send + '_ {
+            tokio::time::sleep_until(Instant::from_std(deadline))
+        }
+    }
 
     pub(crate) async fn timeout_at<T>(
         deadline: Instant,
         future: impl Future<Output = T>,
     ) -> Result<T, TimeoutError> {
-        timeout_with_deadline(sleep_until(deadline), || Instant::now() >= deadline, future)
+        clock_timeout_at(&LegacyClock, deadline.into_std(), future)
             .await
             .into_result()
     }

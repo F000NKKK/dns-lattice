@@ -525,8 +525,7 @@ async fn shared_fifo_writer_drains_owned_frames_in_order() {
         queue,
         shared,
         Duration::from_secs(1),
-        || Instant::now().into_std(),
-        |deadline| sleep_until(Instant::from_std(deadline)),
+        LegacyClock,
     )
     .await;
     let mut received = Vec::new();

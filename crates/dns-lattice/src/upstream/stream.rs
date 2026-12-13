@@ -68,7 +68,7 @@ use std::time::Duration;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, Opcode};
 use tokio::io::{AsyncRead, AsyncWrite};
-use crate::executor::legacy_timer::{Instant, sleep_until, timeout_at};
+use crate::executor::legacy_timer::{Instant, LegacyClock, timeout_at};
 
 #[cfg(test)]
 use super::multiplex::set_wire_id;
@@ -114,8 +114,7 @@ impl StreamConn {
             queue,
             Arc::clone(&core.shared),
             read_timeout,
-            || Instant::now().into_std(),
-            |deadline| sleep_until(Instant::from_std(deadline)),
+            LegacyClock,
         ));
         Self { core, reader, writer }
     }

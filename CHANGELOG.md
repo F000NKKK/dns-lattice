@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Pool timestamps use standard monotonic instants, with the shared Async
+  Lattice `Clock` contract supplying time, maintenance timers and strict
+  deadlines. Legacy callers can still pass their Tokio instants at the
+  boundary. The multiplex writer uses the same typed clock interface.
+
 - The multiplex writer now uses only Async Lattice I/O, FIFO and strict
   caller-clock deadlines. Closing a connection cancels a pending write
   without waiting for its timer. The legacy transport supplies the clock

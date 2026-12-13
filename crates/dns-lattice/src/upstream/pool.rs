@@ -54,13 +54,14 @@
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_lattice::executor::TaskGuard;
 use async_lattice::runtime::{completion::Completion, semaphore::Semaphore, signal::ChangeSignal};
 use dns_lattice_core::{Error, Result};
 use tokio::task::AbortHandle;
-use crate::executor::legacy_timer::{Instant, sleep_until};
+use async_lattice::runtime::timer::Clock;
+use crate::executor::legacy_timer::LegacyClock;
 
 use crate::{
     executor::{TaskSpawner, TokioSpawner, TokioTask},
@@ -454,7 +455,7 @@ impl<K: Connector> Shared<K> {
     /// Records the outcome of the connect task `epoch` and wakes its
     /// waiters.
     fn finish_connect(this: &Arc<Self>, epoch: u64, result: Result<K::Conn>) {
-        let now = Instant::now();
+        let now = LegacyClock.now();
         let mut stale = None;
         let mut opened = false;
         let notify = {
@@ -586,7 +587,7 @@ async fn run_janitor<K: Connector>(shared: Weak<Shared<K>>, wake: Arc<ChangeSign
         let mut closing = Vec::new();
         let deadline = {
             let mut st = lock(&strong.state);
-            strong.sweep_locked(&mut st, Instant::now(), &mut closing);
+            strong.sweep_locked(&mut st, LegacyClock.now(), &mut closing);
             let next = strong.next_deadline_locked(&st);
             st.janitor_deadline = next;
             if st.entries.is_empty() {
@@ -611,7 +612,7 @@ async fn run_janitor<K: Connector>(shared: Weak<Shared<K>>, wake: Arc<ChangeSign
         match deadline {
             Some(deadline) => {
                 async_lattice::select! {
-                    () = sleep_until(deadline) => {},
+                    () = LegacyClock.sleep_until(deadline) => {},
                     () = changed.wait() => {},
                 }
             }

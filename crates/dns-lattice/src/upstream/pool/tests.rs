@@ -158,7 +158,7 @@ fn pool_with(config: PoolConfig, fake: &Arc<Fake>) -> Arc<Pool<Fake>> {
 }
 
 fn deadline() -> Instant {
-    Instant::now() + Duration::from_secs(30)
+    LegacyClock.now() + Duration::from_secs(30)
 }
 
 async fn settle() {
