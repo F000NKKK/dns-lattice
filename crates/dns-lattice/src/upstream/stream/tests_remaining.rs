@@ -1,3 +1,6 @@
+use super::*;
+
+/// Answers the first query, then reads and ignores everything.
 fn blackhole_after_one() -> Script {
     script(|_, mut s| async move {
         if let Some(q) = read_query(&mut s).await {

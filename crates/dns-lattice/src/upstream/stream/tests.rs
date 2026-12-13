@@ -629,6 +629,5 @@ async fn a_connection_closed_in_the_middle_of_a_frame_is_a_connection_failure() 
 
 // ---- timeouts -------------------------------------------------------------
 
-/// Answers the first query, then reads and ignores everything.
-
-include!("tests_remaining.rs");
+#[path = "tests_remaining.rs"]
+mod remaining;
