@@ -724,7 +724,10 @@ impl<T: Address> FamilyState<T> {
     }
 
     fn remove_mapping(&mut self, address: T) {
-        let mapping = self.reverse.remove(&address).expect("reverse mapping exists");
+        let mapping = self
+            .reverse
+            .remove(&address)
+            .expect("reverse mapping exists");
         self.unlink(mapping.prev, mapping.next);
         self.forward
             .remove(mapping.name.as_ref())
