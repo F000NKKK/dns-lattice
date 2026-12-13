@@ -122,3 +122,86 @@ fn native_dot_validates_server_identity() {
     roundtrip("localhost", true);
     roundtrip("wrong.example", false);
 }
+
+#[test]
+fn native_dot_listener_reuses_session_and_survives_failed_handshake() {
+    use std::num::NonZeroUsize;
+
+    use async_lattice::runtime::oneshot;
+    use dns_lattice_model::SplitDnsPolicy;
+
+    use crate::{
+        engine::Resolver,
+        server::{RequestHandler, TlsListenerTimeouts},
+    };
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = runtime.handle();
+    let (server_config, client_config) = configs();
+    let timeout = Duration::from_secs(5);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let handshake = RustlsServer::new(server_config);
+            let handler = RequestHandler::new(Arc::new(
+                Resolver::builder(SplitDnsPolicy::builder().build()).build(),
+            ));
+            let (done, stop) = oneshot::channel();
+            let server = handler.serve_transport_tls_until(
+                &listener,
+                &handshake,
+                &clock,
+                NonZeroUsize::new(1).unwrap(),
+                TlsListenerTimeouts {
+                    handshake: timeout,
+                    io: timeout,
+                },
+                async {
+                    stop.await.unwrap();
+                },
+            );
+            let client = async {
+                let (reader, writer) = TcpConnector::connect(&provider, address)
+                    .await
+                    .unwrap()
+                    .split();
+                assert!(
+                    RustlsClient::new(
+                        Arc::clone(&client_config),
+                        "wrong.example".try_into().unwrap(),
+                    )
+                    .connect(reader, writer)
+                    .await
+                    .is_err()
+                );
+                let (reader, writer) = TcpConnector::connect(&provider, address)
+                    .await
+                    .unwrap()
+                    .split();
+                let mut session = RustlsClient::new(client_config, "localhost".try_into().unwrap())
+                    .connect(reader, writer)
+                    .await
+                    .unwrap();
+                let mut frames = Frames::default();
+                for id in [21, 22] {
+                    let mut request = query();
+                    request.header.id = id;
+                    write_frame(&mut session, &request.encode().unwrap())
+                        .await
+                        .unwrap();
+                    let answer =
+                        Message::decode(frames.next(&mut session).await.unwrap()).unwrap();
+                    validate_response(&request, &answer, IdCheck::Match).unwrap();
+                    assert_eq!(answer.header.rcode, Rcode::ServFail);
+                }
+                done.send(()).unwrap();
+            };
+            let (result, ()) = async_lattice::join!(server, client);
+            result.unwrap();
+        })
+        .unwrap();
+}
