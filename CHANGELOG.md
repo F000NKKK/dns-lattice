@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- DNSSEC name construction now uses the checked packed-label model for
+  DNAME synthesis, NSEC/NSEC3 denial proofs and wildcard names, preserving
+  arbitrary wire label bytes and the 255-byte name limit.
+- The multiplexed transport's pending wire-ID table uses standard-library
+  instants supplied by its caller rather than Tokio time directly. Its
+  expiry tests use explicit timestamps without starting a runtime, while
+  the legacy transport can continue supplying converted Tokio instants.
+
 - Runtime-neutral sequential stream connections reuse their receive buffers;
   retained idle capacity is capped at 4096 bytes per connection, with larger
   allocations released before returning to the pool. Applications can call
