@@ -110,7 +110,7 @@ impl OptOutDelegationProof<'_> {
             .hash_name(self.closest_encloser, hasher, max_iterations)
             .map_err(OptOutError::Hash)?;
         let offset = self.delegation.label_count() - self.closest_encloser.label_count() - 1;
-        let next_name = Name(self.delegation.0[offset..].to_vec());
+        let next_name = self.delegation.suffix(offset);
         let next_hash = next
             .hash_name(&next_name, hasher, max_iterations)
             .map_err(OptOutError::Hash)?;
