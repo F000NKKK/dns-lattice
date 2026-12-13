@@ -45,6 +45,39 @@ impl Name {
         Ok(builder.finish())
     }
 
+    /// Builds a name directly from wire labels, preserving case and arbitrary
+    /// label bytes. Unlike presentation parsing, embedded dots and non-ASCII
+    /// octets are legal. Empty labels and oversized names are rejected.
+    pub(crate) fn from_labels<'a>(labels: impl IntoIterator<Item = &'a [u8]>) -> Result<Self> {
+        let mut builder = NameBuilder::new();
+        for label in labels {
+            if label.is_empty() {
+                return Err(Error::InvalidName);
+            }
+            if label.len() > 63 {
+                return Err(Error::LabelTooLong { offset: 0 });
+            }
+            builder.push(label)?;
+        }
+        Ok(builder.finish())
+    }
+
+    /// Drops leftmost labels without reconstructing the name through text.
+    pub(crate) fn suffix(&self, skip: usize) -> Self {
+        let count = self.label_count().saturating_sub(skip);
+        if count == 0 {
+            return Self::root();
+        }
+        let mut wire = self.wire_labels();
+        for _ in 0..skip {
+            wire = &wire[usize::from(wire[0]) + 1..];
+        }
+        let mut packed = Vec::with_capacity(wire.len() + 1);
+        packed.push(count as u8);
+        packed.extend_from_slice(wire);
+        Self(packed.into_boxed_slice())
+    }
+
     /// Iterates over this name's labels, most specific first.
     pub fn labels(&self) -> impl Iterator<Item = &[u8]> {
         let mut remaining = self.wire_labels();
