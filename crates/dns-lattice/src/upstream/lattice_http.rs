@@ -13,6 +13,45 @@ use http_lattice::{
 
 use super::{DohMethod, DohResponse, DohTransport, MAX_DNS_MESSAGE};
 
+#[cfg(feature = "lattice-http2")]
+use http_lattice::{
+    http2::{Http2Client, Scheme},
+    platform::HttpAlpn,
+};
+#[cfg(feature = "lattice-http2")]
+use tls_lattice::platform::ClientHandshake;
+#[cfg(feature = "lattice-http2")]
+use transport_lattice::platform::{TcpConnection, TcpConnector};
+
+enum Client<P: StreamProvider, C> {
+    Http1(Http1Client<P, C>),
+    #[cfg(feature = "lattice-http2")]
+    Http2(Http2Client<P, C>),
+}
+
+impl<P: StreamProvider, C: Clock> Client<P, C> {
+    fn clock(&self) -> &C {
+        match self {
+            Self::Http1(client) => client.clock(),
+            #[cfg(feature = "lattice-http2")]
+            Self::Http2(client) => client.clock(),
+        }
+    }
+
+    async fn execute(
+        &self,
+        request: Request,
+        deadline: std::time::Instant,
+        limit: usize,
+    ) -> io::Result<http_lattice::model::Response> {
+        match self {
+            Self::Http1(client) => client.execute(request, deadline, limit).await,
+            #[cfg(feature = "lattice-http2")]
+            Self::Http2(client) => client.execute(request, deadline, limit).await,
+        }
+    }
+}
+
 /// HTTPS-only DoH transport. The concrete HTTP client owns its transport,
 /// authentication policy and clock. DNS transfers its encoded query as the
 /// HTTP body and receives an owned, bounded response. No HTTP framing is
@@ -21,7 +60,7 @@ pub struct LatticeDohTransport<P, H, C>
 where
     TlsProvider<P, H>: StreamProvider,
 {
-    client: Http1Client<TlsProvider<P, H>, C>,
+    client: Client<TlsProvider<P, H>, C>,
     authority: String,
     target: String,
     method: DohMethod,
@@ -48,12 +87,45 @@ where
         authority: impl Into<String>,
         target: impl Into<String>,
     ) -> Result<Self> {
+        Self::from_client(Client::Http1(client), authority.into(), target.into())
+    }
+
+    /// Creates a native DoH HTTP/2 endpoint. The TLS configuration must
+    /// offer h2 and verify the host identity; this constructor independently
+    /// requires that the peer actually negotiated h2. No HTTP/1 fallback,
+    /// replay or shared connection is implicit.
+    #[cfg(feature = "lattice-http2")]
+    pub fn new_http2(
+        provider: TlsProvider<P, H>,
+        clock: C,
+        authority: impl Into<String>,
+        target: impl Into<String>,
+    ) -> Result<Self>
+    where
+        P: TcpConnector,
+        H: ClientHandshake<
+                <P::Connection as TcpConnection>::Reader,
+                <P::Connection as TcpConnection>::Writer,
+            >,
+    {
         let authority = authority.into();
-        let target = target.into();
+        let client = Http2Client::new(
+            provider.with_alpn(HttpAlpn::Http2),
+            clock,
+            authority.as_str(),
+            Scheme::Https,
+        );
+        Self::from_client(Client::Http2(client), authority, target.into())
+    }
+
+    fn from_client(
+        client: Client<TlsProvider<P, H>, C>,
+        authority: String,
+        target: String,
+    ) -> Result<Self> {
         RequestTarget::new(target.as_str()).map_err(transport)?;
-        http_lattice::model::Header::new("host", authority.as_bytes()).map_err(transport)?;
-        if authority.is_empty() {
-            return Err(Error::Transport("empty DoH authority".into()));
+        if !http_lattice::model::semantics::valid_authority(authority.as_bytes()) {
+            return Err(Error::Transport("invalid DoH authority".into()));
         }
         Ok(Self {
             client,

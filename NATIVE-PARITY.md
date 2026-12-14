@@ -14,7 +14,7 @@ gate.
 | TCP upstream and listener | Native framing and pipelined pool | Verify out-of-order replies, queue/connection limits, cancellation and reuse from the same public resolver and server entry points. |
 | DoT upstream and listener | TLS Lattice client/server and bounded sessions | Verify certificate failures, deadlines, pool reuse, concurrent handshakes and separate Ring/AWS-LC profiles. |
 | DoH over HTTP/1.1 upstream and listener | Native GET/POST client and TLS listener via the shared HTTP Lattice HTTP/1.1 codec; one authenticated connection covers GET, POST and HTTP policy errors | Verify admission, deadlines and shutdown on all native platforms; compare malformed HTTP behavior against 1.2. |
-| DoH over HTTP/2 upstream and listener | No complete native DNS client/listener pair | Use HTTP Lattice HTTP/2 and ALPN; prove multiplexing, bounded stream/body handling and cancellation with GET/POST on every OS. |
+| DoH over HTTP/2 upstream and listener | Native GET/POST client via HTTP Lattice with strict h2 ALPN; one exchange per connection | Add the native listener, connection reuse and multiplexing. Verify deadlines, bounded bodies and cancellation on all native platforms. |
 | DoH over HTTP/3 and DoQ, upstream and listener | Native QUIC primitives are not a complete transport | Use QUIC Lattice for connection/stream I/O, authentication and loss recovery; preserve HTTP/3 and DoQ framing, session behavior and shutdown. |
 | Integrated inbound server | Native listener components exist | Run 1.2 lifecycle and shared-resolver scenarios with simultaneous listeners, admission limits, shutdown, timeout and failures. |
 

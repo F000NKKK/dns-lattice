@@ -86,6 +86,9 @@ selects a provider without enabling TLS itself; baseline UDP and TCP still
 use Tokio. MSRV: Rust 1.100.
 
 - `dot`: DNS-over-TLS (`rustls`, `tokio-rustls`, `webpki-roots`);
+- `lattice-http2`: native outbound DoH GET/POST via `LatticeDohTransport::new_http2`.
+  The TLS client must offer h2 ALPN and verify the peer. The transport requires negotiated h2,
+  uses one request per connection, and never falls back to HTTP/1.1.
 - `doh`: DNS-over-HTTPS over HTTP/1.1, HTTP/2, and HTTP/3 (`hyper`, `hyper-rustls`, `h3`,
   `quinn`);
 - `doq`: DNS-over-QUIC, without the HTTP stack (`quinn`, `rustls`, `webpki-roots`).

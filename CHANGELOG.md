@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add native outbound DoH GET and POST over HTTP/2 using HTTP Lattice and required h2 ALPN. Each request opens its own authenticated connection; no HTTP/1 fallback.
+
 - Serve DNS-over-HTTPS GET and POST on native HTTP/1.1 via Transport, TLS and HTTP Lattice, with bounded admission, message sizes and deadlines. No Hyper or Tokio is used for this listener.
 
 - Skip full DNS decoding for UDP replies with an incomplete header, the wrong ID or question count, or no response bit. Matching replies still undergo full decoding and validation.

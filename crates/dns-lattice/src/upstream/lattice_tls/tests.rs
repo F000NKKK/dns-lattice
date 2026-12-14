@@ -698,3 +698,208 @@ fn native_doh_listener_serves_get_post_and_http_errors_on_tls() {
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);
 }
+
+#[cfg(feature = "lattice-http2")]
+#[test]
+fn native_doh_http2_sends_get_and_post_over_negotiated_h2() {
+    use crate::upstream::{DohMethod, HttpBackend, LatticeDohTransport};
+    use async_lattice::io::{AsyncRead, write_all};
+    use http_lattice::{
+        http1::TlsProvider,
+        http2::{CLIENT_PREFACE, DEFAULT_MAX_FRAME_SIZE, Frame, Header, Kind, StreamId, hpack},
+    };
+
+    fn frame(out: &mut Vec<u8>, kind: Kind, flags: u8, id: u32, payload: &[u8]) {
+        let header = Header::new(
+            payload.len() as u32,
+            kind,
+            flags,
+            StreamId::new(id).unwrap(),
+        )
+        .unwrap();
+        out.extend_from_slice(&header.encode());
+        out.extend_from_slice(payload);
+    }
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = runtime.handle();
+    let (mut server_config, mut client_config) = configs();
+    Arc::get_mut(&mut server_config).unwrap().alpn_protocols = vec![b"h2".to_vec()];
+    Arc::get_mut(&mut client_config).unwrap().alpn_protocols = vec![b"h2".to_vec()];
+    let timeout = Duration::from_secs(3);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = async {
+                let handshake = RustlsServer::new(server_config);
+                for is_get in [true, false] {
+                    let (reader, writer) = listener.accept().await.unwrap().split();
+                    let mut tls = handshake.accept(reader, writer).await.unwrap();
+                    let mut bytes = Vec::with_capacity(4096);
+                    while bytes.len() < CLIENT_PREFACE.len() {
+                        assert_ne!(tls.read_append(&mut bytes).await.unwrap(), 0);
+                    }
+                    assert_eq!(&bytes[..CLIENT_PREFACE.len()], CLIENT_PREFACE);
+                    bytes.drain(..CLIENT_PREFACE.len());
+                    let mut out = Vec::new();
+                    frame(&mut out, Kind::SETTINGS, 0, 0, &[]);
+                    frame(&mut out, Kind::SETTINGS, 1, 0, &[]);
+                    write_all(&mut tls, &out).await.unwrap();
+
+                    let mut decoder = hpack::Decoder::new(4096, 4096, 4096);
+                    let mut body = Vec::new();
+                    let mut saw_headers = false;
+                    loop {
+                        let Some((frame, remainder)) =
+                            Frame::parse(&bytes, DEFAULT_MAX_FRAME_SIZE).unwrap()
+                        else {
+                            bytes.reserve(4096);
+                            assert_ne!(tls.read_append(&mut bytes).await.unwrap(), 0);
+                            continue;
+                        };
+                        let end = match frame.header().kind() {
+                            Kind::HEADERS => {
+                                let fields = decoder.decode(frame.payload()).unwrap();
+                                let header = |name: &[u8]| {
+                                    fields
+                                        .iter()
+                                        .find(|f| f.name.as_slice() == name)
+                                        .map(|f| f.value.as_slice())
+                                };
+                                assert_eq!(header(b":scheme"), Some(b"https".as_slice()));
+                                assert_eq!(
+                                    header(b":method"),
+                                    Some(if is_get {
+                                        b"GET".as_slice()
+                                    } else {
+                                        b"POST".as_slice()
+                                    })
+                                );
+                                assert_eq!(
+                                    header(b":path"),
+                                    Some(if is_get {
+                                        b"/dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE"
+                                            .as_slice()
+                                    } else {
+                                        b"/dns-query".as_slice()
+                                    })
+                                );
+                                saw_headers = true;
+                                frame.header().has(1)
+                            }
+                            Kind::DATA => {
+                                body.extend_from_slice(frame.payload());
+                                frame.header().has(1)
+                            }
+                            _ => false,
+                        };
+                        let consumed = bytes.len() - remainder.len();
+                        bytes.drain(..consumed);
+                        if end {
+                            break;
+                        }
+                    }
+                    assert!(saw_headers);
+                    let mut expected = query();
+                    expected.header.id = 0;
+                    if is_get {
+                        assert!(body.is_empty());
+                    } else {
+                        assert_eq!(Message::decode(&body).unwrap(), expected);
+                    }
+                    expected.header.qr = true;
+                    out.clear();
+                    let fields = hpack::encode_fields(
+                        [
+                            (b":status".as_slice(), b"200".as_slice(), false),
+                            (
+                                b"content-type".as_slice(),
+                                b"application/dns-message".as_slice(),
+                                false,
+                            ),
+                        ]
+                        .map(|(name, value, never_index)| {
+                            hpack::FieldRef {
+                                name,
+                                value,
+                                never_index,
+                            }
+                        }),
+                        4096,
+                    )
+                    .unwrap();
+                    frame(&mut out, Kind::HEADERS, 4, 1, &fields);
+                    frame(&mut out, Kind::DATA, 1, 1, &expected.encode().unwrap());
+                    write_all(&mut tls, &out).await.unwrap();
+                }
+            };
+            let requester = async {
+                for method in [DohMethod::Get, DohMethod::Post] {
+                    let provider = TlsProvider::new(
+                        provider.clone(),
+                        address,
+                        RustlsClient::new(
+                            Arc::clone(&client_config),
+                            "localhost".try_into().unwrap(),
+                        ),
+                    );
+                    let transport = LatticeDohTransport::new_http2(
+                        provider,
+                        clock.clone(),
+                        "localhost",
+                        "/dns-query",
+                    )
+                    .unwrap()
+                    .with_method(method);
+                    let query = query();
+                    let answer = HttpBackend::new(Arc::new(transport), timeout)
+                        .resolve(&query)
+                        .await
+                        .unwrap();
+                    validate_response(&query, &answer, IdCheck::Match).unwrap();
+                }
+            };
+            async_lattice::join!(server, requester);
+        })
+        .unwrap();
+}
+
+#[cfg(feature = "lattice-http2")]
+#[test]
+fn native_doh_http2_refuses_tls_without_h2_before_sending_a_request() {
+    use crate::upstream::{HttpBackend, LatticeDohTransport};
+    use async_lattice::io::AsyncRead;
+    use http_lattice::{http1::TlsProvider, platform::HttpAlpn};
+    use std::io::ErrorKind;
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = runtime.handle();
+    let (server_config, client_config) = configs();
+    let timeout = Duration::from_secs(3);
+    runtime.block_on_until(Instant::now() + timeout, async {
+        let provider = NativeProvider::new(clock.reactor().clone());
+        let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = async {
+            let (rx, tx) = listener.accept().await.unwrap().split();
+            let mut session = RustlsServer::new(server_config).accept(rx, tx).await.unwrap();
+            let mut data = Vec::with_capacity(256);
+            match session.read_append(&mut data).await {
+                Ok(count) => assert_eq!(count, 0),
+                Err(error) => assert!(matches!(error.kind(), ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset)),
+            }
+            assert!(data.is_empty());
+        };
+        let requester = async {
+            let provider = TlsProvider::new(provider, address, RustlsClient::new(client_config, "localhost".try_into().unwrap()))
+                .with_alpn(HttpAlpn::Http1);
+            let backend = HttpBackend::new(Arc::new(LatticeDohTransport::new_http2(provider, clock.clone(), "localhost", "/dns-query").unwrap()), timeout);
+            assert!(matches!(backend.resolve(&query()).await, Err(Error::Transport(reason)) if reason == "unexpected HTTP ALPN"));
+        };
+        async_lattice::join!(server, requester);
+    }).unwrap();
+}
