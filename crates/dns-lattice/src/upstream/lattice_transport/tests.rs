@@ -300,6 +300,37 @@ fn native_udp_then_truncated_tcp_does_not_retry_the_query() {
     native_truncated_udp_fallback(true);
 }
 
+/// Only for the UDP half of a test fixture whose ephemeral TCP half bound
+/// successfully. Winsock can report WSAEACCES for an exclusive bind conflict.
+fn paired_loopback_port_unavailable(error: &std::io::Error, windows: bool) -> bool {
+    const WSAEACCES: i32 = 10013;
+    error.kind() == std::io::ErrorKind::AddrInUse
+        || (windows && error.raw_os_error() == Some(WSAEACCES))
+}
+
+#[test]
+fn paired_loopback_selection_retries_only_an_unavailable_candidate() {
+    use std::io::{Error, ErrorKind};
+
+    for windows in [false, true] {
+        assert!(paired_loopback_port_unavailable(
+            &Error::from(ErrorKind::AddrInUse),
+            windows
+        ));
+        assert!(!paired_loopback_port_unavailable(
+            &Error::from(ErrorKind::PermissionDenied),
+            windows
+        ));
+        assert!(!paired_loopback_port_unavailable(
+            &Error::from(ErrorKind::AddrNotAvailable),
+            windows
+        ));
+    }
+    let wsaeacces = Error::from_raw_os_error(10013);
+    assert!(paired_loopback_port_unavailable(&wsaeacces, true));
+    assert!(!paired_loopback_port_unavailable(&wsaeacces, false));
+}
+
 fn native_truncated_udp_fallback(truncated_tcp: bool) {
     use transport_lattice::platform::{UdpBind, UdpSocket};
 
@@ -310,6 +341,7 @@ fn native_truncated_udp_fallback(truncated_tcp: bool) {
         .block_on_until(Instant::now() + timeout, async {
             let provider = NativeProvider::new(clock.reactor().clone());
             let mut pair = None;
+            let mut last_collision = None;
             for _ in 0..8 {
                 let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
                     .await
@@ -320,11 +352,15 @@ fn native_truncated_udp_fallback(truncated_tcp: bool) {
                         pair = Some((listener, address, udp));
                         break;
                     }
-                    Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {}
-                    Err(error) => panic!("bind paired DNS sockets: {error}"),
+                    Err(error) if paired_loopback_port_unavailable(&error, cfg!(windows)) => {
+                        last_collision = Some((address, error));
+                    }
+                    Err(error) => panic!("bind paired DNS sockets on {address}: {error}"),
                 }
             }
-            let (listener, address, udp) = pair.expect("a port available for both DNS transports");
+            let (listener, address, udp) = pair.unwrap_or_else(|| {
+                panic!("no paired DNS loopback port after eight attempts: {last_collision:?}")
+            });
             let backend = DatagramBackend::with_transport(
                 UdpBackendConfig {
                     server: address,
