@@ -885,3 +885,102 @@ fn native_tcp_lifetime_rotates_the_connection_without_interrupting_a_live_query(
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);
 }
+
+#[test]
+fn native_tcp_closes_an_unanswered_request_after_the_capped_drain_grace() {
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(runtime.handle());
+    let io_timeout = Duration::from_secs(12);
+    let lifetime = Duration::from_secs(2);
+    // Without the cap the standard five-second grace ends after this bound.
+    let budget = Duration::from_millis(6500);
+    runtime
+        .block_on_until(Instant::now() + budget, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let backend = PipelinedStreamBackend::new(
+                PoolConfig::new()
+                    .max_connections(1)
+                    .max_in_flight(1)
+                    .idle_timeout(io_timeout)
+                    .max_lifetime(Some(lifetime)),
+                TransportTcpProvider::new(
+                    provider,
+                    Arc::clone(&clock),
+                    TcpBackendConfig {
+                        server: address,
+                        connect_timeout: io_timeout,
+                        read_timeout: io_timeout,
+                    },
+                ),
+                io_timeout,
+                io_timeout,
+                "tcp",
+                &address.to_string(),
+                Arc::clone(&clock),
+            )
+            .unwrap();
+            let mut stalled = query(17, "stalled.example");
+            stalled.header.opcode = Opcode::Notify;
+            let followup = query(21, "fresh.example");
+
+            let server = async {
+                let (mut reader, _writer) = listener.accept().await.unwrap().split();
+                let mut buffer = Vec::with_capacity(8192);
+                let request = read_message(&mut reader, &mut buffer).await;
+                assert_eq!(request.questions, stalled.questions);
+                assert_eq!(request.header.opcode, Opcode::Notify);
+                let received = Instant::now();
+
+                clock
+                    .reactor()
+                    .sleep_until(received + lifetime + Duration::from_millis(100))
+                    .await;
+                let stats = backend.stats();
+                assert_eq!(stats.connections_open(), 1);
+                assert_eq!(stats.in_flight(), 1);
+                assert_eq!(stats.closed_lifetime(), 0);
+
+                // Keep both peer halves alive and never reply. EOF must be
+                // caused by the pool, not another acquire or an I/O timeout.
+                assert_eq!(reader.read_append(&mut buffer).await.unwrap(), 0);
+                assert!(
+                    received.elapsed() >= 2 * lifetime - Duration::from_millis(500),
+                    "closed before capped drain grace: {:?}",
+                    received.elapsed()
+                );
+
+                let (mut reader, mut writer) = listener.accept().await.unwrap().split();
+                let mut request = read_message(&mut reader, &mut buffer).await;
+                assert_eq!(request.questions, followup.questions);
+                request.header.qr = true;
+                write_all(&mut writer, &encode_frame(&request).unwrap())
+                    .await
+                    .unwrap();
+            };
+            let client = async {
+                let result = backend.query(&stalled).await;
+                assert!(matches!(result, Err(Error::Transport(_))), "{result:?}");
+                let stats = backend.stats();
+                assert_eq!(stats.connections_open(), 0);
+                assert_eq!(stats.in_flight(), 0);
+                assert_eq!(stats.closed_lifetime(), 1);
+                assert_eq!(stats.connections_opened(), 1);
+
+                // The only admission permit must be available again.
+                let reply = backend.query(&followup).await.unwrap();
+                assert_eq!(reply.header.id, followup.header.id);
+                assert_eq!(reply.questions, followup.questions);
+                assert_eq!(backend.stats().connections_opened(), 2);
+                assert_eq!(backend.stats().retries(), 0);
+                assert_eq!(backend.stats().closed_idle(), 0);
+            };
+            async_lattice::join!(server, client);
+        })
+        .unwrap();
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}

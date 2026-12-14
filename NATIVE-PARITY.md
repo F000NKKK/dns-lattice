@@ -61,7 +61,15 @@ The native TCP lifetime fixture maps
 `an_old_connection_drains_and_a_new_one_takes_over` to two real sockets:
 the new query uses a replacement while the old query still gets its answer;
 the old socket closes once its last lease ends, without replay or idle expiry.
-The legacy activity-reset and forced end-of-grace boundaries remain.
+The native TCP test
+`native_tcp_closes_an_unanswered_request_after_the_capped_drain_grace`
+covers `a_draining_connection_is_hard_closed_after_the_grace_period` and
+`the_drain_grace_is_capped_by_the_lifetime` over loopback. A non-replayable
+request remains in flight after rotation. The peer holds both halves open
+and observes pool-initiated EOF before an I/O deadline or a new acquisition.
+The sole released admission slot is used by a follow-up on a fresh socket.
+Legacy virtual-time tests remain for their exact clock and pool assertions,
+including activity reset.
 
 Remove Tokio/async-io, Hyper and Quinn from the resulting production DNS
 profiles once their behavior has a passing native replacement, not before.
