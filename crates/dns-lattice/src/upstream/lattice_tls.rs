@@ -270,6 +270,6 @@ where
     test,
     feature = "native-transport",
     feature = "lattice-tls-ring",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "windows", target_os = "macos")
 ))]
 mod tests;
