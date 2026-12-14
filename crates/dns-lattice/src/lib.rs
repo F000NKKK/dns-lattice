@@ -8,7 +8,7 @@
 //! explicitly owns its Async Lattice runtime and Transport Lattice provider.
 //!
 //! ```no_run
-//! # #[cfg(all(feature = "native-transport", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+//! # #[cfg(all(feature = "lattice-transport", any(all(target_os = "linux", feature = "linux"), all(target_os = "windows", feature = "windows"), all(target_os = "macos", feature = "macos"), all(feature = "native-transport", any(target_os = "linux", target_os = "windows", target_os = "macos")))))]
 //! # fn example() -> std::result::Result<(), Box<dyn std::error::Error>> {
 //! use std::{sync::Arc, time::Duration};
 //! use async_lattice::native::Runtime;

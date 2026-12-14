@@ -12,9 +12,7 @@ use transport_lattice::{
 };
 
 use super::*;
-use crate::upstream::{
-    UpstreamBackend, encode_frame,
-};
+use crate::upstream::{UpstreamBackend, encode_frame};
 
 fn query(id: u16, name: &str) -> Message {
     Message {
