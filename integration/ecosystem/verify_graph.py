@@ -12,6 +12,10 @@ with manifest.open("rb") as source:
 
 dependencies = config["dependencies"]
 adapters = config["dev-dependencies"]
+external_runtimes = {"tokio", "tokio-macros", "async-io", "async-std", "smol", "async-executor"}
+resolved_runtimes = {package["name"] for package in metadata["packages"]} & external_runtimes
+if resolved_runtimes:
+    raise SystemExit(f"Unexpected external runtimes: {', '.join(sorted(resolved_runtimes))}")
 
 
 def verify_package(name, revision):
@@ -35,3 +39,9 @@ for facade in ("net-lattice", "tunnel-lattice"):
         raise SystemExit(f"{adapter} pin differs from {facade}")
     verify_package(facade, revision)
     verify_package(adapter, revision)
+
+platform = "tunnel-lattice-platform"
+tunnel_revision = dependencies["tunnel-lattice"]["rev"]
+if adapters[platform]["rev"] != tunnel_revision:
+    raise SystemExit(f"{platform} pin differs from tunnel-lattice")
+verify_package(platform, tunnel_revision)

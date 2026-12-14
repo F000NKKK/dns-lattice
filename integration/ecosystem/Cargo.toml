@@ -11,13 +11,14 @@ publish = false
 # Independent consumer workspace: these dependencies are never part of the
 # published DNS Lattice package or its normal workspace dependency graph.
 [dependencies]
-async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "0fef4b8037c03c31c023cb918f0bccc629599532", version = "0.1.0" }
-dns-lattice = { path = "../../crates/dns-lattice", default-features = false, features = ["async-io", "lattice-transport"] }
+async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "0fef4b8037c03c31c023cb918f0bccc629599532", version = "0.1.0", features = ["native"] }
+dns-lattice = { path = "../../crates/dns-lattice", default-features = false, features = ["native-transport"] }
 net-lattice = { git = "https://github.com/F000NKKK/net-lattice", rev = "da0e455631cf3f307b983ea8b855c7c08381c4d0", features = ["async"] }
-tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "a0c688c8215457c35dbc63e71a2d5e2c58524624", default-features = false, features = ["async-io"] }
+tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "a0c688c8215457c35dbc63e71a2d5e2c58524624", default-features = false }
 
 [dev-dependencies]
 # Direct adapter access is intentional for the custom-backend composition tests.
 net-lattice-async = { git = "https://github.com/F000NKKK/net-lattice", rev = "da0e455631cf3f307b983ea8b855c7c08381c4d0" }
 tunnel-lattice-async = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "a0c688c8215457c35dbc63e71a2d5e2c58524624" }
+tunnel-lattice-platform = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "a0c688c8215457c35dbc63e71a2d5e2c58524624", features = ["async"] }
 futures-core = "0.3.34"

@@ -13,7 +13,9 @@ use std::{
 
 use futures_core::Stream;
 use net_lattice::monitoring::EventReceiver;
-use tunnel_lattice::{AsyncPacketIo, Error, PacketIo, PacketPool, Result};
+use tunnel_lattice::{Error, PacketIo, Result};
+use tunnel_lattice_async::PacketPool;
+use tunnel_lattice_platform::AsyncPacketIo;
 
 struct ThreadWake(thread::Thread);
 
@@ -131,10 +133,7 @@ fn native_tunnel_waiter_wakes_when_a_held_slot_is_released() {
     assert_eq!(&*second, &[2]);
     drop(second);
 
-    assert!(matches!(
-        next(&mut stream),
-        Some(Err(Error::Disconnected))
-    ));
+    assert!(matches!(next(&mut stream), Some(Err(Error::Disconnected))));
     assert!(next(&mut stream).is_none());
     assert_eq!(pool.available(), 1);
 }
@@ -155,10 +154,7 @@ fn blocking_tunnel_bridge_preserves_packet_backpressure() {
     let second = next(&mut stream).unwrap().unwrap();
     assert_eq!(&*second, &[2]);
     drop(second);
-    assert!(matches!(
-        next(&mut stream),
-        Some(Err(Error::Disconnected))
-    ));
+    assert!(matches!(next(&mut stream), Some(Err(Error::Disconnected))));
     assert!(next(&mut stream).is_none());
     assert_eq!(pool.available(), 1);
 }

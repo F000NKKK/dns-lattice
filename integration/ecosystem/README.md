@@ -3,7 +3,9 @@
 This is an isolated, unpublished consumer workspace. It compiles the DNS,
 Net and Tunnel public facades together with a single exact revision of
 Async Lattice and exercises them without opening a native device or
-mutating networking state. Tests exercise native Net event delivery,
+mutating networking state. It uses Async Lattice’s native runtime for DNS
+and the runtime-neutral Tunnel packet adapters directly. The graph check
+rejects Tokio, async-io and other external runtimes. Tests exercise native Net event delivery,
 blocking Net watcher forwarding and shutdown, and native and blocking Tunnel
 streams with a one-slot pool. The adapter tests use bounded polling deadlines
 so a lost wake fails the test instead of hanging indefinitely. The shared

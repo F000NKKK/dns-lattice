@@ -14,7 +14,16 @@ mod tests {
         runtime::{completion::Completion, semaphore::Semaphore},
     };
     use net_lattice::backend::AsyncEventReceiver;
-    use tunnel_lattice::PacketPool;
+    use tunnel_lattice::{Capability, CapabilityProvider, Tunnel};
+    use tunnel_lattice_async::PacketPool;
+
+    struct NoDevice;
+
+    impl CapabilityProvider for NoDevice {
+        fn capabilities(&self) -> Capability {
+            Capability::empty()
+        }
+    }
 
     // This assignment can compile only when the DNS re-export has the same
     // crate identity as the executor trait imported directly by the app.
@@ -25,6 +34,23 @@ mod tests {
     }
 
     #[test]
+    fn shared_native_runtime_drives_a_timer() {
+        use async_lattice::runtime::timer::Clock;
+        use std::time::{Duration, Instant};
+
+        let mut runtime = async_lattice::native::Runtime::new().unwrap();
+        let clock = runtime.handle();
+        let wake = Instant::now() + Duration::from_millis(5);
+        let fired = runtime
+            .block_on_until(Instant::now() + Duration::from_secs(5), async {
+                clock.sleep_until(wake).await;
+                Instant::now()
+            })
+            .unwrap();
+        assert!(fired >= wake);
+    }
+
+    #[test]
     fn one_application_composes_all_three_facades() {
         let _: fn(&dyn dns_lattice::executor::BackgroundExecutor) -> &dyn BackgroundExecutor =
             shared_executor;
@@ -32,6 +58,8 @@ mod tests {
             Semaphore::new(1);
         let permit = semaphore.try_acquire().unwrap();
         assert_eq!(semaphore.available_permits(), 0);
+
+        assert!(Tunnel::new(NoDevice).capabilities().is_empty());
 
         let pool = PacketPool::new(2, 1500).unwrap();
         assert_eq!(pool.slots(), 2);
