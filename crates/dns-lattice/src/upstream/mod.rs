@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 20238)
-Total output lines: 2017
-
 //! Public async upstream DNS backend trait plus transport implementations.
 //! `DatagramBackend` and `StreamBackend` use application-provided I/O; the
 //! older `UdpBackend` and `TcpBackend` require the `tokio-runtime` feature.
@@ -666,7 +663,658 @@ async fn send_udp(socket: &UdpSocket, payload: &[u8], deadline: Instant) -> Resu
         .await
         .map_err(|_| Error::Timeout)?
         .map_err(|err| Error::Transport(err.to_string()))?;
-    …6238 tokens truncated…
+    Ok(())
+}
+
+#[cfg(feature = "tokio-runtime")]
+async fn recv_udp(socket: &UdpSocket, buf: &mut [u8], deadline: Instant) -> Result<usize> {
+    timeout_at(deadline, socket.recv(buf))
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(|err| Error::Transport(err.to_string()))
+}
+
+/// Sends `query` over a fresh TCP connection to `server` (RFC 1035
+/// §4.2.2's 2-byte length-prefixed framing) and returns the decoded
+/// response. Shared by [`TcpBackend::resolve`] and `UdpBackend`'s
+/// TC-bit fallback.
+#[cfg(feature = "tokio-runtime")]
+async fn tcp_query(
+    server: SocketAddr,
+    connect_timeout: Duration,
+    read_timeout: Duration,
+    query: &Message,
+) -> Result<Message> {
+    let mut stream = timeout(connect_timeout, TcpStream::connect(server))
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(|err| Error::Transport(err.to_string()))?;
+
+    framed_query(&mut stream, read_timeout, query, IdCheck::Match).await
+}
+
+/// Sends `query` over an already-established, ordered byte stream using
+/// RFC 1035 §4.2.2's 2-byte big-endian length-prefixed framing, and
+/// returns the decoded response. Shared by [`tcp_query`] (plaintext TCP)
+/// and, behind the `dot`/`doq` features, `dot::DotBackend` (the same
+/// framing over an established TLS stream) and `doq::DoqBackend` (one
+/// bidirectional QUIC stream).
+///
+/// The decoded response is checked with [`validate_response`] using
+/// `id_check`; a mismatch is returned as [`Error::Transport`] so the
+/// resolver fails over to the next backend.
+///
+/// Shares the wire encoder and I/O helpers with [`write_framed`] and
+/// [`read_framed`] — this one-shot write-then-read shape stays as the
+/// client-role helper; `crate::server`'s read-many/respond-many TCP loop
+/// calls the two halves directly instead of this function.
+#[cfg(feature = "tokio-runtime")]
+pub(crate) async fn framed_query<S>(
+    stream: &mut S,
+    budget: Duration,
+    query: &Message,
+    id_check: IdCheck,
+) -> Result<Message>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    framed_query_with_id(stream, budget, query, id_check, query.header.id).await
+}
+
+/// Exchanges a framed query with a transport-specific wire ID without
+/// cloning the decoded message. Response validation uses the original query.
+#[cfg(feature = "tokio-runtime")]
+async fn framed_query_with_id<S>(
+    stream: &mut S,
+    budget: Duration,
+    query: &Message,
+    id_check: IdCheck,
+    wire_id: u16,
+) -> Result<Message>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    timeout(budget, async {
+        {
+            let frame = encode_frame_with_id(query, wire_id)?;
+            write_encoded_frame(stream, budget, &frame).await?;
+        }
+        let response = decode_upstream_response(&read_framed_bytes(stream, budget).await?)?;
+        validate_response(query, &response, id_check)?;
+        Ok(response)
+    })
+    .await
+    .map_err(|_| Error::Timeout)?
+}
+
+/// Encodes an unframed DNS query with the HTTP transport's zero wire ID.
+fn encode_zero_id_query(query: &Message) -> Result<Vec<u8>> {
+    let mut wire = query.encode()?;
+    wire[..2].copy_from_slice(&0_u16.to_be_bytes());
+    Ok(wire)
+}
+
+/// Writes `message` to `stream` using RFC 1035 §4.2.2's 2-byte big-endian
+/// length-prefixed framing (a 2-byte length prefix followed by the encoded
+/// message), bounded by `budget`.
+///
+/// One half of the `framed_query` split:
+/// shared by [`framed_query`] (client-side, one write per call) and
+/// `crate::server`'s TCP listener (one write per response, potentially many
+/// per connection).
+#[cfg(feature = "tokio-runtime")]
+pub(crate) async fn write_framed<S>(
+    stream: &mut S,
+    budget: Duration,
+    message: &Message,
+) -> Result<()>
+where
+    S: tokio::io::AsyncWrite + Unpin,
+{
+    let framed = encode_frame(message)?;
+    write_encoded_frame(stream, budget, &framed).await
+}
+
+#[cfg(feature = "tokio-runtime")]
+async fn write_encoded_frame<S>(stream: &mut S, budget: Duration, frame: &[u8]) -> Result<()>
+where
+    S: tokio::io::AsyncWrite + Unpin,
+{
+    timeout(budget, stream.write_all(frame))
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(|err| Error::Transport(err.to_string()))?;
+    Ok(())
+}
+
+/// Reads one RFC 1035 §4.2.2 length-prefixed message from `stream`, bounded
+/// by `budget`.
+///
+/// One half of the `framed_query` split:
+/// shared by [`framed_query`] (client-side, one read per call) and
+/// `crate::server`'s TCP listener (one read per inbound request,
+/// potentially many per connection). Returns [`Error::Timeout`] if the
+/// length prefix or payload is not fully read within `budget` — in
+/// particular, a peer that never sends anything (e.g. an idle/closed
+/// connection) surfaces as this same error rather than hanging, since
+/// `read_exact` on a cleanly closed stream returns an I/O error mapped to
+/// [`Error::Transport`] rather than `Ok`.
+#[cfg(feature = "tokio-runtime")]
+pub(crate) async fn read_framed<S>(stream: &mut S, budget: Duration) -> Result<Message>
+where
+    S: tokio::io::AsyncRead + Unpin,
+{
+    Message::decode(&read_framed_bytes(stream, budget).await?)
+}
+
+/// Reads a framed payload without deciding whether it is an inbound query or
+/// an upstream response; those two cases have different error contracts.
+#[cfg(feature = "tokio-runtime")]
+pub(crate) async fn read_framed_bytes<S>(stream: &mut S, budget: Duration) -> Result<Vec<u8>>
+where
+    S: tokio::io::AsyncRead + Unpin,
+{
+    timeout(budget, async {
+        let mut len_buf = [0u8; 2];
+        stream
+            .read_exact(&mut len_buf)
+            .await
+            .map_err(|err| Error::Transport(err.to_string()))?;
+        let response_len = u16::from_be_bytes(len_buf) as usize;
+        let mut response_buf = vec![0u8; response_len];
+        stream
+            .read_exact(&mut response_buf)
+            .await
+            .map_err(|err| Error::Transport(err.to_string()))?;
+        Ok(response_buf)
+    })
+    .await
+    .map_err(|_| Error::Timeout)?
+}
+
+#[cfg(all(test, feature = "tokio-runtime"))]
+mod tests {
+    use super::*;
+    use dns_lattice_model::{
+        Class, Header, Name, Opcode, Question, RData, Rcode, RecordType, ResourceRecord,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+
+    fn query_for(name: &str) -> Message {
+        Message {
+            header: Header {
+                id: 11,
+                qr: false,
+                opcode: Opcode::Query,
+                authoritative: false,
+                truncated: false,
+                recursion_desired: true,
+                recursion_available: false,
+                authenticated_data: false,
+                checking_disabled: false,
+                rcode: Rcode::NoError,
+            },
+            questions: vec![Question {
+                name: Name::from_ascii(name).unwrap(),
+                qtype: RecordType::A,
+                qclass: Class::In,
+            }],
+            answers: vec![],
+            authorities: vec![],
+            additionals: vec![],
+        }
+    }
+
+    fn answer_for(name: &str, id: u16) -> Message {
+        let mut msg = query_for(name);
+        msg.header.id = id;
+        msg.header.qr = true;
+        msg
+    }
+
+    #[test]
+    fn transport_wire_id_override_preserves_the_original_query() {
+        let query = query_for("example.com");
+        let original = query.encode().unwrap();
+        let wire = encode_zero_id_query(&query).unwrap();
+        let framed = encode_frame_with_id(&query, 0).unwrap();
+        assert_eq!(&wire[..2], &[0, 0]);
+        assert_eq!(&wire[2..], &original[2..]);
+        assert_eq!(&framed[2..], wire.as_slice());
+        assert_eq!(&framed[..2], &(wire.len() as u16).to_be_bytes());
+        assert_eq!(query.encode().unwrap(), original);
+    }
+
+    #[test]
+    fn direct_frame_encoding_matches_payload_and_accepts_maximum_length() {
+        let mut message = answer_for("example.com", 0x1234);
+        let payload = message.encode().unwrap();
+        let frame = encode_frame(&message).unwrap();
+        assert_eq!(&frame[..2], &(payload.len() as u16).to_be_bytes());
+        assert_eq!(&frame[2..], payload.as_slice());
+
+        message.questions.clear();
+        // 12-byte header, one root-owned RR with 11 bytes of overhead.
+        message.answers.push(ResourceRecord {
+            name: Name::root(),
+            rtype: RecordType::Other(65000),
+            class: Class::In,
+            ttl: 30,
+            rdata: RData::Unknown {
+                rtype: 65000,
+                data: vec![0x5a; usize::from(u16::MAX) - 23],
+            },
+        });
+        let frame = encode_frame(&message).unwrap();
+        assert_eq!(&frame[..2], &u16::MAX.to_be_bytes());
+        assert_eq!(frame.len(), usize::from(u16::MAX) + 2);
+        assert_eq!(Message::decode(&frame[2..]).unwrap(), message);
+
+        let RData::Unknown { data, .. } = &mut message.answers[0].rdata else {
+            unreachable!();
+        };
+        data.push(0);
+        assert_eq!(encode_frame(&message), Err(Error::MessageTooLong));
+    }
+
+    /// Binds a UDP socket and a TCP listener on the same loopback port. An
+    /// Bind TCP first so the OS excludes unavailable TCP ports, including
+    /// ports still in TIME_WAIT on Windows. The selected port may still be
+    /// in use by UDP, in which case the pair is retried.
+    async fn bind_udp_tcp_pair() -> (UdpSocket, TcpListener) {
+        let mut reserved = Vec::new();
+        let mut last_error = None;
+        for _ in 0..256 {
+            let tcp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            match UdpSocket::bind(tcp.local_addr().unwrap()).await {
+                Ok(udp) => return (udp, tcp),
+                Err(error) => {
+                    last_error = Some(error);
+                    // Keep the candidate occupied, otherwise Windows can
+                    // immediately hand the same TCP port out again.
+                    reserved.push(tcp);
+                }
+            }
+        }
+        panic!("no free loopback port for a UDP/TCP pair: {last_error:?}");
+    }
+
+    #[tokio::test]
+    async fn udp_backend_resolves_against_a_loopback_server() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = server.local_addr().unwrap();
+
+        let responder = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            let (len, from) = server.recv_from(&mut buf).await.unwrap();
+            let query = Message::decode(&buf[..len]).unwrap();
+            let response = answer_for("example.com", query.header.id);
+            server
+                .send_to(&response.encode().unwrap(), from)
+                .await
+                .unwrap();
+        });
+
+        let backend = UdpBackend::new(UdpBackendConfig {
+            server: server_addr,
+            timeout: Duration::from_secs(2),
+            bind_addr: None,
+        });
+
+        let answer = backend
+            .resolve(&query_for("example.com"))
+            .await
+            .expect("udp backend resolves");
+        assert!(answer.header.qr);
+        responder.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn udp_backend_falls_back_to_tcp_on_truncated_response() {
+        let (udp_server, tcp_listener) = bind_udp_tcp_pair().await;
+        let udp_addr = udp_server.local_addr().unwrap();
+
+        let udp_responder = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            let (len, from) = udp_server.recv_from(&mut buf).await.unwrap();
+            let query = Message::decode(&buf[..len]).unwrap();
+            let mut truncated = answer_for("example.com", query.header.id);
+            truncated.header.truncated = true;
+            udp_server
+                .send_to(&truncated.encode().unwrap(), from)
+                .await
+                .unwrap();
+        });
+
+        let tcp_responder = tokio::spawn(async move {
+            let (mut stream, _) = tcp_listener.accept().await.unwrap();
+            let mut len_buf = [0u8; 2];
+            stream.read_exact(&mut len_buf).await.unwrap();
+            let len = u16::from_be_bytes(len_buf) as usize;
+            let mut payload = vec![0u8; len];
+            stream.read_exact(&mut payload).await.unwrap();
+            let query = Message::decode(&payload).unwrap();
+
+            let response = answer_for("example.com", query.header.id);
+            let bytes = response.encode().unwrap();
+            let framed_len: u16 = bytes.len().try_into().unwrap();
+            let mut framed = Vec::new();
+            framed.extend_from_slice(&framed_len.to_be_bytes());
+            framed.extend_from_slice(&bytes);
+            stream.write_all(&framed).await.unwrap();
+        });
+
+        let backend = UdpBackend::new(UdpBackendConfig {
+            server: udp_addr,
+            timeout: Duration::from_secs(2),
+            bind_addr: None,
+        });
+
+        let answer = backend
+            .resolve(&query_for("example.com"))
+            .await
+            .expect("udp backend falls back to tcp on truncation");
+        assert!(!answer.header.truncated);
+        udp_responder.await.unwrap();
+        tcp_responder.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tcp_backend_resolves_against_a_loopback_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let responder = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut len_buf = [0u8; 2];
+            stream.read_exact(&mut len_buf).await.unwrap();
+            let len = u16::from_be_bytes(len_buf) as usize;
+            let mut payload = vec![0u8; len];
+            stream.read_exact(&mut payload).await.unwrap();
+            let query = Message::decode(&payload).unwrap();
+
+            let response = answer_for("example.com", query.header.id);
+            let bytes = response.encode().unwrap();
+            let framed_len: u16 = bytes.len().try_into().unwrap();
+            let mut framed = Vec::new();
+            framed.extend_from_slice(&framed_len.to_be_bytes());
+            framed.extend_from_slice(&bytes);
+            stream.write_all(&framed).await.unwrap();
+        });
+
+        let backend = TcpBackend::new(TcpBackendConfig {
+            server: addr,
+            connect_timeout: Duration::from_secs(2),
+            read_timeout: Duration::from_secs(2),
+        });
+
+        let answer = backend
+            .resolve(&query_for("example.com"))
+            .await
+            .expect("tcp backend resolves");
+        assert!(answer.header.qr);
+        responder.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn udp_backend_times_out_when_server_never_responds() {
+        // Bind a server socket but never read/respond from it, so the
+        // client-side recv never completes; a short timeout must still
+        // return promptly instead of hanging deterministically-run tests.
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = server.local_addr().unwrap();
+
+        let backend = UdpBackend::new(UdpBackendConfig {
+            server: server_addr,
+            timeout: Duration::from_millis(50),
+            bind_addr: None,
+        });
+
+        let err = backend
+            .resolve(&query_for("example.com"))
+            .await
+            .expect_err("no response within the timeout budget");
+        assert_eq!(err, Error::Timeout);
+    }
+
+    #[tokio::test]
+    async fn tcp_backend_returns_transport_when_peer_closes_connection() {
+        // A controlled loopback peer accepts exactly one TCP connection and
+        // closes it without speaking DNS. This avoids relying on the OS-
+        // specific behavior of connecting TCP to a UDP-bound port.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let responder = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            drop(stream);
+        });
+
+        let backend = TcpBackend::new(TcpBackendConfig {
+            server: addr,
+            connect_timeout: Duration::from_secs(2),
+            read_timeout: Duration::from_secs(2),
+        });
+
+        let err = backend
+            .resolve(&query_for("example.com"))
+            .await
+            .expect_err("a peer that closes before a DNS response is transport failure");
+        assert!(matches!(err, Error::Transport(_)));
+        responder.await.unwrap();
+    }
+
+    #[test]
+    fn validate_response_accepts_a_matching_answer() {
+        let query = query_for("example.com");
+        let answer = answer_for("example.com", query.header.id);
+        assert_eq!(validate_response(&query, &answer, IdCheck::Match), Ok(()));
+    }
+
+    #[test]
+    fn validate_response_matches_the_question_name_case_insensitively() {
+        let query = query_for("ExAmPlE.CoM");
+        let answer = answer_for("example.com", query.header.id);
+        assert_eq!(validate_response(&query, &answer, IdCheck::Match), Ok(()));
+        let query = query_for("example.com");
+        let answer = answer_for("EXAMPLE.COM", query.header.id);
+        assert_eq!(validate_response(&query, &answer, IdCheck::Match), Ok(()));
+    }
+
+    #[test]
+    fn validate_response_rejects_a_wrong_id_unless_ignored() {
+        let query = query_for("example.com");
+        let answer = answer_for("example.com", query.header.id.wrapping_add(1));
+        assert!(matches!(
+            validate_response(&query, &answer, IdCheck::Match),
+            Err(Error::Transport(_))
+        ));
+        // DoH/DoQ: RFC 8484/9250 put id 0 on the wire.
+        let answer = answer_for("example.com", 0);
+        assert_eq!(validate_response(&query, &answer, IdCheck::Ignore), Ok(()));
+    }
+
+    #[test]
+    fn validate_response_rejects_qr_zero_even_when_the_id_is_ignored() {
+        let query = query_for("example.com");
+        for id_check in [IdCheck::Match, IdCheck::Ignore] {
+            assert!(matches!(
+                validate_response(&query, &query, id_check),
+                Err(Error::Transport(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn validate_response_rejects_a_different_question() {
+        let query = query_for("example.com");
+        let id = query.header.id;
+
+        let other_name = answer_for("example.org", id);
+        let mut other_type = answer_for("example.com", id);
+        other_type.questions[0].qtype = RecordType::Aaaa;
+        let mut other_class = answer_for("example.com", id);
+        other_class.questions[0].qclass = Class::Ch;
+        let mut no_question = answer_for("example.com", id);
+        no_question.questions.clear();
+        let mut extra_question = answer_for("example.com", id);
+        extra_question
+            .questions
+            .push(extra_question.questions[0].clone());
+
+        for answer in [
+            other_name,
+            other_type,
+            other_class,
+            no_question,
+            extra_question,
+        ] {
+            for id_check in [IdCheck::Match, IdCheck::Ignore] {
+                assert!(
+                    matches!(
+                        validate_response(&query, &answer, id_check),
+                        Err(Error::Transport(_))
+                    ),
+                    "{answer:?} must not be accepted for {query:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn udp_backend_drops_mismatching_datagrams_and_accepts_the_valid_answer() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = server.local_addr().unwrap();
+
+        let responder = tokio::spawn(async move {
+            let mut buf = [0u8; 512];
+            let (len, from) = server.recv_from(&mut buf).await.unwrap();
+            let query = Message::decode(&buf[..len]).unwrap();
+            let id = query.header.id;
+
+            let wrong_id = answer_for("example.com", id.wrapping_add(1));
+            let mut not_a_response = answer_for("example.com", id);
+            not_a_response.header.qr = false;
+            let wrong_question = answer_for("example.org", id);
+            let mut wrong_type = answer_for("example.com", id);
+            wrong_type.questions[0].qtype = RecordType::Aaaa;
+            // The valid answer echoes the name in a different case.
+            let mut valid = answer_for("EXAMPLE.com", id);
+            valid.header.rcode = Rcode::NxDomain;
+
+            // A datagram that does not even decode (shorter than a header)
+            // is dropped too, rather than ending the query.
+            server.send_to(&[0xff; 3], from).await.unwrap();
+            for response in [wrong_id, not_a_response, wrong_question, wrong_type, valid] {
+                server
+                    .send_to(&response.encode().unwrap(), from)
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let backend = UdpBackend::new(UdpBackendConfig {
+            server: server_addr,
+            timeout: Duration::from_secs(2),
+            bind_addr: None,
+        });
+
+        let answer = backend
+            .resolve(&query_for("Example.COM"))
+            .await
+            .expect("the valid answer after the mismatching datagrams is accepted");
+        assert!(answer.header.qr);
+        assert_eq!(answer.header.id, 11);
+        assert_eq!(answer.header.rcode, Rcode::NxDomain);
+        responder.await.unwrap();
+    }
+
+    /// An EDNS0 OPT pseudo-record (RFC 6891 §6.1.2) advertising a 4096-byte
+    /// UDP payload, carried as an opaque record since the model has no
+    /// EDNS0 type.
+    fn opt_record() -> ResourceRecord {
+        ResourceRecord {
+            name: Name::root(),
+            rtype: RecordType::Other(41),
+            class: Class::Other(4096),
+            ttl: 0,
+            rdata: RData::Unknown {
+                rtype: 41,
+                data: vec![],
+            },
+        }
+    }
+
+    /// Sends `query` to a loopback UDP responder that answers with 100 A
+    /// records (well over 512 bytes) and asserts the backend returns the
+    /// whole answer.
+    async fn assert_udp_backend_receives_a_large_answer(query: Message) {
+        const ANSWERS: usize = 100;
+        let expect_opt = !query.additionals.is_empty();
+
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = server.local_addr().unwrap();
+
+        let responder = tokio::spawn(async move {
+            let mut buf = vec![0u8; 65_535];
+            let (len, from) = server.recv_from(&mut buf).await.unwrap();
+            let query = Message::decode(&buf[..len]).unwrap();
+            // The backend forwards the query unchanged, OPT included.
+            assert_eq!(!query.additionals.is_empty(), expect_opt);
+
+            let mut response = answer_for("example.com", query.header.id);
+            response.answers = (0..ANSWERS)
+                .map(|i| ResourceRecord {
+                    name: Name::from_ascii("example.com").unwrap(),
+                    rtype: RecordType::A,
+                    class: Class::In,
+                    ttl: 300,
+                    rdata: RData::A(Ipv4Addr::new(192, 0, 2, i as u8)),
+                })
+                .collect();
+            response.additionals = query.additionals.clone();
+            let bytes = response.encode().unwrap();
+            assert!(bytes.len() > UDP_MAX_RESPONSE_LEN, "{} bytes", bytes.len());
+            server.send_to(&bytes, from).await.unwrap();
+            bytes.len()
+        });
+
+        let backend = UdpBackend::new(UdpBackendConfig {
+            server: server_addr,
+            timeout: Duration::from_secs(2),
+            bind_addr: None,
+        });
+
+        let answer = backend
+            .resolve(&query)
+            .await
+            .expect("an answer larger than 512 bytes decodes intact");
+        let sent_len = responder.await.unwrap();
+        assert!(!answer.header.truncated);
+        assert_eq!(answer.answers.len(), ANSWERS);
+        for (i, record) in answer.answers.iter().enumerate() {
+            assert_eq!(record.rdata, RData::A(Ipv4Addr::new(192, 0, 2, i as u8)));
+        }
+        assert_eq!(answer.additionals, query.additionals);
+        assert_eq!(answer.encode().unwrap().len(), sent_len);
+    }
+
+    #[tokio::test]
+    async fn udp_backend_receives_an_answer_larger_than_512_bytes_for_an_edns_query() {
+        let mut query = query_for("example.com");
+        query.additionals.push(opt_record());
+        assert_udp_backend_receives_a_large_answer(query).await;
+    }
+
+    #[tokio::test]
+    async fn udp_backend_receives_an_answer_larger_than_512_bytes_without_edns() {
+        assert_udp_backend_receives_a_large_answer(query_for("example.com")).await;
+    }
+
+    #[tokio::test]
+    async fn udp_backend_times_out_when_only_mismatching_datagrams_arrive() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let server_addr = server.local_addr().unwrap();
 
         let responder = tokio::spawn(async move {
