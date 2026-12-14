@@ -117,7 +117,8 @@ usage: <client> --proto udp|tcp|dot|doh2|doh3|doq --port PORT --ca FILE [options
   --names N               names per worker rotation (default 1024)
   --cache cold|warm       cold: distinct names, TTL 0 upstream; warm: shared
                           names primed first, TTL 3600 upstream (default cold)
-  --timeout-ms MS         per-query timeout, one attempt (default 2000)
+  --timeout-ms MS         library timeout, one attempt (default 2000)
+  --deadline-ms MS        caller deadline including resolver queues (default off)
   --workers N             runtime worker threads (default: available CPUs)
   --stats-port PORT       responder stats port: counters are recorded around
                           the measurement; a warm run is invalid if the
@@ -136,6 +137,7 @@ const CLIENT_OPTIONS: &[&str] = &[
     "names",
     "cache",
     "timeout-ms",
+    "deadline-ms",
     "workers",
     "stats-port",
     "out",
@@ -164,6 +166,8 @@ pub struct ClientArgs {
     pub cache: NameMode,
     /// Per-query timeout in milliseconds.
     pub timeout_ms: u64,
+    /// Optional outer deadline, enforced by the benchmark client.
+    pub deadline_ms: Option<u64>,
     /// Runtime worker threads.
     pub workers: usize,
     /// The responder's stats port, if counters should be recorded.
@@ -199,6 +203,16 @@ impl ClientArgs {
             names: args.parsed("names", 1024)?,
             cache: NameMode::parse(cache).ok_or_else(|| format!("--cache: unknown '{cache}'"))?,
             timeout_ms: args.parsed("timeout-ms", 2000)?,
+            deadline_ms: args
+                .get("deadline-ms")
+                .map(|value| {
+                    value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|ms| *ms != 0)
+                        .ok_or("--deadline-ms: expected a positive integer")
+                })
+                .transpose()?,
             workers: args.parsed("workers", default_workers)?,
             stats_port: match args.get("stats-port") {
                 None => None,
@@ -352,6 +366,7 @@ where
         mix: args.mix,
         names_per_worker: args.names,
         names: args.cache,
+        deadline: args.deadline_ms.map(Duration::from_millis),
     };
     let marks = Arc::new(Mutex::new(Marks::default()));
     let hook_marks = marks.clone();
@@ -380,8 +395,8 @@ where
         } else {
             0
         };
-        let budget = connect
-            .timeout
+        let query_budget = spec.deadline.unwrap_or_default().max(connect.timeout);
+        let budget = query_budget
             .checked_mul(preparation.saturating_add(1))
             .and_then(|timeout| timeout.checked_add(spec.warmup))
             .and_then(|timeout| timeout.checked_add(spec.duration))
@@ -426,6 +441,7 @@ where
         "duration_s": args.duration,
         "names_per_worker": args.names,
         "timeout_ms": args.timeout_ms,
+        "deadline_ms": args.deadline_ms,
         "workers": args.workers,
         "primed": queries_primed,
         "stats": stats.to_json(),
@@ -487,9 +503,12 @@ where
                         "warm run: the responder saw {upstream} queries during the measurement"
                     ));
                 }
-                if let Some(reason) =
-                    cold_shortfall(args.cache, upstream, stats.queries, args.concurrency)
-                {
+                if let Some(reason) = cold_shortfall(
+                    args.cache,
+                    upstream,
+                    stats.queries - stats.outcomes.deadline,
+                    args.concurrency,
+                ) {
                     invalid.push(reason);
                 }
             }

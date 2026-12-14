@@ -127,6 +127,18 @@ pass `--udp-recv-buffer 0` to leave the system default unchanged. This adjusts
 only the benchmark responder socket, not host network settings or the DNS
 Lattice client.
 
+For high-concurrency sweeps, `--names` limits the per-worker rotation
+without changing the offered concurrency. With zero TTL, that rotation
+still keeps every concurrent name distinct and every successful answer on
+the wire. `--deadline-ms` applies a strict caller deadline to both
+contestants, including time queued inside a resolver. It cancels the caller
+future and records `outcomes.deadline` separately from `outcomes.timeout`
+reported by the library. Either counts as one expired query; neither
+includes errors such as a full queue. The library timeout remains 2 s
+unless changed in the client. A saturation result may exceed the ordinary
+0.1% validity limit; inspect the errors and the responder's queue counters
+before attributing any threshold to a contestant.
+
 The native UDP client runs the same load generator using a
 `ThreadPool` with the same worker count as Hickory's runtime. One resolver
 and cache are shared across its load workers; the resolver registers
@@ -148,10 +160,10 @@ Fairness settings, identical for both libraries:
 
 | Setting | Value |
 | --- | --- |
-| Attempts | One. dns-lattice never retries a backend; hickory's `attempts` counts retries, so it is set to `0` (a test checks that this sends exactly one query). |
-| Timeout | 2 s per query. |
+| Resolver-level retries | None. DNS Lattice never retries a single backend; Hickory has `attempts = 0`. Hickory may still retransmit within a UDP exchange; the short timeout regression observes one send for one resolver attempt. |
+| Library timeout | 2 s; the portion of the request covered by this setting depends on the library. Use a matching caller deadline for end-to-end comparisons. |
 | EDNS(0) | On, 1232-byte payload, on every transport. |
-| Concurrency limit | hickory `max_active_requests = 256`, at least the highest concurrency; its separate bounded queues can still reject bursts. |
+| Stream concurrency limit | Hickory `max_active_requests = 256` for the TCP/TLS multiplexer; this does not set the UDP limit. Bounded request queues can reject bursts. |
 | TLS | One client configuration (aws-lc-rs, default protocol versions, only the fixture CA trusted). |
 | Answer cache | Each library's default. |
 | hickory | `num_concurrent_reqs = 1`, no TCP retry on error, no 0x20 case randomization, hosts file off, one name server. |
@@ -270,3 +282,50 @@ timeouts** over 1,430,947 native and 1,103,094 Hickory wire queries. Median
 results were 98,040 vs 74,140 queries/s, 6,415 vs 37,727 µs p99, and
 30.39 vs 47.72 CPU ms per 1,000 queries, respectively. This addresses
 the benchmark fixture, not DNS timeouts on arbitrary networks.
+
+### Concurrent UDP saturation and caller deadlines
+
+Same Linux host and library revisions as above. Four workers per client,
+clients pinned to CPUs 0–3 and responder to 4–8. Distinct in-flight names
+(eight names per worker), zero TTL and no added responder delay, 1 s warm-up,
+4–5 s of measurement per side, and a requested 4 MiB responder socket buffer
+(8 MiB effective). Percentages are the share of started queries that expired
+at the library or caller deadline; the following samples had no socket-buffer
+errors or immediate resolver errors. The test stops short of the host's
+16,384-file-descriptor limit; do not extrapolate the 25% point.
+
+| Caller deadline | Concurrent queries | DNS Lattice expired | Hickory expired |
+|---|---:|---:|---:|
+| 2 s | 2,048 | 0% | 0.82% |
+| 2 s | 4,096 | 0% | 1.11% |
+| 2 s | 8,192 | 0% | 2.90% |
+| 2 s | 12,288 | 0% | 3.29% |
+| 2 s | 15,000 | 0% (0 / 342,512) | 6.92% (22,483 / 324,800) |
+| 100 ms | 2,048 | 0% | 21.22% |
+| 100 ms | 3,072 | 0% | 29.63% |
+| 100 ms | 4,096 | 0.05% | 37.94% |
+
+No 25% threshold was measured at the 2 s deadline. At 100 ms the initial
+sweep first exceeded 25% for Hickory on the 3,072-query step. The 100 ms
+rows have a separate caller requirement; they must not be used to claim a
+2 s timeout threshold.
+
+An additional three pairs at 100 ms showed the threshold's variability.
+At 2,560 concurrent queries Hickory exceeded 25% in two of three runs
+(range 19.87%–26.73%, median 26.42%); DNS Lattice had no expired queries
+in any of these three runs. Median on-time throughput was 78,048 vs 49,572
+answers/s. At 3,072 concurrent queries all three Hickory runs exceeded 25%
+(range 29.13%–30.30%, median 29.68%); the median for DNS Lattice was 0.30%.
+At the 2 s limit and concurrency 15,000, on-time throughput was 68,449 vs
+60,453 answers/s in the observed pair.
+
+To repeat one load point, supply a custom row and specify the desired
+caller deadline:
+
+```sh
+n=2560
+printf 'udp-c%s	saturation	udp	a	cold	%s\n' "$n" "$n" > /tmp/dns-udp-load.tsv
+scripts/bench-resolver.sh run --native-udp --variants-file /tmp/dns-udp-load.tsv \
+  --names 8 --udp-recv-buffer 4194304 --latency-us 0 --deadline-ms 100 \
+  --reps 3 --warmup 1 --duration 4
+```

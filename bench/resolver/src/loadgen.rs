@@ -31,9 +31,12 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use async_lattice::{
-    executor::{BoxTask, TaskSpawner},
+    executor::TaskSpawner,
     native::{RuntimeHandle, ThreadPoolHandle},
-    runtime::{oneshot, timer::Clock},
+    runtime::{
+        oneshot,
+        timer::{Clock, TimeoutResult, timeout_at},
+    },
 };
 use hdrhistogram::Histogram;
 use serde_json::{Value, json};
@@ -46,8 +49,10 @@ pub enum Outcome {
     /// The expected answer arrived: the right type and count for the mix,
     /// or NXDOMAIN for [`Mix::Nx`].
     Ok,
-    /// No answer within the timeout.
+    /// The library reported that its own timeout expired.
     Timeout,
+    /// The caller stopped waiting at the optional end-to-end deadline.
+    Deadline,
     /// An answer arrived, but not the one the mix expects.
     Mismatch,
     /// The library returned an error, named by a short static label.
@@ -111,6 +116,8 @@ pub struct LoadSpec {
     pub names_per_worker: u32,
     /// How names are assigned to workers.
     pub names: NameMode,
+    /// Optional caller deadline, including queues within the resolver.
+    pub deadline: Option<Duration>,
 }
 
 /// A phase boundary reported to the `on_phase` callback of [`closed_loop`].
@@ -144,6 +151,8 @@ pub struct OutcomeCounts {
     pub ok: u64,
     /// [`Outcome::Timeout`].
     pub timeout: u64,
+    /// [`Outcome::Deadline`].
+    pub deadline: u64,
     /// [`Outcome::Mismatch`].
     pub mismatch: u64,
     /// [`Outcome::Error`], by label.
@@ -155,6 +164,7 @@ impl OutcomeCounts {
         match outcome {
             Outcome::Ok => self.ok += 1,
             Outcome::Timeout => self.timeout += 1,
+            Outcome::Deadline => self.deadline += 1,
             Outcome::Mismatch => self.mismatch += 1,
             Outcome::Error(label) => *self.errors.entry(label).or_default() += 1,
         }
@@ -163,6 +173,7 @@ impl OutcomeCounts {
     fn merge(&mut self, other: OutcomeCounts) {
         self.ok += other.ok;
         self.timeout += other.timeout;
+        self.deadline += other.deadline;
         self.mismatch += other.mismatch;
         for (label, count) in other.errors {
             *self.errors.entry(label).or_default() += count;
@@ -171,7 +182,7 @@ impl OutcomeCounts {
 
     /// Every query that was not [`Outcome::Ok`].
     pub fn failures(&self) -> u64 {
-        self.timeout + self.mismatch + self.errors.values().sum::<u64>()
+        self.timeout + self.deadline + self.mismatch + self.errors.values().sum::<u64>()
     }
 }
 
@@ -202,6 +213,7 @@ impl LoadStats {
             "outcomes": {
                 "ok": self.outcomes.ok,
                 "timeout": self.outcomes.timeout,
+                "deadline": self.outcomes.deadline,
                 "mismatch": self.outcomes.mismatch,
                 "errors": self.outcomes.errors,
             },
@@ -240,6 +252,26 @@ struct WorkerResult {
     outcomes: OutcomeCounts,
 }
 
+struct Work<C: Contestant> {
+    contestant: Arc<C>,
+    prepared: Vec<C::Prepared>,
+    worker: u32,
+    state: Arc<AtomicU8>,
+    deadline: Option<Duration>,
+}
+
+struct TokioClock;
+
+impl Clock for TokioClock {
+    fn now(&self) -> Instant {
+        tokio::time::Instant::now().into_std()
+    }
+
+    async fn sleep_until(&self, deadline: Instant) {
+        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+    }
+}
+
 /// Runs the load described by `spec` against `contestant`.
 ///
 /// `on_phase` is called (on a runtime thread, so it should return quickly)
@@ -254,8 +286,10 @@ where
         contestant,
         spec,
         on_phase,
-        |task| {
-            drop(tokio::spawn(task));
+        |work, send| {
+            drop(tokio::spawn(async move {
+                let _ = send.send(run_worker(work, &TokioClock).await);
+            }));
         },
         tokio::time::sleep,
     )
@@ -278,8 +312,12 @@ where
         contestant,
         spec,
         on_phase,
-        |task| {
-            pool.spawn_task(task);
+        |work, send| {
+            let worker = pool.next_worker().expect("native pool retained by caller");
+            let clock = worker.clone();
+            worker.spawn_task(async move {
+                let _ = send.send(run_worker(work, &clock).await);
+            });
         },
         |duration| clock.sleep_until(Instant::now() + duration),
     )
@@ -290,7 +328,7 @@ async fn closed_loop_on<C, F, S>(
     contestant: Arc<C>,
     spec: &LoadSpec,
     on_phase: F,
-    submit: impl Fn(BoxTask),
+    submit: impl Fn(Work<C>, oneshot::Sender<WorkerResult>),
     sleep: impl Fn(Duration) -> S,
 ) -> LoadStats
 where
@@ -305,12 +343,17 @@ where
             .iter()
             .map(|fqdn| contestant.prepare(fqdn, spec.mix))
             .collect();
-        let contestant = contestant.clone();
-        let state = state.clone();
         let (send, receive) = oneshot::channel();
-        submit(Box::pin(async move {
-            let _ = send.send(run_worker(contestant, prepared, worker, state).await);
-        }));
+        submit(
+            Work {
+                contestant: contestant.clone(),
+                prepared,
+                state: state.clone(),
+                worker,
+                deadline: spec.deadline,
+            },
+            send,
+        );
         workers.push(receive);
     }
 
@@ -353,12 +396,14 @@ fn new_histogram() -> Histogram<u64> {
     Histogram::new_with_bounds(1, 60_000_000, 3).expect("valid histogram bounds")
 }
 
-async fn run_worker<C: Contestant>(
-    contestant: Arc<C>,
-    prepared: Vec<C::Prepared>,
-    worker: u32,
-    state: Arc<AtomicU8>,
-) -> WorkerResult {
+async fn run_worker<C: Contestant>(work: Work<C>, clock: &impl Clock) -> WorkerResult {
+    let Work {
+        contestant,
+        prepared,
+        worker,
+        state,
+        deadline,
+    } = work;
     let mut histogram = new_histogram();
     let mut outcomes = OutcomeCounts::default();
     // Workers start at different offsets so the warm rotation does not
@@ -370,8 +415,18 @@ async fn run_worker<C: Contestant>(
         if phase == STOP || prepared.is_empty() {
             break;
         }
-        let began = Instant::now();
-        let outcome = contestant.query(&prepared[next]).await;
+        let began = clock.now();
+        let query = contestant.query(&prepared[next]);
+        let outcome = match deadline {
+            Some(limit) => match began.checked_add(limit) {
+                Some(end) => match timeout_at(clock, end, query).await {
+                    TimeoutResult::Value(value) => value,
+                    TimeoutResult::Elapsed => Outcome::Deadline,
+                },
+                None => Outcome::Error("unrepresentable-deadline"),
+            },
+            None => query.await,
+        };
         let micros = began.elapsed().as_micros() as u64;
         if phase == MEASURE {
             histogram.saturating_record(micros.max(1));

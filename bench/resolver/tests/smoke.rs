@@ -345,6 +345,7 @@ async fn hickory_closed_loop_accounts_for_queue_saturation_at_concurrency_256() 
             mix: Mix::A,
             names_per_worker: 4,
             names: NameMode::Cold,
+            deadline: None,
         },
         |_| {},
     )
@@ -416,6 +417,7 @@ fn spec(names: NameMode) -> LoadSpec {
         mix: Mix::Aaaa,
         names_per_worker: 4,
         names,
+        deadline: None,
     }
 }
 
@@ -714,5 +716,59 @@ async fn native_client_reports_wire_queries_when_cold_and_none_when_warm() {
         } else {
             assert!(upstream > 0 && upstream + 16 >= queries);
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_caller_deadline_is_not_mislabeled_as_a_library_timeout() {
+    let env = start(ResponderConfig {
+        latency: Duration::from_millis(100),
+        ..ResponderConfig::default()
+    })
+    .await;
+    let ca = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("caller-deadline.der");
+    std::fs::write(&ca, &env.ca_der).unwrap();
+    let ports = env.responder.ports();
+    let args: Vec<_> = [
+        "--proto",
+        "udp",
+        "--port",
+        &ports.udp.to_string(),
+        "--ca",
+        ca.to_str().unwrap(),
+        "--stats-port",
+        &ports.stats.to_string(),
+        "--concurrency",
+        "4",
+        "--workers",
+        "2",
+        "--names",
+        "8",
+        "--warmup",
+        "0.1",
+        "--duration",
+        "0.3",
+        "--timeout-ms",
+        "2000",
+        "--deadline-ms",
+        "25",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    for binary in [
+        env!("CARGO_BIN_EXE_dl-native-client"),
+        env!("CARGO_BIN_EXE_hk-client"),
+    ] {
+        let args = args.clone();
+        let (ok, result) = tokio::task::spawn_blocking(move || run_client(binary, &args))
+            .await
+            .unwrap();
+        assert!(!ok, "{result}");
+        assert_eq!(result["deadline_ms"], 25);
+        let counts = &result["stats"]["outcomes"];
+        assert_eq!(counts["timeout"], 0, "{result}");
+        assert_eq!(counts["deadline"], result["stats"]["queries"], "{result}");
+        assert!(counts["deadline"].as_u64().unwrap() > 0);
     }
 }

@@ -3,13 +3,13 @@
 //! One `TokioResolver` with a single name server, queried through
 //! `Resolver::lookup`. Fairness settings, matching [`crate::dl`]:
 //!
-//! - **one attempt**: [`ONE_ATTEMPT`]. hickory's `attempts` counts retries,
-//!   not tries, so `0` sends the query exactly once (a test confirms this
-//!   against a responder that drops everything);
+//! - **one resolver attempt**: [`ONE_ATTEMPT`]. Hickory's `attempts`
+//!   counts resolver retries. Its UDP transport can still retransmit; the
+//!   short-timeout regression expires before the transport retry floor;
 //! - `timeout` equal to the dns-lattice per-query timeout (default 2 s);
 //! - `edns0` with a 1232-byte payload;
-//! - `max_active_requests = 256`, at least the highest concurrency, avoiding
-//!   busy errors from that limit. Hickory's separate bounded request and
+//! - `max_active_requests = 256` for multiplexed TCP/TLS, not UDP.
+//!   Hickory's separate bounded request and
 //!   write queues can still report `busy` or `channel-full` during a burst;
 //!   both are counted, not retried;
 //! - `num_concurrent_reqs = 1`, `try_tcp_on_error = false`,
@@ -41,11 +41,10 @@ use crate::fixture::{self, SERVER_NAME};
 use crate::loadgen::{Contestant, Outcome};
 use crate::wire::{self, Mix};
 
-/// The `ResolverOpts::attempts` value that makes hickory send each query
-/// exactly once: it is the number of *retries* after the first try.
+/// The number of Hickory resolver retries after the first attempt.
+/// UDP transport retransmissions are separate.
 pub const ONE_ATTEMPT: usize = 0;
-/// `ResolverOpts::max_active_requests`: at least the highest benchmark
-/// concurrency.
+/// In-flight requests allowed by Hickory's TCP/TLS multiplexer.
 pub const MAX_ACTIVE_REQUESTS: usize = 256;
 
 /// A query prepared once per name.

@@ -23,7 +23,7 @@
 #
 #   scripts/bench-resolver.sh run [--variants LIST] [--variants-file FILE]
 #                                 [--reps N] [--duration S] [--warmup S]
-#                                 [--concurrency N] [--latency-us US]
+#                                 [--concurrency N] [--names N] [--latency-us US] [--deadline-ms MS]
 #                                 [--out DIR] [--no-pin] [--native-udp] [--udp-recv-buffer BYTES]
 #       Linux. Unprivileged, loopback only. For every row of
 #       bench/resolver/variants.tsv selected by LIST (comma-separated row ids
@@ -197,7 +197,7 @@ start_responder() {
 
 cmd_run() {
     local variants="$ROOT/bench/resolver/variants.tsv" select="" reps=3
-    local duration=8 warmup=2 concurrency=16 latency=200 out="" pin=1 native=0 udp_buffer=1048576
+    local duration=8 warmup=2 concurrency=16 latency=200 out="" pin=1 native=0 udp_buffer=1048576 names=1024 deadline=""
     while [[ $# -gt 0 ]]; do
         case $1 in
             --variants) need_value "$@"; select=$2; shift 2 ;;
@@ -206,6 +206,8 @@ cmd_run() {
             --duration) need_value "$@"; duration=$2; shift 2 ;;
             --warmup) need_value "$@"; warmup=$2; shift 2 ;;
             --concurrency) need_value "$@"; concurrency=$2; shift 2 ;;
+            --names) need_value "$@"; names=$2; shift 2 ;;
+            --deadline-ms) need_value "$@"; deadline=$2; shift 2 ;;
             --latency-us) need_value "$@"; latency=$2; shift 2 ;;
             --udp-recv-buffer) need_value "$@"; udp_buffer=$2; shift 2 ;;
             --out) need_value "$@"; out=$2; shift 2 ;;
@@ -215,6 +217,8 @@ cmd_run() {
             *) die "unknown run option: $1" ;;
         esac
     done
+    [[ $names =~ ^[1-9][0-9]*$ ]] || die "--names must be a positive integer"
+    [[ -z $deadline || $deadline =~ ^[1-9][0-9]*$ ]] || die "--deadline-ms must be positive"
     [[ -f $variants ]] || die "no variants file: $variants"
     [[ $udp_buffer =~ ^(0|[1-9][0-9]*)$ ]] || die "--udp-recv-buffer must be a nonnegative integer"
     [[ $reps =~ ^[0-9]+$ && $reps -ge 1 ]] || die "--reps must be a positive integer"
@@ -257,6 +261,7 @@ cmd_run() {
         printf '  "reps": %s, "duration_s": %s, "warmup_s": %s,\n' "$reps" "$duration" "$warmup"
         printf '  "latency_us": %s, "default_concurrency": %s,\n' "$latency" "$concurrency"
         printf '  "udp_receive_buffer_requested": %s,\n' "$udp_buffer"
+        printf '  "names_per_worker": %s, "deadline_ms": %s,\n' "$names" "${deadline:-null}"
         printf '  "pinned": %s,\n' "$([[ ${#client_pin[@]} -gt 0 ]] && echo true || echo false)"
         printf '  "dns_runtime": "%s",\n' "$([[ $native == 1 ]] && echo async-lattice || echo tokio)"
         printf '  "resolved": [\n'
@@ -296,12 +301,13 @@ cmd_run() {
                 [[ -n $port && -n $stats ]] || die "no ports in the responder ready line"
                 local -a extra=()
                 [[ -z $client_workers ]] || extra=(--workers "$client_workers")
+                [[ -z $deadline ]] || extra+=(--deadline-ms "$deadline")
                 log "$id rep $rep $lib"
                 local status=0
                 local client="$BIN/hk-client"
                 [[ $lib != dl ]] || client="$dl_client"
                 "${client_pin[@]}" "$client" --proto "$proto" --port "$port" \
-                    --ca "$CA_FILE" --mix "$mix" --cache "$cache" --concurrency "$conc" \
+                    --ca "$CA_FILE" --mix "$mix" --cache "$cache" --concurrency "$conc" --names "$names" \
                     --warmup "$warmup" --duration "$duration" --stats-port "$stats" \
                     "${extra[@]}" --out "$dir/$lib.json" || status=$?
                 stop_responder
