@@ -71,6 +71,7 @@ async-lattice = { workspace = true }
 transport-lattice = { workspace = true, optional = true }
 tls-lattice = { workspace = true, optional = true }
 http-lattice = { workspace = true, optional = true }
+dns-lattice-async.workspace = true
 dns-lattice-core = { workspace = true }
 dns-lattice-model = { workspace = true }
 async-trait = { workspace = true }

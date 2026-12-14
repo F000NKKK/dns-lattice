@@ -1,0 +1,6 @@
+# DNS Lattice async coordination
+
+This crate owns coalescing for in-flight DNS queries. Requests for the same key
+join one leader and borrow a shared result. Cancellation abandons the flight,
+wakes its followers and permits a retry. The crate uses Async Lattice
+completion primitives and does not create threads or select an executor.

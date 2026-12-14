@@ -19,6 +19,7 @@ async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "0fef
 transport-lattice = { git = "https://github.com/F000NKKK/transport-lattice", rev = "b593bd5beec7901fce1e81ad31e95bcc7f2483f8", version = "0.1.0", default-features = false }
 tls-lattice = { git = "https://github.com/F000NKKK/tls-lattice", rev = "b72bdf5e561952abd3dc4a68dd39fad72a88c195", version = "0.1.0", default-features = false }
 http-lattice = { git = "https://github.com/F000NKKK/http-lattice", rev = "6e3d7b28f461a0ec6b515d90d50f398f556b4e99", version = "0.1.0", default-features = false }
+dns-lattice-async = { path = "crates/dns-lattice-async", version = "1.2.0" }
 dns-lattice-core = { path = "crates/dns-lattice-core", version = "1.2.0" }
 
 dns-lattice-model = { path = "crates/dns-lattice-model", version = "1.2.0" }
