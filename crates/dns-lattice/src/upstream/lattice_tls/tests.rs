@@ -903,3 +903,129 @@ fn native_doh_http2_refuses_tls_without_h2_before_sending_a_request() {
         async_lattice::join!(server, requester);
     }).unwrap();
 }
+
+#[cfg(feature = "lattice-http2")]
+#[test]
+fn native_doh_http2_listener_serves_both_methods_through_tls() {
+    use crate::{
+        engine::Resolver,
+        server::{NativeDohListenerSettings, RequestHandler, TlsListenerTimeouts},
+        upstream::{DohMethod, HttpBackend, LatticeDohTransport},
+    };
+    use async_lattice::runtime::oneshot;
+    use dns_lattice_model::{RData, ResourceRecord, SplitDnsPolicy, UpstreamGroupId};
+    use http_lattice::http1::{Http1Client, TlsProvider};
+
+    struct Answer;
+    #[async_trait]
+    impl UpstreamBackend for Answer {
+        async fn resolve(&self, query: &Message) -> Result<Message> {
+            let mut answer = query.clone();
+            answer.header.qr = true;
+            answer.answers.push(ResourceRecord {
+                name: query.questions[0].name.clone(),
+                rtype: RecordType::A,
+                class: Class::In,
+                ttl: 30,
+                rdata: RData::A([192, 0, 2, 19].into()),
+            });
+            Ok(answer)
+        }
+    }
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = runtime.handle();
+    let (mut server_config, mut client_config) = configs();
+    Arc::get_mut(&mut server_config).unwrap().alpn_protocols = vec![b"h2".to_vec()];
+    let missing_alpn = Arc::new((*client_config).clone());
+    Arc::get_mut(&mut client_config).unwrap().alpn_protocols = vec![b"h2".to_vec()];
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let timeout = Duration::from_secs(2);
+    runtime
+        .block_on_until(deadline, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let handshake = RustlsServer::new(server_config);
+            let group = UpstreamGroupId::new("loopback-h2");
+            let policy = SplitDnsPolicy::builder()
+                .default_group(group.clone())
+                .build();
+            let handler = RequestHandler::new(Arc::new(
+                Resolver::builder(policy).backend(group, Answer).build(),
+            ));
+            let config = NativeDohListenerSettings {
+                path: "/test-dns".into(),
+                max_connections: NonZeroUsize::new(1).unwrap(),
+                timeouts: TlsListenerTimeouts {
+                    handshake: timeout,
+                    io: timeout,
+                },
+            };
+            let (done, stop) = oneshot::channel();
+            let serve = handler.serve_transport_doh_http2_until(
+                &listener,
+                &handshake,
+                &clock,
+                &config,
+                async {
+                    stop.await.unwrap();
+                },
+            );
+            let requester = async {
+                // A TLS peer without ALPN can authenticate, but this listener
+                // must not serve its HTTP/1.1 request or kill the accept loop.
+                let http1 = Http1Client::new(
+                    TlsProvider::new(
+                        provider.clone(),
+                        address,
+                        RustlsClient::new(missing_alpn, "localhost".try_into().unwrap()),
+                    ),
+                    clock.clone(),
+                );
+                let incompatible =
+                    LatticeDohTransport::new(http1, "localhost", "/test-dns").unwrap();
+                assert!(matches!(
+                    HttpBackend::new(Arc::new(incompatible), timeout)
+                        .resolve(&query())
+                        .await,
+                    Err(Error::Transport(_))
+                ));
+
+                for method in [DohMethod::Get, DohMethod::Post] {
+                    let https = TlsProvider::new(
+                        provider.clone(),
+                        address,
+                        RustlsClient::new(
+                            Arc::clone(&client_config),
+                            "localhost".try_into().unwrap(),
+                        ),
+                    );
+                    let transport = LatticeDohTransport::new_http2(
+                        https,
+                        clock.clone(),
+                        "localhost",
+                        "/test-dns",
+                    )
+                    .unwrap()
+                    .with_method(method);
+                    let mut request = query();
+                    request.header.id += u16::from(method == DohMethod::Post);
+                    let answer = HttpBackend::new(Arc::new(transport), timeout)
+                        .resolve(&request)
+                        .await
+                        .unwrap();
+                    validate_response(&request, &answer, IdCheck::Match).unwrap();
+                    assert_eq!(answer.answers[0].rdata, RData::A([192, 0, 2, 19].into()));
+                }
+                done.send(()).unwrap();
+            };
+            let (result, ()) = async_lattice::join!(serve, requester);
+            result.unwrap();
+        })
+        .unwrap();
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}

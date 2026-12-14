@@ -223,7 +223,7 @@ dns-lattice = { version = "1.2.0", features = ["dot", "doh", "doq"] }
 
 - `dot` — DNS-over-TLS;
 - `doh` — DNS-over-HTTPS по HTTP/1.1, HTTP/2 и HTTP/3;
-- `lattice-http2` — нативный исходящий DoH GET/POST через HTTP Lattice с обязательным h2 ALPN; один запрос на соединение, без отката на HTTP/1.1;
+- `lattice-http2` — нативный клиент и сервер DoH GET/POST через HTTP Lattice с обязательным h2 ALPN; один запрос на соединение, без отката на HTTP/1.1;
 - `doq` — DNS-over-QUIC.
 
 Для реализации `RouteHook` или `UpstreamBackend` в ваши зависимости также

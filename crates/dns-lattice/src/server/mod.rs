@@ -40,4 +40,4 @@ pub use legacy::{Server, ServerBuilder};
 #[cfg(feature = "lattice-http")]
 mod lattice_http;
 #[cfg(feature = "lattice-http")]
-pub use lattice_http::DohHttp1Config;
+pub use lattice_http::{DohHttp1Config, NativeDohListenerSettings};

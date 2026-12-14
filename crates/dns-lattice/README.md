@@ -58,8 +58,9 @@ modules; flat root aliases are intentionally not exposed:
   `serve_transport_doh_http1_until` (feature `lattice-http`) adds inbound HTTP/1.1
   DoH GET and POST through HTTP Lattice. Configure the path and connection/time
   limits with `DohHttp1Config` and supply a TLS Lattice handshake with duplex
-  support. Offer HTTP/1.1 rather than h2 on this listener; HTTP/2 and HTTP/3
-  listeners are not part of this native API yet.
+  support. Offer HTTP/1.1 rather than h2 on this listener. With `lattice-http2`,
+  `serve_transport_doh_http2_until` requires h2 ALPN and accepts one request
+  per authenticated connection via the same DNS policy and `NativeDohListenerSettings`.
   `serve_datagrams_until` and `serve_streams_until` poll bounded concurrent
   requests and connections without spawning;
   the application controls scheduling and shutdown. `Server` / `ServerBuilder` provide the existing Tokio-based inbound listeners over a shared

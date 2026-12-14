@@ -23,8 +23,8 @@ use crate::upstream::MAX_DNS_MESSAGE;
 
 const DNS_MEDIA: &[u8] = b"application/dns-message";
 
-/// Settings for the native HTTP/1.1 DoH listener.
-pub struct DohHttp1Config {
+/// Settings shared by native HTTP/1.1 and HTTP/2 DoH listeners.
+pub struct NativeDohListenerSettings {
     /// Origin path, without a query string (typically /dns-query).
     pub path: String,
     /// Maximum number of accepted connections, including handshakes.
@@ -32,6 +32,26 @@ pub struct DohHttp1Config {
     /// Time budgets for the handshake, each HTTP request and its response.
     /// Resolution and response writing share the response budget.
     pub timeouts: TlsListenerTimeouts,
+}
+
+/// Configuration alias for existing HTTP/1.1 listeners.
+pub type DohHttp1Config = NativeDohListenerSettings;
+
+#[derive(Clone, Copy)]
+enum Protocol {
+    Http1,
+    #[cfg(feature = "lattice-http2")]
+    Http2,
+}
+
+impl Protocol {
+    fn accepts(self, alpn: Option<&[u8]>) -> bool {
+        match self {
+            Self::Http1 => alpn.is_none_or(|value| value == b"http/1.1"),
+            #[cfg(feature = "lattice-http2")]
+            Self::Http2 => alpn == Some(b"h2".as_slice()),
+        }
+    }
 }
 
 fn io_error(error: io::Error) -> Error {
@@ -63,6 +83,65 @@ impl RequestHandler {
             >,
         H::Session: DuplexTlsSession,
     {
+        self.serve_native_doh_until(
+            listener,
+            handshake,
+            clock,
+            config,
+            Protocol::Http1,
+            shutdown,
+        )
+        .await
+    }
+
+    /// Serves inbound HTTP/2 DoH with mandatory h2 ALPN, no protocol fallback,
+    /// and one request per connection. After the handshake, a single I/O
+    /// deadline covers the HTTP/2 preface through resolution and response.
+    #[cfg(feature = "lattice-http2")]
+    pub async fn serve_transport_doh_http2_until<L, H>(
+        &self,
+        listener: &L,
+        handshake: &H,
+        clock: &impl Clock,
+        config: &NativeDohListenerSettings,
+        shutdown: impl Future<Output = ()> + Send,
+    ) -> Result<()>
+    where
+        L: TcpListener,
+        H: ServerHandshake<
+                <L::Connection as TcpConnection>::Reader,
+                <L::Connection as TcpConnection>::Writer,
+            >,
+        H::Session: DuplexTlsSession,
+    {
+        self.serve_native_doh_until(
+            listener,
+            handshake,
+            clock,
+            config,
+            Protocol::Http2,
+            shutdown,
+        )
+        .await
+    }
+
+    async fn serve_native_doh_until<L, H>(
+        &self,
+        listener: &L,
+        handshake: &H,
+        clock: &impl Clock,
+        config: &NativeDohListenerSettings,
+        protocol: Protocol,
+        shutdown: impl Future<Output = ()> + Send,
+    ) -> Result<()>
+    where
+        L: TcpListener,
+        H: ServerHandshake<
+                <L::Connection as TcpConnection>::Reader,
+                <L::Connection as TcpConnection>::Writer,
+            >,
+        H::Session: DuplexTlsSession,
+    {
         if config.path.contains('?') || RequestTarget::new(config.path.as_str()).is_err() {
             return Err(Error::Transport("invalid DoH listener path".into()));
         }
@@ -80,11 +159,21 @@ impl RequestHandler {
                 else {
                     return;
                 };
-                if session.alpn().is_some_and(|alpn| alpn != b"http/1.1") {
+                if !protocol.accepts(session.alpn()) {
                     return;
                 }
                 if let Ok((rx, tx, driver)) = session.into_duplex() {
-                    let http = std::pin::pin!(self.serve_doh_http1_session(rx, tx, clock, config));
+                    let http = std::pin::pin!(async {
+                        match protocol {
+                            Protocol::Http1 => {
+                                self.serve_doh_http1_session(rx, tx, clock, config).await
+                            }
+                            #[cfg(feature = "lattice-http2")]
+                            Protocol::Http2 => {
+                                self.serve_doh_http2_session(rx, tx, clock, config).await
+                            }
+                        }
+                    });
                     let driver = std::pin::pin!(driver);
                     // Neither job is detached. Ending either drops the other.
                     let _ = select(http, driver).await;
@@ -92,6 +181,33 @@ impl RequestHandler {
             },
         )
         .await
+    }
+
+    #[cfg(feature = "lattice-http2")]
+    async fn serve_doh_http2_session(
+        &self,
+        reader: impl AsyncRead,
+        writer: impl AsyncWrite,
+        clock: &impl Clock,
+        config: &NativeDohListenerSettings,
+    ) -> Result<()> {
+        use http_lattice::http2::{
+            Config, Scheme,
+            server::{ServeOptions, serve_one_until},
+        };
+        let options = ServeOptions {
+            scheme: Scheme::Https,
+            config: Config::default(),
+            max_request_bytes: MAX_DNS_MESSAGE,
+            max_response_bytes: MAX_DNS_MESSAGE,
+        };
+        let end = deadline(clock, config.timeouts.io)?;
+        serve_one_until(reader, writer, clock, end, options, |request| async move {
+            self.doh_response(&request, &config.path, Version::Http2)
+                .await
+        })
+        .await
+        .map_err(io_error)
     }
 
     async fn serve_doh_http1_session(
@@ -114,29 +230,9 @@ impl RequestHandler {
             let end = deadline(clock, config.timeouts.io)?;
             let response = outcome(
                 timeout_at(clock, end, async {
-                    let (code, body) = match extract_query(&request.request, &config.path) {
-                        Err(status) => (status, Vec::new()),
-                        Ok(query) => match self.answer_message(&query).await.encode() {
-                            Ok(body) if body.len() <= MAX_DNS_MESSAGE => (200, body),
-                            _ => (500, Vec::new()),
-                        },
-                    };
-                    let mut headers = Headers::default();
-                    if code == 200 {
-                        headers
-                            .insert("content-type", DNS_MEDIA)
-                            .map_err(io_error)?;
-                        headers
-                            .insert("cache-control", b"no-store".as_slice())
-                            .map_err(io_error)?;
-                    }
-                    Ok(Response {
-                        version: Version::Http11,
-                        status: StatusCode::new(code).map_err(io_error)?,
-                        headers,
-                        trailers: Headers::default(),
-                        body,
-                    })
+                    self.doh_response(&request.request, &config.path, Version::Http11)
+                        .await
+                        .map_err(io_error)
                 })
                 .await,
             )?;
@@ -148,6 +244,33 @@ impl RequestHandler {
             }
             yield_connection().await;
         }
+    }
+
+    async fn doh_response(
+        &self,
+        request: &Request,
+        path: &str,
+        version: Version,
+    ) -> io::Result<Response> {
+        let (code, body) = match extract_query(request, path) {
+            Err(status) => (status, Vec::new()),
+            Ok(query) => match self.answer_message(&query).await.encode() {
+                Ok(body) if body.len() <= MAX_DNS_MESSAGE => (200, body),
+                _ => (500, Vec::new()),
+            },
+        };
+        let mut headers = Headers::default();
+        if code == 200 {
+            headers.insert("content-type", DNS_MEDIA)?;
+            headers.insert("cache-control", b"no-store".as_slice())?;
+        }
+        Ok(Response {
+            version,
+            status: StatusCode::new(code)?,
+            headers,
+            trailers: Headers::default(),
+            body,
+        })
     }
 }
 
