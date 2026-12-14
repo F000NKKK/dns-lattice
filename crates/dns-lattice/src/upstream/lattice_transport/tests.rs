@@ -194,7 +194,10 @@ fn native_tcp_cancelled_query(max_in_flight: usize, unsolicited: u64) {
                     assert!(issued.as_mut().poll(cx).is_pending());
                     match arrived.as_mut().poll(cx) {
                         Poll::Pending => Poll::Pending,
-                        Poll::Ready(result) => Poll::Ready(result.unwrap()),
+                        Poll::Ready(result) => {
+                            result.unwrap();
+                            Poll::Ready(())
+                        }
                     }
                 })
                 .await;
