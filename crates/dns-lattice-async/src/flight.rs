@@ -222,13 +222,7 @@ impl<T> Drop for LeaderGuard<T> {
 mod tests {
     use super::*;
 
-    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
-        use std::time::{Duration, Instant};
-        let mut runtime = async_lattice::native::Runtime::new().unwrap();
-        runtime
-            .block_on_until(Instant::now() + Duration::from_secs(5), future)
-            .unwrap()
-    }
+    use crate::test_runtime::run;
 
     fn flights() -> Arc<Flights<u8>> {
         Arc::new(Flights::new())

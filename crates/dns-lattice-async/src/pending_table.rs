@@ -1,7 +1,6 @@
 //! DNS wire-ID reservation and bounded cancelled-query tombstones.
 //!
-//! The table owns no timers or tasks. Callers supply timestamps; the legacy
-//! Tokio transport can convert its clock instants at the API boundary.
+//! The table owns no timers or tasks. Callers supply timestamps.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
@@ -251,5 +250,5 @@ impl<T> PendingTable<T> {
 }
 
 #[cfg(test)]
-#[path = "table/tests.rs"]
+#[path = "pending_table_tests.rs"]
 mod tests;

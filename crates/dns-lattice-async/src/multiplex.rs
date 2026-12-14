@@ -20,7 +20,7 @@ use dns_lattice_model::Message;
 use super::pending_table::{PendingTable, Taken};
 
 mod writer;
-pub(super) use writer::run_writer;
+pub use writer::run_writer;
 
 /// The most bytes one length-prefixed frame can occupy: the 2-byte prefix and
 /// a 65 535-byte message.
@@ -32,23 +32,23 @@ const INITIAL_READ_BUFFER: usize = 2048;
 const UNSOLICITED_LIMIT: u32 = 16;
 /// Why a query on a connection failed, and whether the connection did.
 #[derive(Debug, Clone)]
-pub(super) struct Failure {
-    pub(super) error: Error,
+pub struct Failure {
+    pub error: Error,
     /// The connection itself is gone (closed, reset, unwritable), so a
     /// different connection may succeed. Not set for timeouts, validation
     /// mismatches and undecodable answers.
-    pub(super) connection_level: bool,
+    pub connection_level: bool,
 }
 
 impl Failure {
-    pub(super) fn closed(reason: impl Into<String>) -> Self {
+    pub fn closed(reason: impl Into<String>) -> Self {
         Failure {
             error: Error::Transport(reason.into()),
             connection_level: true,
         }
     }
 
-    pub(super) fn terminal(error: Error) -> Self {
+    pub fn terminal(error: Error) -> Self {
         Failure {
             error,
             connection_level: false,
@@ -73,7 +73,7 @@ struct ConnState {
 
 /// The part of a connection its tasks and callers share. It holds no task
 /// handle and no reference to the pool, so there is no reference cycle.
-pub(super) struct ConnShared {
+pub struct ConnShared {
     state: Mutex<ConnState>,
     /// The connection can no longer carry queries.
     dead: AtomicBool,
@@ -91,13 +91,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl ConnShared {
-    pub(super) fn peer_closed(&self) -> bool {
+    pub fn peer_closed(&self) -> bool {
         self.peer_closed.load(Ordering::Acquire)
     }
 
     /// Ends the connection: no new query is accepted, the tasks stop, and
     /// every waiter receives `failure`. Only the first call has an effect.
-    pub(super) fn fail(&self, failure: &Failure) {
+    pub fn fail(&self, failure: &Failure) {
         let waiters = {
             let mut st = lock(&self.state);
             if st.closed {
@@ -113,11 +113,11 @@ impl ConnShared {
         }
     }
 
-    pub(super) fn is_dead(&self) -> bool {
+    pub fn is_dead(&self) -> bool {
         self.dead.load(Ordering::Acquire)
     }
 
-    pub(super) async fn wait_closed(&self) {
+    pub async fn wait_closed(&self) {
         if !self.is_dead() {
             self.closed.wait().await;
         }
@@ -125,14 +125,14 @@ impl ConnShared {
 }
 
 /// A registered query: its answer channel and the guard that cancels it.
-pub(super) struct Submitted<C: Fn() -> Instant> {
-    pub(super) rx: oneshot::Receiver<std::result::Result<Message, Failure>>,
-    pub(super) guard: PendingGuard<C>,
+pub struct Submitted<C: Fn() -> Instant> {
+    pub rx: oneshot::Receiver<std::result::Result<Message, Failure>>,
+    pub guard: PendingGuard<C>,
 }
 
 /// Turns a query that is abandoned before its answer arrives into an orphan,
 /// so its wire id stays reserved and a late answer cannot reach a newer query.
-pub(super) struct PendingGuard<C: Fn() -> Instant> {
+pub struct PendingGuard<C: Fn() -> Instant> {
     shared: Arc<ConnShared>,
     id: u16,
     serial: u64,
@@ -142,7 +142,7 @@ pub(super) struct PendingGuard<C: Fn() -> Instant> {
 
 impl<C: Fn() -> Instant> PendingGuard<C> {
     /// The waiter is gone (answered or failed): nothing left to cancel.
-    pub(super) fn disarm(&mut self) {
+    pub fn disarm(&mut self) {
         self.armed = false;
     }
 }
@@ -167,23 +167,20 @@ impl<C: Fn() -> Instant> Drop for PendingGuard<C> {
     }
 }
 
-pub(super) fn set_wire_id(frame: &mut [u8], id: u16) {
+pub fn set_wire_id(frame: &mut [u8], id: u16) {
     // All frames come from the shared encoder and contain a DNS header.
     frame[2..4].copy_from_slice(&id.to_be_bytes());
 }
 
 /// Owns the request registry and the sending end of the writer queue.
 /// Scheduling and the physical stream are supplied by the transport.
-pub(super) struct Connection {
-    pub(super) shared: Arc<ConnShared>,
+pub struct Connection {
+    pub shared: Arc<ConnShared>,
     frames: fifo::Sender<Vec<u8>>,
 }
 
 impl Connection {
-    pub(super) fn new(
-        max_in_flight: usize,
-        read_timeout: Duration,
-    ) -> (Self, fifo::Receiver<Vec<u8>>) {
+    pub fn new(max_in_flight: usize, read_timeout: Duration) -> (Self, fifo::Receiver<Vec<u8>>) {
         let (frames, queue) = fifo::bounded(max_in_flight.max(1));
         let shared = Arc::new(ConnShared {
             state: Mutex::new(ConnState {
@@ -202,7 +199,7 @@ impl Connection {
     }
 
     /// Registers a query and queues its frame, synchronously.
-    pub(super) fn submit<C: Fn() -> Instant>(
+    pub fn submit<C: Fn() -> Instant>(
         &self,
         mut frame: Vec<u8>,
         now: C,
@@ -249,11 +246,11 @@ impl Connection {
         })
     }
 
-    pub(super) fn has_answered(&self) -> bool {
+    pub fn has_answered(&self) -> bool {
         self.shared.answered.load(Ordering::Acquire)
     }
 
-    pub(super) fn shutdown(&self) {
+    pub fn shutdown(&self) {
         self.shared
             .fail(&Failure::closed("upstream connection was closed"));
     }
@@ -287,7 +284,7 @@ fn dispatch(shared: &ConnShared, unsolicited: &impl Fn(), frame: &[u8]) -> bool 
         taken
     };
     match taken {
-        Taken::Pending(waiter) => match super::decode_upstream_response(frame) {
+        Taken::Pending(waiter) => match crate::wire::decode_upstream_response(frame) {
             Ok(message) => {
                 shared.answered.store(true, Ordering::Release);
                 let _ = waiter.tx.send(Ok(message));
@@ -312,14 +309,14 @@ fn dispatch(shared: &ConnShared, unsolicited: &impl Fn(), frame: &[u8]) -> bool 
     }
 }
 
-pub(super) async fn run_reader<R: lattice_io::AsyncRead>(
+pub async fn run_reader<R: lattice_io::AsyncRead>(
     mut read: R,
     shared: Arc<ConnShared>,
     unsolicited: impl Fn() + Send,
 ) {
     let mut buf: Vec<u8> = Vec::with_capacity(INITIAL_READ_BUFFER);
     loop {
-        if !super::framing::visit_frames(&mut buf, |frame| dispatch(&shared, &unsolicited, frame)) {
+        if !crate::wire::visit_frames(&mut buf, |frame| dispatch(&shared, &unsolicited, frame)) {
             return;
         }
         if buf.len() == buf.capacity() {
@@ -364,7 +361,7 @@ mod tests {
     use dns_lattice_model::{Class, Header, Name, Opcode, Question, Rcode, RecordType};
 
     #[test]
-    fn closing_a_stream_wakes_all_live_listeners_without_tokio() {
+    fn closing_a_stream_wakes_all_live_listeners_on_async_lattice() {
         use std::task::{Context, Poll, Waker};
 
         let shared = ConnShared {
@@ -390,12 +387,12 @@ mod tests {
         ));
         drop(cancelled);
         shared.fail(&Failure::closed("test"));
-        async_io::block_on(first);
-        async_io::block_on(shared.wait_closed());
+        crate::test_runtime::run(first);
+        crate::test_runtime::run(shared.wait_closed());
     }
 
     #[test]
-    fn stream_failure_delivers_pending_query_without_tokio() {
+    fn stream_failure_delivers_pending_query_on_async_lattice() {
         use std::task::{Context, Poll, Waker};
 
         let (tx, rx) = oneshot::channel();
@@ -423,7 +420,7 @@ mod tests {
         assert!(matches!(rx.as_mut().poll(&mut context), Poll::Pending));
         shared.fail(&Failure::closed("connection lost"));
         assert!(
-            matches!(async_io::block_on(rx), Ok(Err(Failure { error: Error::Transport(message), connection_level: true })) if message == "connection lost")
+            matches!(crate::test_runtime::run(rx), Ok(Err(Failure { error: Error::Transport(message), connection_level: true })) if message == "connection lost")
         );
     }
 
@@ -491,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn reader_routes_reordered_frames_without_tokio() {
+    fn reader_routes_reordered_frames_on_async_lattice() {
         struct ScriptedReader {
             bytes: Vec<u8>,
             offset: usize,
@@ -540,13 +537,13 @@ mod tests {
             rx: a,
             guard: mut a_guard,
         } = conn
-            .submit(super::super::encode_frame(&first).unwrap(), Instant::now)
+            .submit(crate::wire::encode_frame(&first).unwrap(), Instant::now)
             .expect("first submit failed");
         let Submitted {
             rx: b,
             guard: mut b_guard,
         } = conn
-            .submit(super::super::encode_frame(&second).unwrap(), Instant::now)
+            .submit(crate::wire::encode_frame(&second).unwrap(), Instant::now)
             .expect("second submit failed");
         let a_wire = queue.try_recv().unwrap();
         let b_wire = queue.try_recv().unwrap();
@@ -555,15 +552,15 @@ mod tests {
         for wire in [b_wire, a_wire] {
             let mut answer = Message::decode(&wire[2..]).unwrap();
             answer.header.qr = true;
-            bytes.extend_from_slice(&super::super::encode_frame(&answer).unwrap());
+            bytes.extend_from_slice(&crate::wire::encode_frame(&answer).unwrap());
         }
-        async_io::block_on(run_reader(
+        crate::test_runtime::run(run_reader(
             ScriptedReader { bytes, offset: 0 },
             Arc::clone(&conn.shared),
             || panic!("unexpected unsolicited frame"),
         ));
-        let a = async_io::block_on(a).unwrap().unwrap();
-        let b = async_io::block_on(b).unwrap().unwrap();
+        let a = crate::test_runtime::run(a).unwrap().unwrap();
+        let b = crate::test_runtime::run(b).unwrap().unwrap();
         a_guard.disarm();
         b_guard.disarm();
         assert_eq!(a.questions, first.questions);

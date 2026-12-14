@@ -10,6 +10,8 @@ readme = "README.md"
 
 [dependencies]
 async-lattice.workspace = true
+dns-lattice-core.workspace = true
+dns-lattice-model.workspace = true
 
 [dev-dependencies]
 async-lattice = { workspace = true, features = ["native"] }

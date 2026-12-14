@@ -243,17 +243,6 @@ fn closing_transfers_move_only_waiters_and_releases_table_storage() {
     assert_eq!(values, (1..32).step_by(2).collect::<Vec<_>>());
 }
 
-#[cfg(feature = "tokio-runtime")]
-#[test]
-fn legacy_tokio_clock_can_be_converted_at_the_boundary() {
-    let now = tokio::time::Instant::now();
-    let mut t = table(2, 0);
-    let id = t.register("q", now).unwrap();
-    assert_eq!(t.orphan(id, now), Some("q"));
-    t.sweep(now + Duration::from_secs(5));
-    assert!(t.is_empty());
-}
-
 #[test]
 fn response_routing_handles_out_of_order_ids_and_late_answers() {
     let now = Instant::now();

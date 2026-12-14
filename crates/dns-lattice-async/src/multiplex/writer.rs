@@ -16,7 +16,7 @@ use super::{ConnShared, Failure};
 /// Most frames coalesced into one write.
 const WRITE_BATCH: usize = 64;
 
-pub(in crate::upstream) async fn run_writer<W, C>(
+pub async fn run_writer<W, C>(
     mut write: W,
     mut queue: fifo::Receiver<Vec<u8>>,
     shared: Arc<ConnShared>,
@@ -136,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn writer_drains_owned_frames_with_short_writes_without_tokio() {
+    fn writer_drains_owned_frames_with_short_writes_on_async_lattice() {
         let (sender, queue) = fifo::bounded(3);
         sender.try_send(vec![0, 1, 7]).unwrap();
         sender.try_send(vec![0, 2, 8, 9]).unwrap();
@@ -145,7 +145,7 @@ mod tests {
 
         let (core, _unused_queue) = Connection::new(3, Duration::from_secs(5));
         let mut bytes = Vec::new();
-        async_io::block_on(run_writer(
+        crate::test_runtime::run(run_writer(
             Collect(&mut bytes),
             queue,
             Arc::clone(&core.shared),
@@ -170,14 +170,14 @@ mod tests {
         assert!(writer.as_mut().poll(&mut cx).is_pending());
         core.shutdown();
         assert!(writer.as_mut().poll(&mut cx).is_ready());
-        assert!(matches!(async_io::block_on(submitted.rx), Ok(Err(_))));
+        assert!(matches!(crate::test_runtime::run(submitted.rx), Ok(Err(_))));
     }
 
     #[test]
     fn elapsed_timer_fails_waiters_and_closes_writer() {
         let (core, queue) = Connection::new(1, Duration::from_secs(60));
         let submitted = core.submit(vec![0, 2, 0, 0], Instant::now).unwrap();
-        async_io::block_on(run_writer(
+        crate::test_runtime::run(run_writer(
             PendingWrite,
             queue,
             Arc::clone(&core.shared),
@@ -185,7 +185,7 @@ mod tests {
             TestClock { fire: true },
         ));
         assert!(matches!(
-            async_io::block_on(submitted.rx),
+            crate::test_runtime::run(submitted.rx),
             Ok(Err(Failure {
                 error: Error::Timeout,
                 connection_level: false,
