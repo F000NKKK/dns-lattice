@@ -590,3 +590,95 @@ fn native_tcp_retry_after_peer_close(opcode: Opcode) {
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);
 }
+
+#[test]
+fn native_tcp_idle_reaper_closes_the_socket_without_another_query() {
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(runtime.handle());
+    let timeout = Duration::from_secs(5);
+    let idle = Duration::from_secs(1);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let backend = PipelinedStreamBackend::new(
+                PoolConfig::new()
+                    .max_connections(1)
+                    .max_in_flight(1)
+                    .idle_timeout(idle)
+                    .max_lifetime(None),
+                TransportTcpProvider::new(
+                    provider,
+                    Arc::clone(&clock),
+                    TcpBackendConfig {
+                        server: address,
+                        connect_timeout: timeout,
+                        read_timeout: timeout,
+                    },
+                ),
+                timeout,
+                timeout,
+                "tcp",
+                &address.to_string(),
+                Arc::clone(&clock),
+            )
+            .unwrap();
+            let first = query(9, "first.example");
+            let second = query(9, "second.example");
+            let (closed, observed_close) = oneshot::channel();
+            let (done, finished) = oneshot::channel();
+
+            let server = async {
+                {
+                    let (mut reader, mut writer) = listener.accept().await.unwrap().split();
+                    let mut buffer = Vec::with_capacity(8192);
+                    let mut message = read_message(&mut reader, &mut buffer).await;
+                    assert_eq!(message.questions, first.questions);
+                    message.header.qr = true;
+                    let reply_started = Instant::now();
+                    write_all(&mut writer, &encode_frame(&message).unwrap())
+                        .await
+                        .unwrap();
+
+                    // Neither the peer nor the caller closes this connection.
+                    // A second acquire would hide a missing maintenance wakeup.
+                    assert_eq!(reader.read_append(&mut buffer).await.unwrap(), 0);
+                    assert!(reply_started.elapsed() >= idle);
+                    closed.send(()).unwrap();
+                }
+                let (mut reader, mut writer) = listener.accept().await.unwrap().split();
+                let mut message = read_message(&mut reader, &mut Vec::new()).await;
+                assert_eq!(message.questions, second.questions);
+                message.header.qr = true;
+                write_all(&mut writer, &encode_frame(&message).unwrap())
+                    .await
+                    .unwrap();
+                finished.await.unwrap();
+            };
+            let client = async {
+                let answer = backend.query(&first).await.unwrap();
+                assert_eq!(answer.header.id, first.header.id);
+                assert_eq!(answer.questions, first.questions);
+                observed_close.await.unwrap();
+                let stats = backend.stats();
+                assert_eq!(stats.connections_open(), 0);
+                assert_eq!(stats.closed_idle(), 1);
+                assert_eq!(stats.connections_opened(), 1);
+
+                let response = backend.query(&second).await.unwrap();
+                assert_eq!(response.header.id, second.header.id);
+                assert_eq!(response.questions, second.questions);
+                assert_eq!(backend.stats().connections_opened(), 2);
+                assert_eq!(backend.stats().retries(), 0);
+                assert_eq!(backend.stats().in_flight(), 0);
+                done.send(()).unwrap();
+            };
+            async_lattice::join!(server, client);
+        })
+        .unwrap();
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}

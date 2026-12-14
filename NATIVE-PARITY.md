@@ -47,6 +47,13 @@ same rules as the legacy scripted stream tests
 `a_retry_reports_the_peer_close_the_retry_and_the_new_connection` and
 `a_query_that_is_not_opcode_query_reports_no_retry`, through native sockets.
 
+The native TCP idle test waits for EOF at the real loopback peer *before*
+the caller starts another query. It checks the idle close reason and
+reconnects for a subsequent request with no retry. This covers the autonomous
+close and reopen behavior of the legacy scripted idle test
+`an_idle_connection_is_closed_at_the_idle_timeout`. The legacy virtual-time
+suite still covers other timing boundaries and lifecycle policies.
+
 Remove Tokio/async-io, Hyper and Quinn from the resulting production DNS
 profiles once their behavior has a passing native replacement, not before.
 Check resolved normal, build and test dependencies for the native profiles.
