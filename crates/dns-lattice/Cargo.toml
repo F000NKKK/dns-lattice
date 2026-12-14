@@ -31,6 +31,7 @@ native-transport = ["lattice-transport", "transport-lattice/native", "async-latt
 lattice-tls = ["lattice-transport", "dep:tls-lattice"]
 lattice-tls-ring = ["lattice-tls", "tls-lattice/rustls-ring"]
 lattice-tls-aws-lc = ["lattice-tls", "tls-lattice/rustls-aws-lc"]
+lattice-http = ["lattice-tls", "dep:http-lattice", "http-lattice/tls"]
 tls-stream = ["async-io", "dep:futures-rustls", "dep:futures-lite", "dep:rustls", "dep:rustls-pki-types"]
 tls-aws-lc = ["rustls?/aws-lc-rs", "hyper-rustls?/aws-lc-rs", "quinn?/rustls-aws-lc-rs"]
 # Enables rustls's ring provider for caller-supplied TLS configurations.
@@ -66,6 +67,7 @@ doq = ["tokio-runtime", "dep:quinn", "dep:rustls", "dep:rustls-pki-types", "dep:
 async-lattice = { workspace = true }
 transport-lattice = { workspace = true, optional = true }
 tls-lattice = { workspace = true, optional = true }
+http-lattice = { workspace = true, optional = true }
 dns-lattice-core = { workspace = true }
 dns-lattice-model = { workspace = true }
 async-trait = { workspace = true }

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Opt-in DNS-over-HTTPS POST via HTTP Lattice's own HTTP/1.1 codec and TLS Lattice, with bounded response and shared deadline. No additional HTTP engine in DNS.
+
 - Pipelined DoT over the explicit TLS Lattice duplex driver. Split stream providers now return typed `OpenedStream` values with optional protocol drivers, owned and cancelled by the common connection pool. Direct TCP providers require no extra task.
 
 - Add opt-in bounded sequential DoT session reuse, sharing the generic idle pool with plain streams. Admission and expiry use the injected clock; failures and cancelled exchanges discard sessions without replay. The TLS full-duplex capability contract is available, but its driver is not implemented yet.

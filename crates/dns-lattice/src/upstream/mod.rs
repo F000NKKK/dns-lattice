@@ -115,6 +115,10 @@ mod pending_table;
 mod pool;
 pub use pool::{PoolConfig, PoolStats};
 mod http_transport;
+#[cfg(feature = "lattice-http")]
+mod lattice_http;
+#[cfg(feature = "lattice-http")]
+pub use lattice_http::LatticeDohTransport;
 pub use http_transport::{DohBody, DohResponse, DohTransport, HttpBackend, MAX_DNS_MESSAGE};
 
 mod nameservers;

@@ -291,3 +291,80 @@ fn native_dot_pipeline_delivers_reordered_responses_on_one_session() {
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);
 }
+
+#[cfg(feature = "lattice-http")]
+#[test]
+fn native_doh_post_over_http_lattice() {
+    use async_lattice::io::{AsyncRead, write_all};
+    use http_lattice::http1::{Http1Client, TlsProvider};
+    use crate::upstream::{HttpBackend, LatticeDohTransport};
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = runtime.handle();
+    let (server_config, client_config) = configs();
+    let timeout = Duration::from_secs(5);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let client = Http1Client::new(
+                TlsProvider::new(
+                    provider,
+                    address,
+                    RustlsClient::new(client_config, "localhost".try_into().unwrap()),
+                ),
+                clock,
+            );
+            let backend = HttpBackend::new(
+                Arc::new(LatticeDohTransport::new(client, "localhost", "/dns-query").unwrap()),
+                timeout,
+            );
+            let server = async {
+                let (reader, writer) = listener.accept().await.unwrap().split();
+                let mut session = RustlsServer::new(server_config)
+                    .accept(reader, writer)
+                    .await
+                    .unwrap();
+                let mut bytes = Vec::with_capacity(4096);
+                let body_start = loop {
+                    if let Some(index) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break index + 4;
+                    }
+                    assert!(bytes.len() < 4096);
+                    bytes.reserve(4096);
+                    assert_ne!(session.read_append(&mut bytes).await.unwrap(), 0);
+                };
+                let head = std::str::from_utf8(&bytes[..body_start]).unwrap();
+                assert!(head.starts_with("POST /dns-query HTTP/1.1\r\n"));
+                assert!(head.contains("content-type: application/dns-message\r\n"));
+                let length: usize = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: "))
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                while bytes.len() < body_start + length {
+                    bytes.reserve(4096);
+                    assert_ne!(session.read_append(&mut bytes).await.unwrap(), 0);
+                }
+                let mut answer =
+                    Message::decode(&bytes[body_start..body_start + length]).unwrap();
+                assert_eq!(answer.header.id, 0);
+                answer.header.qr = true;
+                let body = answer.encode().unwrap();
+                let response_head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                write_all(&mut session, response_head.as_bytes()).await.unwrap();
+                write_all(&mut session, &body).await.unwrap();
+            };
+            let request = query();
+            let ((), answer) = async_lattice::join!(server, backend.resolve(&request));
+            validate_response(&request, &answer.unwrap(), IdCheck::Match).unwrap();
+        })
+        .unwrap();
+}
