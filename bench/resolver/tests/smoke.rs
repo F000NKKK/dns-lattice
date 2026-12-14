@@ -459,7 +459,11 @@ async fn the_load_loop_reports_phases_percentiles_and_outcomes() {
     assert_eq!(stats.outcomes.ok, stats.queries);
     assert_eq!(stats.outcomes.failures(), 0);
     assert!(stats.qps > 0.0);
+    let json = stats.to_json();
+    let p95 = json["lat_us"]["p95"].as_u64().expect("p95 in JSON");
+    assert_eq!(json["valid_qps"], json["qps"], "all replies are valid");
     let lat = stats.lat_us;
+    assert!(lat.p90 <= p95 && p95 <= lat.p99);
     assert!(lat.p50 <= lat.p90 && lat.p90 <= lat.p99 && lat.p99 <= lat.p999 && lat.p999 <= lat.max);
 }
 
@@ -538,6 +542,8 @@ async fn a_run_with_more_than_one_per_thousand_failures_is_invalid() {
             .unwrap();
         assert!(!ok, "{result}");
         assert_eq!(result["valid"], false, "{result}");
+        assert!(result["stats"]["qps"].as_f64().unwrap() > 0.0);
+        assert_eq!(result["stats"]["valid_qps"].as_f64(), Some(0.0));
         assert!(
             result["stats"]["outcomes"]["timeout"].as_u64().unwrap() > 0,
             "{result}"

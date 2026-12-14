@@ -108,10 +108,12 @@ Things to keep in mind when reading the numbers:
 
 `dl-client`, `dl-native-client` and `hk-client` run a closed loop (a fixed number of workers,
 each with one query in flight) against the responder and print one JSON
-document: queries, queries per second, latency percentiles (p50, p90, p99,
-p99.9, max), outcome counts, process CPU per 1,000 queries, resident
+document: queries, queries per second, latency percentiles (p50, p90, p95,
+p99, p99.9, max), outcome counts, process CPU per 1,000 queries, resident
 memory, and the responder's connection and handshake counts during the
-measurement. A run is marked `valid: false` (and the binary exits 1) if no
+measurement. The rate `stats.qps` counts all outcomes; `stats.valid_qps`
+counts only verified answers over the same interval. Latency percentiles
+include failures as well as successes. A run is marked `valid: false` (and the binary exits 1) if no
 query completed, more than 0.1% of the queries failed, in a warm run the
 upstream saw any query during the measurement, or in a cold run the
 upstream saw fewer queries than the client completed (beyond a slack of

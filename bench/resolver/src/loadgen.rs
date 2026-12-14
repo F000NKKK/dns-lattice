@@ -136,6 +136,8 @@ pub struct Percentiles {
     pub p50: u64,
     /// 90th percentile.
     pub p90: u64,
+    /// 95th percentile.
+    pub p95: u64,
     /// 99th percentile.
     pub p99: u64,
     /// 99.9th percentile.
@@ -193,6 +195,8 @@ pub struct LoadStats {
     pub queries: u64,
     /// Queries per second over the measurement phase.
     pub qps: f64,
+    /// Queries with a verified answer per second over the same phase.
+    pub valid_qps: f64,
     /// Latency percentiles of every counted query, successful or not.
     pub lat_us: Percentiles,
     /// What the counted queries returned.
@@ -205,9 +209,11 @@ impl LoadStats {
         json!({
             "queries": self.queries,
             "qps": self.qps,
+            "valid_qps": self.valid_qps,
             "lat_us": {
                 "p50": self.lat_us.p50, "p90": self.lat_us.p90,
-                "p99": self.lat_us.p99, "p999": self.lat_us.p999,
+                "p95": self.lat_us.p95, "p99": self.lat_us.p99,
+                "p999": self.lat_us.p999,
                 "max": self.lat_us.max,
             },
             "outcomes": {
@@ -378,12 +384,15 @@ where
         outcomes.merge(result.outcomes);
     }
     let queries = histogram.len();
+    let seconds = elapsed.as_secs_f64();
     LoadStats {
         queries,
-        qps: queries as f64 / elapsed.as_secs_f64(),
+        qps: queries as f64 / seconds,
+        valid_qps: outcomes.ok as f64 / seconds,
         lat_us: Percentiles {
             p50: histogram.value_at_quantile(0.50),
             p90: histogram.value_at_quantile(0.90),
+            p95: histogram.value_at_quantile(0.95),
             p99: histogram.value_at_quantile(0.99),
             p999: histogram.value_at_quantile(0.999),
             max: histogram.max(),
