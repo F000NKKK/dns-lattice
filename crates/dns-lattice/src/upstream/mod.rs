@@ -114,7 +114,9 @@ pub use pool::{PoolConfig, PoolStats};
 mod http_transport;
 #[cfg(feature = "lattice-http")]
 mod lattice_http;
-pub use http_transport::{DohBody, DohResponse, DohTransport, HttpBackend, MAX_DNS_MESSAGE};
+pub use http_transport::{
+    DohBody, DohMethod, DohResponse, DohTransport, HttpBackend, MAX_DNS_MESSAGE,
+};
 #[cfg(feature = "lattice-http")]
 pub use lattice_http::LatticeDohTransport;
 
@@ -157,7 +159,7 @@ pub use dot::{DotBackend, DotBackendConfig};
 #[cfg(feature = "doh")]
 mod doh;
 #[cfg(feature = "doh")]
-pub use doh::{Doh3Backend, Doh3BackendConfig, DohBackend, DohBackendConfig, DohMethod};
+pub use doh::{Doh3Backend, Doh3BackendConfig, DohBackend, DohBackendConfig};
 
 /// Shared QUIC client plumbing: the endpoint-per-backend helper the DoQ and
 /// DoH3 backends use.

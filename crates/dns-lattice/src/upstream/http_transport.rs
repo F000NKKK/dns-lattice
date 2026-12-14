@@ -18,6 +18,20 @@ use super::{
     IdCheck, UpstreamBackend, decode_upstream_response, encode_zero_id_query, validate_response,
 };
 
+/// The DoH request's HTTP method (RFC 8484 §4.1). Both wire formats carry
+/// the DNS query in `application/dns-message` wire format; they differ
+/// only in how the request body is transmitted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DohMethod {
+    /// GET with the base64url-encoded query in the `dns` URI query
+    /// parameter (RFC 8484 §4.1, second bullet).
+    Get,
+    /// POST with the raw wire-format query as the request body and
+    /// `content-type: application/dns-message` (RFC 8484 §4.1, first
+    /// bullet).
+    Post,
+}
+
 /// Maximum wire-format DNS response size accepted over HTTPS.
 pub const MAX_DNS_MESSAGE: usize = 65_535;
 

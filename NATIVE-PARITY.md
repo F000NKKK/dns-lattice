@@ -1,0 +1,60 @@
+# Native DNS parity gates
+
+First reproduce the behavior of [DNS Lattice 1.2.0](https://github.com/F000NKKK/dns-lattice/tree/dns-lattice-v1.2.0)
+(`153cc1d`) using Async, Transport, TLS, HTTP and QUIC Lattice. Feature names
+or types may change with 2.0; user-visible behavior and normal error handling
+must not disappear. Then complete DNSSEC and close the remaining Hickory
+resolver and server gaps. Performance comparisons do not substitute for either
+gate.
+
+| 1.2 behavior | Native implementation | Open acceptance work |
+|---|---|---|
+| DNS wire codec; split DNS; TTL/negative cache; bounded shards; ordered failover; Fake IP (A/AAAA/PTR); dynamic route hook; observability | Shared resolver and model | Run the equivalent fixtures against the 1.2 baseline and the native profile; audit defaults, expiry, cancellation and hook ordering. |
+| UDP upstream and listener, EDNS limits and TCP fallback | Async + Transport Lattice | Preserve EDNS fallback, extended response codes, peer/ID/question checks and listener lifecycle. Verify each on Linux, Windows and macOS. |
+| TCP upstream and listener | Native framing and pipelined pool | Verify out-of-order replies, queue/connection limits, cancellation and reuse from the same public resolver and server entry points. |
+| DoT upstream and listener | TLS Lattice client/server and bounded sessions | Verify certificate failures, deadlines, pool reuse, concurrent handshakes and separate Ring/AWS-LC profiles. |
+| DoH over HTTP/1.1 upstream and listener | Native HTTP Lattice GET and POST client; native listener not yet equivalent | Add a native listener for both methods. Check HTTP and DNS response semantics, reuse and deadlines. |
+| DoH over HTTP/2 upstream and listener | No complete native DNS client/listener pair | Use HTTP Lattice HTTP/2 and ALPN; prove multiplexing, bounded stream/body handling and cancellation with GET/POST on every OS. |
+| DoH over HTTP/3 and DoQ, upstream and listener | Native QUIC primitives are not a complete transport | Use QUIC Lattice for connection/stream I/O, authentication and loss recovery; preserve HTTP/3 and DoQ framing, session behavior and shutdown. |
+| Integrated inbound server | Native listener components exist | Run 1.2 lifecycle and shared-resolver scenarios with simultaneous listeners, admission limits, shutdown, timeout and failures. |
+
+Remove Tokio/async-io, Hyper and Quinn from the resulting production DNS
+profiles once their behavior has a passing native replacement, not before.
+Check resolved normal, build and test dependencies for the native profiles.
+Keep third-party dependencies only where needed; crypto providers may use
+audited implementations rather than duplicating cryptography. Reference
+benchmarks can still build upstream Hickory in a separate unpublished workspace.
+
+## Hickory conformance
+
+Use the exact upstream version for each imported test catalog, starting with
+Hickory 0.26.4 for the current comparison. Map every applicable upstream test
+to an equivalent Lattice assertion (including negative cases and boundary
+values), with its upstream source, Lattice test name and native CI evidence.
+Port the behavioral assertions and fixtures, not Hickory's private API,
+and retain upstream notices when reusing code or fixture data. If a capability
+belongs in Net, Tunnel or another Lattice package, link to that package's test
+and add an integration check where DNS or SDK users rely on it. Do not mark an
+unmapped, skipped or unrun test as passing. This matrix is an initial capability
+inventory, not an exhaustive Hickory test catalog.
+
+Initial test mapping (Hickory 0.26.4; partial matches remain open):
+
+| Upstream test | Lattice evidence or next contract |
+|---|---|
+| `hickory-resolver/src/name_server_pool.rs::test_truncated_udp_then_tcp_no_infinite_retry` | `both_native_lattice_and_hickory_fall_back_to_tcp_on_udp_truncation` covers the positive transition. Add the separate case where TCP itself returns TC and verify that no retry loop starts. |
+| `hickory-resolver/src/name_server_pool.rs::test_truncated_tcp_only_no_infinite_retry` | Open: fail the query on an incomplete TCP answer, without recreating the connection to repeat it. |
+| `hickory-net/src/udp/udp_client_stream.rs::test_ignore_invalid_message_truncated_id` and `test_ignore_invalid_message_truncated_header` | `ignores_wrong_responses_and_falls_back_on_truncation_without_tokio` exercises the parser rejection class. Exact truncated-ID and header fixtures on the native socket still need separate tests. |
+
+DNSSEC must cover trust anchors and key discovery, validated positive and
+negative results, secure/insecure/bogus classification, and cache integration.
+An AD bit from an upstream server is not local validation. The existing offline
+validator and direct-anchor profile do not satisfy the resolver gate. Audit
+remaining Hickory features separately, including iterative and server roles;
+do not infer parity for them from forwarding benchmarks.
+
+For a performance claim, use the same validated results, settings, workloads
+and applicable security checks. Record successful answers per second, latency
+tails, failures and dependency profiles. Distinguish real native tests on each
+OS from cross-compilation and distinguish the application-facing result from
+timeouts caused by the fixture.

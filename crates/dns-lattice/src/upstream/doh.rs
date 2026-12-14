@@ -57,21 +57,7 @@ use crate::observability::PoolCloseReason;
 
 use super::pool::{AbortOnDrop, Connector, Pool, PoolHooks, PoolObserver};
 use super::quic::{NO_ERROR, QuicClient, TRANSPORT_IDLE_MARGIN, closed_by_peer};
-use super::{IdCheck, PoolConfig, PoolStats, UpstreamBackend, validate_response};
-
-/// The DoH request's HTTP method (RFC 8484 §4.1). Both wire formats carry
-/// the DNS query in `application/dns-message` wire format; they differ
-/// only in how the request body is transmitted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DohMethod {
-    /// GET with the base64url-encoded query in the `dns` URI query
-    /// parameter (RFC 8484 §4.1, second bullet).
-    Get,
-    /// POST with the raw wire-format query as the request body and
-    /// `content-type: application/dns-message` (RFC 8484 §4.1, first
-    /// bullet).
-    Post,
-}
+use super::{DohMethod, IdCheck, PoolConfig, PoolStats, UpstreamBackend, validate_response};
 
 /// Configuration for [`DohBackend`].
 #[derive(Clone)]

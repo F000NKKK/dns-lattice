@@ -295,7 +295,18 @@ fn native_dot_pipeline_delivers_reordered_responses_on_one_session() {
 #[cfg(feature = "lattice-http")]
 #[test]
 fn native_doh_post_over_http_lattice() {
-    use crate::upstream::{HttpBackend, LatticeDohTransport};
+    native_doh_over_http_lattice(false);
+}
+
+#[cfg(feature = "lattice-http")]
+#[test]
+fn native_doh_get_over_http_lattice() {
+    native_doh_over_http_lattice(true);
+}
+
+#[cfg(feature = "lattice-http")]
+fn native_doh_over_http_lattice(get: bool) {
+    use crate::upstream::{DohMethod, HttpBackend, LatticeDohTransport};
     use async_lattice::io::{AsyncRead, write_all};
     use http_lattice::http1::{Http1Client, TlsProvider};
 
@@ -325,7 +336,13 @@ fn native_doh_post_over_http_lattice() {
                 Duration::from_secs(60),
             );
             let backend = HttpBackend::new(
-                Arc::new(LatticeDohTransport::new(client, "localhost", "/dns-query").unwrap()),
+                Arc::new(if get {
+                    LatticeDohTransport::new(client, "localhost", "/dns-query?dns=ignored")
+                        .unwrap()
+                        .with_method(DohMethod::Get)
+                } else {
+                    LatticeDohTransport::new(client, "localhost", "/dns-query").unwrap()
+                }),
                 timeout,
             );
             let server = async {
@@ -345,20 +362,29 @@ fn native_doh_post_over_http_lattice() {
                         assert_ne!(session.read_append(&mut bytes).await.unwrap(), 0);
                     };
                     let head = std::str::from_utf8(&bytes[..body_start]).unwrap();
-                    assert!(head.starts_with("POST /dns-query HTTP/1.1\r\n"));
-                    assert!(head.contains("content-type: application/dns-message\r\n"));
-                    let length: usize = head
-                        .lines()
-                        .find_map(|line| line.strip_prefix("content-length: "))
-                        .unwrap()
-                        .parse()
-                        .unwrap();
-                    while bytes.len() < body_start + length {
-                        bytes.reserve(4096);
-                        assert_ne!(session.read_append(&mut bytes).await.unwrap(), 0);
-                    }
-                    let mut answer =
-                        Message::decode(&bytes[body_start..body_start + length]).unwrap();
+                    let mut answer = if get {
+                        // Independent wire vector: DNS id 0, RD, one IN A
+                        // question for example.com; no padding or body.
+                        assert_eq!(head.lines().next().unwrap(),
+                            "GET /dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE HTTP/1.1");
+                        assert!(head.contains("accept: application/dns-message\r\n"));
+                        assert!(!head.contains("content-type:"));
+                        assert!(!head.lines().any(|line| line.starts_with("content-length: ") && line != "content-length: 0"));
+                        assert_eq!(bytes.len(), body_start);
+                        let mut original = query();
+                        original.header.id = 0;
+                        original
+                    } else {
+                        assert!(head.starts_with("POST /dns-query HTTP/1.1\r\n"));
+                        assert!(head.contains("content-type: application/dns-message\r\n"));
+                        let length: usize = head.lines()
+                            .find_map(|line| line.strip_prefix("content-length: ")).unwrap().parse().unwrap();
+                        while bytes.len() < body_start + length {
+                            bytes.reserve(4096);
+                            assert_ne!(session.read_append(&mut bytes).await.unwrap(), 0);
+                        }
+                        Message::decode(&bytes[body_start..body_start + length]).unwrap()
+                    };
                     assert_eq!(answer.header.id, 0);
                     answer.header.qr = true;
                     let body = answer.encode().unwrap();

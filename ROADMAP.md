@@ -41,6 +41,13 @@ roadmap records the current release scope and its high-level status.
   optional restricted verified-answer cache. An EDNS DO bit or an upstream AD
   bit alone is not validation.
 
+## Native parity order
+
+The [native parity gates](NATIVE-PARITY.md) track the 1.2 feature set first,
+then DNSSEC and the remaining Hickory conformance work. Establish a failing
+contract test for each gap before replacing the compatibility path. This order
+does not waive cross-platform, test or dependency requirements.
+
 ## 2.0.0 release scope
 
 Status: active — scope frozen for planning on 2026-12-01; release work is not

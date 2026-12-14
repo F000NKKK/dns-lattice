@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Native HTTP/1.1 DoH clients can select GET as well as POST without an extra encoding dependency. The TLS-backed POST path remains the default.
+
 - Remove the unreleased `async-io` and `tls-stream` adapters and their features.
   Use `native-transport` with `lattice-tls-ring` or `lattice-tls-aws-lc`
   for UDP, TCP and DoT. Tests keep listener capacity, shutdown cancellation
