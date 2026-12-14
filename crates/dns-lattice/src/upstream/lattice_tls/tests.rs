@@ -381,3 +381,106 @@ fn native_doh_post_over_http_lattice() {
         })
         .unwrap();
 }
+
+#[test]
+fn native_dot_serves_another_client_while_a_handshake_is_pending_and_cancels_on_shutdown() {
+    use std::{io, sync::Mutex};
+
+    use async_lattice::{
+        io::{AsyncRead, AsyncWrite},
+        runtime::oneshot,
+    };
+    use dns_lattice_model::SplitDnsPolicy;
+
+    use crate::{
+        engine::Resolver,
+        server::{RequestHandler, TlsListenerTimeouts},
+    };
+
+    struct ObservedServer<H> {
+        inner: H,
+        first: Mutex<Option<oneshot::Sender<()>>>,
+    }
+
+    impl<R: AsyncRead, W: AsyncWrite, H: ServerHandshake<R, W>> ServerHandshake<R, W>
+        for ObservedServer<H>
+    {
+        type Session = H::Session;
+
+        async fn accept(&self, reader: R, writer: W) -> io::Result<Self::Session> {
+            if let Some(first) = self.first.lock().unwrap().take() {
+                first.send(()).unwrap();
+            }
+            self.inner.accept(reader, writer).await
+        }
+    }
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = runtime.handle();
+    let (server_config, client_config) = configs();
+    let root_budget = Duration::from_secs(5);
+    runtime
+        .block_on_until(Instant::now() + root_budget, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let (started, wait_for_start) = oneshot::channel();
+            let handshake = ObservedServer {
+                inner: RustlsServer::new(server_config),
+                first: Mutex::new(Some(started)),
+            };
+            let handler = RequestHandler::new(Arc::new(
+                Resolver::builder(SplitDnsPolicy::builder().build()).build(),
+            ));
+            let (done, stop) = oneshot::channel();
+            let server = handler.serve_transport_tls_until(
+                &listener,
+                &handshake,
+                &clock,
+                NonZeroUsize::new(2).unwrap(),
+                TlsListenerTimeouts {
+                    handshake: Duration::from_secs(30),
+                    io: root_budget,
+                },
+                async {
+                    stop.await.unwrap();
+                },
+            );
+            let clients = async {
+                let (mut stalled_reader, _stalled_writer) =
+                    TcpConnector::connect(&provider, address)
+                        .await
+                        .unwrap()
+                        .split();
+                wait_for_start.await.unwrap();
+                let (reader, writer) = TcpConnector::connect(&provider, address)
+                    .await
+                    .unwrap()
+                    .split();
+                let mut session = RustlsClient::new(client_config, "localhost".try_into().unwrap())
+                    .connect(reader, writer)
+                    .await
+                    .unwrap();
+                let request = query();
+                write_frame(&mut session, &request.encode().unwrap())
+                    .await
+                    .unwrap();
+                let mut frames = Frames::default();
+                let answer = Message::decode(frames.next(&mut session).await.unwrap()).unwrap();
+                validate_response(&request, &answer, IdCheck::Match).unwrap();
+                assert_eq!(answer.header.rcode, Rcode::ServFail);
+
+                // Shutdown runs before the first client's much longer TLS
+                // deadline, closing the actual transport it still owns.
+                done.send(()).unwrap();
+                let mut bytes = Vec::with_capacity(256);
+                assert_eq!(stalled_reader.read_append(&mut bytes).await.unwrap(), 0);
+                assert!(bytes.is_empty());
+            };
+            let (serving, ()) = async_lattice::join!(server, clients);
+            serving.unwrap();
+        })
+        .unwrap();
+}

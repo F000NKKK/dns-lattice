@@ -224,5 +224,9 @@ where
     }
 }
 
-#[cfg(all(test, feature = "native-transport", target_os = "linux"))]
+#[cfg(all(
+    test,
+    feature = "native-transport",
+    any(target_os = "linux", target_os = "windows", target_os = "macos")
+))]
 mod tests;
