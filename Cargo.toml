@@ -18,7 +18,7 @@ keywords = ["cross-platform","rust","networking","dns","systems"]
 async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "43ce39424d9275c33772ca91965222e12ca60d81", version = "0.1.0" }
 transport-lattice = { git = "https://github.com/F000NKKK/transport-lattice", rev = "6e0a93a50fe07d09a2a1712c9d09a1cc6f4288d7", version = "0.1.0", default-features = false }
 tls-lattice = { git = "https://github.com/F000NKKK/tls-lattice", rev = "9514419cc8e3343ba4682e81b505f48a6075e84c", version = "0.1.0", default-features = false }
-http-lattice = { git = "https://github.com/F000NKKK/http-lattice", rev = "dafb7b6aaee6388bddf730e1d4d585c952fd1d34", version = "0.1.0", default-features = false }
+http-lattice = { git = "https://github.com/F000NKKK/http-lattice", rev = "6416edacf8384f6592c694930e5c08710bc3363b", version = "0.1.0", default-features = false }
 dns-lattice-core = { path = "crates/dns-lattice-core", version = "1.2.0" }
 
 dns-lattice-model = { path = "crates/dns-lattice-model", version = "1.2.0" }
