@@ -28,7 +28,7 @@ readme = "README.md"
 # Requirements are kept identical to the root workspace's
 # [workspace.dependencies] where they share one; update them together.
 [dependencies]
-dns-lattice = { path = "../../crates/dns-lattice", features = ["dot", "doh", "doq"] }
+dns-lattice = { path = "../../crates/dns-lattice", features = ["dot", "doh", "doq", "tls-aws-lc"] }
 # hickory: aws-lc-rs only (never ring), no system-config so resolv.conf and
 # the registry are never read. `webpki-roots` only lets its default
 # TlsConfig compile; the roots actually used are injected by the harness.

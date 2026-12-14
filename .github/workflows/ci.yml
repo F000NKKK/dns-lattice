@@ -91,6 +91,16 @@ jobs:
             exit 1
           fi
 
+      - name: Keep the default DNS test graph free of async-io
+        if: matrix.feature.name == 'no-default-features'
+        shell: bash
+        run: |
+          deps=$(cargo tree -p dns-lattice --no-default-features -e normal,build,dev --prefix none --format '{p}')
+          if printf '%s\n' "$deps" | grep -E '^async-io v'; then
+            echo "async-io must only be pulled in by its explicit compatibility feature"
+            exit 1
+          fi
+
       - name: Verify native transport dependency tree
         if: matrix.feature.name == 'default' || matrix.feature.name == 'no-default-features' || matrix.feature.name == 'native-transport' || matrix.feature.name == 'lattice-transport' || startsWith(matrix.feature.name, 'lattice-tls-') || startsWith(matrix.feature.name, 'lattice-http-')
         shell: bash

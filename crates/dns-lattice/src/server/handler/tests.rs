@@ -65,7 +65,7 @@ fn query() -> Message {
 
 #[test]
 fn stream_preserves_full_answer_udp_truncates_and_invalid_data_is_dropped() {
-    async_io::block_on(async {
+    crate::test_runtime::run(async {
         let handler = handler();
         let data = query().encode().unwrap();
         let stream = handler.handle_stream_message(&data).await.unwrap();
@@ -85,7 +85,7 @@ fn stream_preserves_full_answer_udp_truncates_and_invalid_data_is_dropped() {
 
 #[test]
 fn edns_version_error_is_local_and_preserves_udp_limit() {
-    async_io::block_on(async {
+    crate::test_runtime::run(async {
         let handler = handler().with_edns_udp_payload_size(800);
         let mut query = query();
         let mut edns = Edns::new(700);

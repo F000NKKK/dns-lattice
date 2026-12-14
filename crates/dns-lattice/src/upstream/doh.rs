@@ -1620,7 +1620,7 @@ mod tests {
         assert!(pending.as_mut().poll(&mut cx).is_pending());
         assert_eq!(state.http1_seen.complete(()), Ok(()));
         assert!(pending.as_mut().poll(&mut cx).is_ready());
-        async_io::block_on(state.wait_for_http1());
+        crate::test_runtime::run(state.wait_for_http1());
         assert_eq!(state.http1_seen.complete(()), Err(()));
     }
 

@@ -102,8 +102,8 @@ h3-quinn = { workspace = true, optional = true }
 quinn = { workspace = true, optional = true }
 
 [dev-dependencies]
+async-lattice = { workspace = true, features = ["native"] }
 event-listener = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "test-util"] }
 rcgen = { workspace = true }
-async-io = "2.6"
 ring = "0.17.14"

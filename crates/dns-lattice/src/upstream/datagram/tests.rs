@@ -38,11 +38,8 @@ impl DatagramSocket for Arc<MockSocket> {
 struct Provider(Arc<MockSocket>);
 #[async_trait]
 impl DatagramProvider for Provider {
-    fn sleep(&self, duration: Duration) -> crate::executor::BoxTask {
-        let timer = async_io::Timer::after(duration);
-        Box::pin(async move {
-            timer.await;
-        })
+    fn sleep(&self, _: Duration) -> crate::executor::BoxTask {
+        Box::pin(std::future::pending())
     }
 
     async fn connect(
@@ -118,7 +115,8 @@ fn ignores_wrong_responses_and_falls_back_on_truncation_without_tokio() {
     ]);
     let fallback = Arc::new(Fallback(AtomicUsize::new(0)));
     let response =
-        async_io::block_on(backend(socket.clone(), fallback.clone()).resolve(&query)).unwrap();
+        crate::test_runtime::run(backend(socket.clone(), fallback.clone()).resolve(&query))
+            .unwrap();
     assert!(response.header.qr);
     assert!(!response.header.truncated);
     assert_eq!(fallback.0.load(Ordering::SeqCst), 1);
@@ -140,7 +138,7 @@ fn retries_without_added_edns_on_formerr() {
         .unwrap()
         .extend([rejected.encode().unwrap(), answer.encode().unwrap()]);
     let fallback = Arc::new(Fallback(AtomicUsize::new(0)));
-    let response = async_io::block_on(
+    let response = crate::test_runtime::run(
         backend(socket.clone(), fallback)
             .with_edns_udp_payload_size(1232)
             .resolve(&query),
@@ -155,97 +153,104 @@ fn retries_without_added_edns_on_formerr() {
     assert_eq!(buffers[0], buffers[1]);
 }
 
-struct AsyncIoSocket(async_io::Async<std::net::UdpSocket>);
+#[cfg(feature = "async-io")]
+mod compatibility_loopback {
+    use super::*;
 
-async fn bounded<T>(
-    duration: Duration,
-    operation: impl std::future::Future<Output = std::io::Result<T>>,
-) -> Result<T> {
-    let mut operation = std::pin::pin!(operation);
-    let mut timer = std::pin::pin!(async_io::Timer::after(duration));
-    std::future::poll_fn(|cx| {
-        if let std::task::Poll::Ready(value) = operation.as_mut().poll(cx) {
-            return std::task::Poll::Ready(value.map_err(|err| Error::Transport(err.to_string())));
-        }
-        if timer.as_mut().poll(cx).is_ready() {
-            return std::task::Poll::Ready(Err(Error::Timeout));
-        }
-        std::task::Poll::Pending
-    })
-    .await
-}
+    struct AsyncIoSocket(async_io::Async<std::net::UdpSocket>);
 
-#[async_trait]
-impl DatagramSocket for AsyncIoSocket {
-    async fn send(&self, data: &[u8], timeout: Duration) -> Result<()> {
-        let len = bounded(timeout, self.0.write_with(|socket| socket.send(data))).await?;
-        if len != data.len() {
-            return Err(Error::Transport("short UDP write".into()));
-        }
-        Ok(())
-    }
-    async fn recv(&self, buffer: &mut [u8], deadline: Instant) -> Result<usize> {
-        bounded(
-            deadline.saturating_duration_since(Instant::now()),
-            self.0.read_with(|socket| socket.recv(buffer)),
-        )
+    async fn bounded<T>(
+        duration: Duration,
+        operation: impl std::future::Future<Output = std::io::Result<T>>,
+    ) -> Result<T> {
+        let mut operation = std::pin::pin!(operation);
+        let mut timer = std::pin::pin!(async_io::Timer::after(duration));
+        std::future::poll_fn(|cx| {
+            if let std::task::Poll::Ready(value) = operation.as_mut().poll(cx) {
+                return std::task::Poll::Ready(
+                    value.map_err(|err| Error::Transport(err.to_string())),
+                );
+            }
+            if timer.as_mut().poll(cx).is_ready() {
+                return std::task::Poll::Ready(Err(Error::Timeout));
+            }
+            std::task::Poll::Pending
+        })
         .await
     }
-}
-struct AsyncIoProvider;
-#[async_trait]
-impl DatagramProvider for AsyncIoProvider {
-    fn sleep(&self, duration: Duration) -> crate::executor::BoxTask {
-        let timer = async_io::Timer::after(duration);
-        Box::pin(async move {
-            timer.await;
-        })
+
+    #[async_trait]
+    impl DatagramSocket for AsyncIoSocket {
+        async fn send(&self, data: &[u8], timeout: Duration) -> Result<()> {
+            let len = bounded(timeout, self.0.write_with(|socket| socket.send(data))).await?;
+            if len != data.len() {
+                return Err(Error::Transport("short UDP write".into()));
+            }
+            Ok(())
+        }
+        async fn recv(&self, buffer: &mut [u8], deadline: Instant) -> Result<usize> {
+            bounded(
+                deadline.saturating_duration_since(Instant::now()),
+                self.0.read_with(|socket| socket.recv(buffer)),
+            )
+            .await
+        }
+    }
+    struct AsyncIoProvider;
+    #[async_trait]
+    impl DatagramProvider for AsyncIoProvider {
+        fn sleep(&self, duration: Duration) -> crate::executor::BoxTask {
+            let timer = async_io::Timer::after(duration);
+            Box::pin(async move {
+                timer.await;
+            })
+        }
+
+        async fn connect(
+            &self,
+            local: SocketAddr,
+            server: SocketAddr,
+            _: Duration,
+        ) -> Result<Box<dyn DatagramSocket>> {
+            let socket = std::net::UdpSocket::bind(local)
+                .map_err(|err| Error::Transport(err.to_string()))?;
+            socket
+                .connect(server)
+                .map_err(|err| Error::Transport(err.to_string()))?;
+            Ok(Box::new(AsyncIoSocket(
+                async_io::Async::new(socket).map_err(|err| Error::Transport(err.to_string()))?,
+            )))
+        }
     }
 
-    async fn connect(
-        &self,
-        local: SocketAddr,
-        server: SocketAddr,
-        _: Duration,
-    ) -> Result<Box<dyn DatagramSocket>> {
-        let socket =
-            std::net::UdpSocket::bind(local).map_err(|err| Error::Transport(err.to_string()))?;
-        socket
-            .connect(server)
-            .map_err(|err| Error::Transport(err.to_string()))?;
-        Ok(Box::new(AsyncIoSocket(
-            async_io::Async::new(socket).map_err(|err| Error::Transport(err.to_string()))?,
-        )))
+    #[test]
+    fn exchanges_real_udp_with_async_io_without_tokio() {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let address = server.local_addr().unwrap();
+        let worker = std::thread::spawn(move || {
+            let mut data = [0; 4096];
+            let (length, peer) = server.recv_from(&mut data).unwrap();
+            let mut response = Message::decode(&data[..length]).unwrap();
+            response.header.qr = true;
+            server.send_to(&response.encode().unwrap(), peer).unwrap();
+        });
+        let backend = DatagramBackend::new(
+            UdpBackendConfig {
+                server: address,
+                timeout: Duration::from_secs(1),
+                bind_addr: None,
+            },
+            Arc::new(AsyncIoProvider),
+            Arc::new(Fallback(AtomicUsize::new(0))),
+        );
+        let answer = async_io::block_on(backend.resolve(&query())).unwrap();
+        assert!(answer.header.qr);
+        worker.join().unwrap();
     }
-}
-
-#[test]
-fn exchanges_real_udp_with_async_io_without_tokio() {
-    assert!(tokio::runtime::Handle::try_current().is_err());
-    let server = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    server
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    let address = server.local_addr().unwrap();
-    let worker = std::thread::spawn(move || {
-        let mut data = [0; 4096];
-        let (length, peer) = server.recv_from(&mut data).unwrap();
-        let mut response = Message::decode(&data[..length]).unwrap();
-        response.header.qr = true;
-        server.send_to(&response.encode().unwrap(), peer).unwrap();
-    });
-    let backend = DatagramBackend::new(
-        UdpBackendConfig {
-            server: address,
-            timeout: Duration::from_secs(1),
-            bind_addr: None,
-        },
-        Arc::new(AsyncIoProvider),
-        Arc::new(Fallback(AtomicUsize::new(0))),
-    );
-    let answer = async_io::block_on(backend.resolve(&query())).unwrap();
-    assert!(answer.header.qr);
-    worker.join().unwrap();
 }
 
 #[test]
@@ -312,7 +317,7 @@ fn deadline_cancels_pending_stream_fallback_without_tokio() {
     );
     // The test timer models the deadline firing while the fallback is pending.
     assert!(matches!(
-        async_io::block_on(backend.resolve(&query)),
+        crate::test_runtime::run(backend.resolve(&query)),
         Err(Error::Timeout)
     ));
     assert_eq!(fallback.started.load(Ordering::SeqCst), 1);
@@ -348,7 +353,7 @@ fn zero_udp_budget_does_not_open_socket_or_call_fallback() {
         fallback.clone(),
     );
     assert!(matches!(
-        async_io::block_on(backend.resolve(&query())),
+        crate::test_runtime::run(backend.resolve(&query())),
         Err(Error::Timeout)
     ));
     assert_eq!(fallback.0.load(Ordering::SeqCst), 0);
@@ -389,7 +394,7 @@ fn truncated_reply_releases_connected_udp_handle_before_fallback() {
         Arc::new(Provider(socket.clone())),
         Arc::new(InspectFallback(socket.clone())),
     );
-    let answer = async_io::block_on(backend.resolve(&query)).unwrap();
+    let answer = crate::test_runtime::run(backend.resolve(&query)).unwrap();
     assert!(answer.header.qr);
     assert!(!answer.header.truncated);
 }

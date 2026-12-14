@@ -52,7 +52,7 @@ fn run(status: u16, content_type: Option<&'static str>, body: Vec<u8>) -> Result
         }),
         Duration::from_secs(2),
     );
-    async_io::block_on(backend.resolve(&query()))
+    crate::test_runtime::run(backend.resolve(&query()))
 }
 #[test]
 fn valid_answer_restores_request_id() {
@@ -119,7 +119,7 @@ fn zero_timeout_does_not_call_transport() {
         Duration::ZERO,
     );
     assert!(matches!(
-        async_io::block_on(backend.resolve(&query())),
+        crate::test_runtime::run(backend.resolve(&query())),
         Err(Error::Timeout)
     ));
 }
@@ -172,7 +172,7 @@ fn backend_uses_owned_exchange_when_transport_supports_it() {
 
     let backend = HttpBackend::new(Arc::new(Owned), Duration::from_secs(2));
     assert_eq!(
-        async_io::block_on(backend.resolve(&query()))
+        crate::test_runtime::run(backend.resolve(&query()))
             .unwrap()
             .header
             .id,
@@ -185,16 +185,14 @@ fn outer_deadline_cancels_unresponsive_http_exchange() {
     use async_lattice::executor::{BackgroundTask, BoxTask};
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    struct TimerExecutor;
+    struct TimerExecutor(async_lattice::native::RuntimeHandle);
     impl BackgroundExecutor for TimerExecutor {
         fn spawn(&self, _: BoxTask) -> Box<dyn BackgroundTask> {
             panic!("HTTP backend must not spawn background tasks")
         }
 
         fn sleep(&self, duration: Duration) -> BoxTask {
-            Box::pin(async move {
-                async_io::Timer::after(duration).await;
-            })
+            BackgroundExecutor::sleep(&self.0, duration)
         }
     }
 
@@ -215,14 +213,15 @@ fn outer_deadline_cancels_unresponsive_http_exchange() {
         }
     }
 
+    let mut runtime = async_lattice::native::Runtime::new().unwrap();
     let cancelled = Arc::new(AtomicBool::new(false));
     let backend = HttpBackend::new(
         Arc::new(Pending(Arc::clone(&cancelled))),
         Duration::from_millis(100),
     )
-    .with_executor(Arc::new(TimerExecutor));
+    .with_executor(Arc::new(TimerExecutor(runtime.handle())));
     assert!(matches!(
-        async_io::block_on(backend.resolve(&query())),
+        crate::test_runtime::drive(&mut runtime, backend.resolve(&query())),
         Err(Error::Timeout)
     ));
     assert!(cancelled.load(Ordering::Acquire));

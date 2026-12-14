@@ -167,18 +167,18 @@ fn validates_direct_answer_and_bypasses_shared_cache_without_tokio() {
     )
     .backend(UpstreamGroupId::new("g"), pool)
     .build();
-    let first = async_io::block_on(resolver.resolve(&query)).unwrap();
+    let first = crate::test_runtime::run(resolver.resolve(&query)).unwrap();
     assert!(!first.header.authenticated_data);
     assert_eq!(first.answers.len(), 1);
     assert!(first.answers[0].ttl <= 10);
-    async_io::block_on(resolver.resolve(&query)).unwrap();
+    crate::test_runtime::run(resolver.resolve(&query)).unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(resolver.cache_stats().entries(), 0);
     assert_eq!(*seen.lock().unwrap(), [(true, true), (true, true)]);
     let mut wants_ad = query.clone();
     wants_ad.header.authenticated_data = true;
     assert!(
-        async_io::block_on(resolver.resolve(&wants_ad))
+        crate::test_runtime::run(resolver.resolve(&wants_ad))
             .unwrap()
             .header
             .authenticated_data
@@ -187,35 +187,35 @@ fn validates_direct_answer_and_bypasses_shared_cache_without_tokio() {
     let mut edns = Edns::new(1232);
     edns.set_dnssec_ok(true);
     wants_dnssec.set_edns(Some(edns));
-    let signed_answer = async_io::block_on(resolver.resolve(&wants_dnssec)).unwrap();
+    let signed_answer = crate::test_runtime::run(resolver.resolve(&wants_dnssec)).unwrap();
     assert!(signed_answer.header.authenticated_data);
     assert_eq!(signed_answer.answers.len(), 2);
     let before = calls.load(Ordering::SeqCst);
-    async_io::block_on(cached_resolver.resolve(&query)).unwrap();
+    crate::test_runtime::run(cached_resolver.resolve(&query)).unwrap();
     let mut cached_query = query.clone();
     cached_query.header.id = 42;
     cached_query.header.authenticated_data = true;
-    let hit = async_io::block_on(cached_resolver.resolve(&cached_query)).unwrap();
+    let hit = crate::test_runtime::run(cached_resolver.resolve(&cached_query)).unwrap();
     assert_eq!(hit.header.id, 42);
     assert!(hit.header.authenticated_data);
     assert!(hit.answers[0].ttl <= 10);
     assert_eq!(calls.load(Ordering::SeqCst), before + 1);
     cache_clock.0.store(9, Ordering::SeqCst);
-    async_io::block_on(cached_resolver.resolve(&query)).unwrap();
+    crate::test_runtime::run(cached_resolver.resolve(&query)).unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), before + 2);
     cache_clock.0.store(21, Ordering::SeqCst);
     assert!(matches!(
-        async_io::block_on(cached_resolver.resolve(&query)),
+        crate::test_runtime::run(cached_resolver.resolve(&query)),
         Err(Error::Dnssec(_))
     ));
     tamper.store(true, Ordering::SeqCst);
     assert!(matches!(
-        async_io::block_on(resolver.resolve(&query)),
+        crate::test_runtime::run(resolver.resolve(&query)),
         Err(Error::Dnssec(_))
     ));
     let mut unchecked = query.clone();
     unchecked.header.checking_disabled = true;
-    let unchecked = async_io::block_on(resolver.resolve(&unchecked)).unwrap();
+    let unchecked = crate::test_runtime::run(resolver.resolve(&unchecked)).unwrap();
     assert!(!unchecked.header.authenticated_data);
     assert!(unchecked.header.checking_disabled);
 }

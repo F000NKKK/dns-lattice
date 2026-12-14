@@ -426,3 +426,6 @@ mod facade_path_tests {
         let _: Option<core::Result<()>> = None;
     }
 }
+
+#[cfg(test)]
+mod test_runtime;

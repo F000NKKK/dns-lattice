@@ -17,8 +17,11 @@ roadmap records the current release scope and its high-level status.
   executor; caller-driven UDP and TCP backends are available, with optional
   sequential TCP connection reuse, an optional `async-io` provider and
   `futures-rustls` TLS over caller-provided streams.
-  Existing network backends and listeners are gated by the default
-  `tokio-runtime` feature; the new UDP/TCP/TLS path builds without Tokio.
+  The legacy Tokio backends and listeners are opt-in. The native
+  UDP/TCP/TLS path has no Tokio or async-io production dependency.
+  Ordinary executor, deadline, and resolver tests use Async Lattice;
+  the default test graph no longer contains async-io. The Tokio
+  fixtures and opt-in compatibility transports remain to be migrated.
 - **TLS provider selection (active):** `tls-ring` selects ring without
   AWS-LC when default features are disabled. Cross-platform validation of
   both providers remains in progress.

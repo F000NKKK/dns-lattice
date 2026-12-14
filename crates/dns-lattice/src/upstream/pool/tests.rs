@@ -16,9 +16,12 @@ fn connect_signal_wakes_followers_without_a_tokio_runtime() {
     drop(first);
     publisher.0.publish(Err(Error::NoRoute));
     drop(publisher);
-    assert!(matches!(async_io::block_on(second), Err(Error::NoRoute)));
     assert!(matches!(
-        async_io::block_on(signal.wait()),
+        crate::test_runtime::run(second),
+        Err(Error::NoRoute)
+    ));
+    assert!(matches!(
+        crate::test_runtime::run(signal.wait()),
         Err(Error::NoRoute)
     ));
 }
@@ -35,7 +38,7 @@ fn dropping_connect_publisher_wakes_waiters_with_abandoned_error() {
     assert!(matches!(wait.as_mut().poll(&mut context), Poll::Pending));
     drop(publisher);
     assert!(
-        matches!(async_io::block_on(wait), Err(Error::Transport(message)) if message.contains("abandoned"))
+        matches!(crate::test_runtime::run(wait), Err(Error::Transport(message)) if message.contains("abandoned"))
     );
 }
 

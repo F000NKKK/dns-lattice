@@ -2213,8 +2213,8 @@ mod tests {
             .backend(UpstreamGroupId::new("g"), pool)
             .cache(CacheConfig::disabled())
             .build();
-        async_io::block_on(resolver.resolve(&query_for("example.com"))).unwrap();
-        async_io::block_on(resolver.resolve(&query_for("example.net"))).unwrap();
+        crate::test_runtime::run(resolver.resolve(&query_for("example.com"))).unwrap();
+        crate::test_runtime::run(resolver.resolve(&query_for("example.net"))).unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 

@@ -153,7 +153,7 @@ mod tests {
             .with_backend(backend(3, &calls, None));
         let query = Message::decode(&[0; 12]).unwrap();
         for _ in 0..3 {
-            async_io::block_on(pool.resolve(&query)).unwrap();
+            crate::test_runtime::run(pool.resolve(&query)).unwrap();
         }
         assert_eq!(*calls.lock().unwrap(), [1, 2, 2, 3]);
         assert_eq!(pool.len(), 3);
@@ -166,7 +166,7 @@ mod tests {
         let pool = NameServerPool::new(backend(1, &calls, Some(Error::NoRoute)))
             .with_backend(backend(2, &calls, None));
         assert_eq!(
-            async_io::block_on(pool.resolve(&Message::decode(&[0; 12]).unwrap())),
+            crate::test_runtime::run(pool.resolve(&Message::decode(&[0; 12]).unwrap())),
             Err(Error::NoRoute)
         );
         assert_eq!(*calls.lock().unwrap(), [1]);
@@ -184,7 +184,7 @@ mod tests {
         let pool = NameServerPool::new(backend(1, &calls, None))
             .with_backend(backend(2, &calls, Some(Error::Timeout)))
             .with_balancer(Last);
-        async_io::block_on(pool.resolve(&Message::decode(&[0; 12]).unwrap())).unwrap();
+        crate::test_runtime::run(pool.resolve(&Message::decode(&[0; 12]).unwrap())).unwrap();
         assert_eq!(*calls.lock().unwrap(), [2, 1]);
     }
 
@@ -218,7 +218,7 @@ mod tests {
         let pool = NameServerPool::new(backend(1, &calls, Some(Error::Timeout)))
             .with_backend(backend(2, &calls, Some(Error::Transport("offline".into()))));
         assert_eq!(
-            async_io::block_on(pool.resolve(&Message::decode(&[0; 12]).unwrap())),
+            crate::test_runtime::run(pool.resolve(&Message::decode(&[0; 12]).unwrap())),
             Err(Error::Transport("offline".into()))
         );
         assert_eq!(*calls.lock().unwrap(), [1, 2]);

@@ -1,83 +1,37 @@
 use super::*;
+use crate::test_runtime::drive;
 use crate::{
     cache::{CacheConfig, Prefetch},
     engine::{FakeClock, Resolver},
     upstream::UpstreamBackend,
 };
+use async_lattice::{native::Runtime, runtime::oneshot};
 use async_trait::async_trait;
 use dns_lattice_core::Result;
 use dns_lattice_model::{
     Class, Header, Message, Name, Opcode, Question, RData, Rcode, RecordType, ResourceRecord,
     SplitDnsPolicy, UpstreamGroupId,
 };
-use event_listener::Event;
 use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-    mpsc,
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
 };
-
-struct State {
-    cancelled: AtomicBool,
-    finished: AtomicBool,
-    wake: Event,
-}
-struct ThreadTask(Arc<State>);
-impl BackgroundTask for ThreadTask {
-    fn is_finished(&self) -> bool {
-        self.0.finished.load(Ordering::Acquire)
-    }
-    fn cancel(&self) {
-        self.0.cancelled.store(true, Ordering::Release);
-        self.0.wake.notify(usize::MAX);
-    }
-}
-struct ThreadExecutor;
-impl BackgroundExecutor for ThreadExecutor {
-    fn spawn(&self, mut task: BoxTask) -> Box<dyn BackgroundTask> {
-        let state = Arc::new(State {
-            cancelled: AtomicBool::new(false),
-            finished: AtomicBool::new(false),
-            wake: Event::new(),
-        });
-        let worker = Arc::clone(&state);
-        std::thread::spawn(move || {
-            async_io::block_on(async {
-                let mut listener = std::pin::pin!(worker.wake.listen());
-                std::future::poll_fn(|cx| {
-                    if worker.cancelled.load(Ordering::Acquire) {
-                        return Poll::Ready(());
-                    }
-                    if task.as_mut().poll(cx).is_ready() {
-                        return Poll::Ready(());
-                    }
-                    if listener.as_mut().poll(cx).is_ready() {
-                        return Poll::Ready(());
-                    }
-                    Poll::Pending
-                })
-                .await;
-            });
-            worker.finished.store(true, Ordering::Release);
-        });
-        Box::new(ThreadTask(state))
-    }
-    fn sleep(&self, duration: Duration) -> BoxTask {
-        Box::pin(async move {
-            async_io::Timer::after(duration).await;
-        })
-    }
-}
 
 struct Backend {
     calls: Arc<AtomicUsize>,
-    updated: mpsc::Sender<()>,
+    updated: Mutex<Option<oneshot::Sender<()>>>,
 }
 #[async_trait]
 impl UpstreamBackend for Backend {
     async fn resolve(&self, query: &Message) -> Result<Message> {
         if self.calls.fetch_add(1, Ordering::SeqCst) > 0 {
-            self.updated.send(()).unwrap();
+            self.updated
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap()
+                .send(())
+                .unwrap();
         }
         let mut result = query.clone();
         result.header.qr = true;
@@ -93,24 +47,25 @@ impl UpstreamBackend for Backend {
 }
 
 #[test]
-fn resolver_prefetch_runs_with_non_tokio_executor() {
+fn resolver_prefetch_runs_with_native_executor() {
     assert!(tokio::runtime::Handle::try_current().is_err());
     let clock = FakeClock::new();
     let calls = Arc::new(AtomicUsize::new(0));
-    let (updated, received) = mpsc::channel();
+    let mut runtime = Runtime::new().unwrap();
+    let (updated, received) = oneshot::channel();
     let resolver = Resolver::builder(
         SplitDnsPolicy::builder()
             .default_group(UpstreamGroupId::new("g"))
             .build(),
     )
     .clock(clock.clone())
-    .executor(Arc::new(ThreadExecutor))
+    .executor(Arc::new(runtime.handle()))
     .cache(CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(1).threshold_percent(10))))
     .backend(
         UpstreamGroupId::new("g"),
         Backend {
             calls: calls.clone(),
-            updated,
+            updated: Mutex::new(Some(updated)),
         },
     )
     .build();
@@ -137,47 +92,53 @@ fn resolver_prefetch_runs_with_non_tokio_executor() {
         authorities: vec![],
         additionals: vec![],
     };
-    async_io::block_on(resolver.resolve(&query)).unwrap();
-    clock.advance(Duration::from_secs(95));
-    async_io::block_on(resolver.resolve(&query)).unwrap();
-    received
-        .recv_timeout(Duration::from_secs(2))
-        .expect("background refresh runs");
+    drive(&mut runtime, async {
+        resolver.resolve(&query).await.unwrap();
+        clock.advance(Duration::from_secs(95));
+        resolver.resolve(&query).await.unwrap();
+        received.await.expect("background refresh runs");
+    });
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 #[test]
-fn non_tokio_timer_and_task_cancellation_work() {
-    struct SignalDrop(mpsc::Sender<()>);
+fn native_timer_and_task_cancellation_work() {
+    struct SignalDrop(Option<oneshot::Sender<()>>);
     impl Drop for SignalDrop {
         fn drop(&mut self) {
-            self.0.send(()).unwrap();
+            self.0.take().unwrap().send(()).unwrap();
         }
     }
-    let executor = ThreadExecutor;
-    let (started, started_rx) = mpsc::channel();
-    let (dropped, dropped_rx) = mpsc::channel();
+    let mut runtime = Runtime::new().unwrap();
+    let executor = runtime.handle();
+    let (started, started_rx) = oneshot::channel();
+    let (dropped, dropped_rx) = oneshot::channel();
     let mut tasks = TaskSet::default();
     tasks.spawn(
         &executor,
         Box::pin(async move {
-            let _guard = SignalDrop(dropped);
+            let _guard = SignalDrop(Some(dropped));
             started.send(()).unwrap();
             std::future::pending::<()>().await;
         }),
     );
-    started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    drive(&mut runtime, started_rx).unwrap();
     drop(tasks);
-    dropped_rx
-        .recv_timeout(Duration::from_secs(2))
-        .expect("task cancelled");
-    let result = async_io::block_on(timeout(
-        &executor,
-        Duration::from_millis(10),
-        std::future::pending::<()>(),
-    ));
+    drive(&mut runtime, dropped_rx).expect("task cancelled");
+    assert_eq!(runtime.task_count(), 0);
+    let result = drive(
+        &mut runtime,
+        timeout(
+            &executor,
+            Duration::from_millis(10),
+            std::future::pending::<()>(),
+        ),
+    );
     assert_eq!(result, Err(Elapsed));
-    let ready = async_io::block_on(timeout(&executor, Duration::from_secs(1), async { 7 }));
+    let ready = drive(
+        &mut runtime,
+        timeout(&executor, Duration::from_secs(1), async { 7 }),
+    );
     assert_eq!(ready, Ok(7));
 }
 
@@ -185,7 +146,8 @@ fn non_tokio_timer_and_task_cancellation_work() {
 fn shared_runtime_types_have_identical_identity() {
     fn accepts_shared(_: &dyn async_lattice::executor::BackgroundExecutor) {}
     fn accepts_dns(_: &dyn BackgroundExecutor) {}
-    let executor = ThreadExecutor;
+    let runtime = Runtime::new().unwrap();
+    let executor = runtime.handle();
     accepts_shared(&executor);
     accepts_dns(&executor);
 

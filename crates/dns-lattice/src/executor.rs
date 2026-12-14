@@ -21,9 +21,6 @@ pub(crate) use async_lattice::executor::TaskSet;
 pub use async_lattice::executor::{BackgroundExecutor, BackgroundTask, BoxTask, TaskSpawner};
 
 #[cfg(test)]
-use std::task::Poll;
-
-#[cfg(test)]
 use TimeoutError::Elapsed;
 use async_lattice::runtime::timer::TimeoutError;
 
