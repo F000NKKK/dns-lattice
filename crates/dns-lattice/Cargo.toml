@@ -17,7 +17,7 @@ linux = ["async-lattice/linux", "transport-lattice?/linux", "tls-lattice?/linux"
 windows = ["async-lattice/windows", "transport-lattice?/windows", "tls-lattice?/windows", "http-lattice?/windows"]
 macos = ["async-lattice/macos", "transport-lattice?/macos", "tls-lattice?/macos", "http-lattice?/macos"]
 default = []
-tokio-runtime = ["dep:tokio", "dep:async-channel", "dep:futures-channel"]
+tokio-runtime = ["dep:tokio"]
 # DNSSEC helper selection: SHA-256/SHA-384 DS digests and the ring
 # signature backend, available without enabling validation.
 dnssec-sha2 = ["dns-lattice-model/dnssec-sha2"]
@@ -75,9 +75,7 @@ dns-lattice-async.workspace = true
 dns-lattice-core = { workspace = true }
 dns-lattice-model = { workspace = true }
 async-trait = { workspace = true }
-async-channel = { workspace = true, optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-futures-channel = { workspace = true, optional = true }
 async-io = { version = "2.6", optional = true }
 futures-lite = { version = "2.6", optional = true }
 futures-rustls = { version = "0.26", default-features = false, features = ["tls12"], optional = true }
