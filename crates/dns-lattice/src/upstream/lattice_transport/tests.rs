@@ -137,6 +137,55 @@ fn expired_connect_budget_does_not_open_a_socket() {
 }
 
 #[test]
+fn native_udp_accepts_valid_answers_after_short_id_and_header_datagrams() {
+    use transport_lattice::platform::{UdpBind, UdpSocket};
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(runtime.handle());
+    let timeout = Duration::from_secs(5);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let udp = UdpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let backend = DatagramBackend::with_transport(
+                UdpBackendConfig {
+                    server: udp.local_addr().unwrap(),
+                    timeout,
+                    bind_addr: None,
+                },
+                PoolConfig::new().max_connections(1),
+                provider,
+                clock,
+            )
+            .unwrap();
+            let server = async {
+                for len in [1, 11] {
+                    let mut buffer = [0; 512];
+                    let packet = udp.recv_from(&mut buffer).await.unwrap();
+                    let mut reply = Message::decode(&buffer[..packet.len]).unwrap();
+                    reply.header.qr = true;
+                    let wire = reply.encode().unwrap();
+                    udp.send_to(&wire[..len], packet.peer).await.unwrap();
+                    udp.send_to(&wire, packet.peer).await.unwrap();
+                }
+            };
+            let client = async {
+                for id in [42, 43] {
+                    let request = query(id, "example.com");
+                    let mut expected = request.clone();
+                    expected.header.qr = true;
+                    assert_eq!(backend.resolve(&request).await.unwrap(), expected);
+                }
+            };
+            async_lattice::join!(server, client);
+        })
+        .unwrap();
+    runtime.shutdown();
+}
+
+#[test]
 fn native_udp_retries_without_edns_then_falls_back_to_native_tcp() {
     native_truncated_udp_fallback(false);
 }

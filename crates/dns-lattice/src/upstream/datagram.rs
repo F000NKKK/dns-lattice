@@ -56,6 +56,26 @@ pub trait DatagramProvider: Send + Sync {
     ) -> Result<Box<dyn DatagramSocket>>;
 }
 
+fn decode_candidate(
+    sent: &Message,
+    data: &[u8],
+    decode: impl FnOnce(&[u8]) -> Result<Message>,
+) -> Option<Message> {
+    // Only reject here: a matching wire header is not a validated answer.
+    // The full decoder and question validation still own acceptance.
+    const DNS_HEADER_LEN: usize = 12;
+    if data.len() < DNS_HEADER_LEN
+        || data[..2] != sent.header.id.to_be_bytes()
+        || data[2] & 0x80 == 0
+        || usize::from(u16::from_be_bytes([data[4], data[5]])) != sent.questions.len()
+    {
+        return None;
+    }
+    let response = decode(data).ok()?;
+    validate_response(sent, &response, IdCheck::Match).ok()?;
+    Some(response)
+}
+
 /// Runtime-independent UDP DNS backend with an application-provided driver.
 ///
 /// Truncated responses are sent to `fallback`, which must address the same
@@ -114,10 +134,7 @@ impl DatagramBackend {
             let data = buffer.get(..len).ok_or_else(|| {
                 Error::Transport("datagram driver returned an invalid length".into())
             })?;
-            let Ok(response) = Message::decode(data) else {
-                continue;
-            };
-            if validate_response(sent, &response, IdCheck::Match).is_ok() {
+            if let Some(response) = decode_candidate(sent, data, Message::decode) {
                 return Ok(response);
             }
         }

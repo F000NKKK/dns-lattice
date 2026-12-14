@@ -436,3 +436,37 @@ fn truncated_tcp_fallback_is_not_reported_as_a_success_or_retried() {
     assert_eq!(socket.sent.lock().unwrap().len(), 1);
     assert_eq!(fallback.0.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn rejects_impossible_udp_candidates_without_calling_the_dns_decoder() {
+    let sent = query();
+    let mut reply = sent.clone();
+    reply.header.qr = true;
+
+    let good = reply.encode().unwrap();
+    let mut wrong_id = reply.clone();
+    wrong_id.header.id ^= 1;
+    let mut wrong_count = reply.clone();
+    wrong_count.questions.clear();
+
+    for bytes in [
+        good[..11].to_vec(),
+        wrong_id.encode().unwrap(),
+        sent.encode().unwrap(),
+        wrong_count.encode().unwrap(),
+    ] {
+        assert!(decode_candidate(&sent, &bytes, |_| panic!("called full DNS decoder")).is_none());
+    }
+
+    let mut wrong_question = reply;
+    wrong_question.questions[0].name = Name::from_ascii("example.org").unwrap();
+    let calls = std::cell::Cell::new(0);
+    for (wire, accepted) in [(wrong_question.encode().unwrap(), false), (good, true)] {
+        let got = decode_candidate(&sent, &wire, |data| {
+            calls.set(calls.get() + 1);
+            Message::decode(data)
+        });
+        assert_eq!(got.is_some(), accepted);
+    }
+    assert_eq!(calls.get(), 2);
+}

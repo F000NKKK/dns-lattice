@@ -13,7 +13,7 @@ gate.
 | UDP upstream and listener, EDNS limits and TCP fallback | Async + Transport Lattice | Preserve EDNS fallback, extended response codes, peer/ID/question checks and listener lifecycle. Verify each on Linux, Windows and macOS. |
 | TCP upstream and listener | Native framing and pipelined pool | Verify out-of-order replies, queue/connection limits, cancellation and reuse from the same public resolver and server entry points. |
 | DoT upstream and listener | TLS Lattice client/server and bounded sessions | Verify certificate failures, deadlines, pool reuse, concurrent handshakes and separate Ring/AWS-LC profiles. |
-| DoH over HTTP/1.1 upstream and listener | Native HTTP Lattice GET and POST client; native listener not yet equivalent | Add a native listener for both methods. Check HTTP and DNS response semantics, reuse and deadlines. |
+| DoH over HTTP/1.1 upstream and listener | Native HTTP Lattice GET and POST client; HTTP Lattice currently exposes no HTTP/1.1 server API | Add a server codec in HTTP Lattice, then a DNS listener for both methods. Check HTTP and DNS response semantics, reuse and deadlines. |
 | DoH over HTTP/2 upstream and listener | No complete native DNS client/listener pair | Use HTTP Lattice HTTP/2 and ALPN; prove multiplexing, bounded stream/body handling and cancellation with GET/POST on every OS. |
 | DoH over HTTP/3 and DoQ, upstream and listener | Native QUIC primitives are not a complete transport | Use QUIC Lattice for connection/stream I/O, authentication and loss recovery; preserve HTTP/3 and DoQ framing, session behavior and shutdown. |
 | Integrated inbound server | Native listener components exist | Run 1.2 lifecycle and shared-resolver scenarios with simultaneous listeners, admission limits, shutdown, timeout and failures. |
@@ -44,7 +44,7 @@ Initial test mapping (Hickory 0.26.4; partial matches remain open):
 |---|---|
 | `hickory-resolver/src/name_server_pool.rs::test_truncated_udp_then_tcp_no_infinite_retry` | `both_native_lattice_and_hickory_fall_back_to_tcp_on_udp_truncation` covers the positive case; `native_udp_then_truncated_tcp_does_not_retry_the_query` covers the failed fallback over real loopback sockets. |
 | `hickory-resolver/src/name_server_pool.rs::test_truncated_tcp_only_no_infinite_retry` | `native_tcp_rejects_truncation_without_retrying_the_connection` verifies one connection and a transport error for the incomplete answer. |
-| `hickory-net/src/udp/udp_client_stream.rs::test_ignore_invalid_message_truncated_id` and `test_ignore_invalid_message_truncated_header` | `ignores_wrong_responses_and_falls_back_on_truncation_without_tokio` exercises the parser rejection class. Exact truncated-ID and header fixtures on the native socket still need separate tests. |
+| `hickory-net/src/udp/udp_client_stream.rs::test_ignore_invalid_message_truncated_id` and `test_ignore_invalid_message_truncated_header` | `native_udp_accepts_valid_answers_after_short_id_and_header_datagrams` verifies recovery on a real native socket after a one-byte ID or an 11-byte header. `rejects_impossible_udp_candidates_without_calling_the_dns_decoder` separately proves the fast rejection does not replace full question validation. |
 
 DNSSEC must cover trust anchors and key discovery, validated positive and
 negative results, secure/insecure/bogus classification, and cache integration.
