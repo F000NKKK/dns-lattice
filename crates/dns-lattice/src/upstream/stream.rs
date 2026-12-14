@@ -83,7 +83,7 @@ use super::multiplex::set_wire_id;
 #[cfg(test)]
 use super::multiplex::{Connection, run_writer};
 use super::pool::{PoolConfig, PoolStats};
-use super::{PipelinedStreamBackend, SplitStreamProvider};
+use super::{DirectStreamDriver, OpenedStream, PipelinedStreamBackend, SplitStreamProvider};
 
 mod io_adapter;
 use io_adapter::{Reader, Writer};
@@ -105,9 +105,11 @@ impl<O: StreamOpen> SplitStreamProvider for LegacyOpen<O> {
     type Reader = Reader<tokio::io::ReadHalf<O::Stream>>;
     type Writer = Writer<tokio::io::WriteHalf<O::Stream>>;
 
-    async fn open(&self) -> Result<(Self::Reader, Self::Writer)> {
+    type Driver = DirectStreamDriver;
+
+    async fn open(&self) -> Result<OpenedStream<Self::Reader, Self::Writer, Self::Driver>> {
         let (reader, writer) = tokio::io::split(self.0.open().await?);
-        Ok((Reader(reader), Writer(writer)))
+        Ok(OpenedStream::direct(Reader(reader), Writer(writer)))
     }
 }
 

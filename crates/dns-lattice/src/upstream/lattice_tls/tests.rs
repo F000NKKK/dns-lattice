@@ -277,7 +277,8 @@ fn native_dot_pipeline_delivers_reordered_responses_on_one_session() {
                 let mut second = query();
                 second.header.id = 42;
                 second.questions[0].name = Name::from_ascii("other.example").unwrap();
-                let (a, b) = async_lattice::join!(backend.resolve(&first), backend.resolve(&second));
+                let (a, b) =
+                    async_lattice::join!(backend.resolve(&first), backend.resolve(&second));
                 validate_response(&first, &a.unwrap(), IdCheck::Match).unwrap();
                 validate_response(&second, &b.unwrap(), IdCheck::Match).unwrap();
                 assert_eq!(backend.stats().connections_opened(), 1);

@@ -154,7 +154,10 @@ impl<O: SplitStreamProvider, R: StreamRuntime> Connector for StreamConnector<O, 
         !conn.core.shared.is_dead()
             && !conn.reader.is_finished()
             && !conn.writer.is_finished()
-            && conn.driver.as_ref().is_none_or(|driver| !driver.is_finished())
+            && conn
+                .driver
+                .as_ref()
+                .is_none_or(|driver| !driver.is_finished())
     }
 
     fn close(&self, conn: &Self::Conn) {

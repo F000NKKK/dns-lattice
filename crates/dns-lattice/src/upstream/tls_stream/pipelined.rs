@@ -78,6 +78,9 @@ impl SplitStreamProvider for PipelinedTlsProvider {
     async fn open(&self) -> Result<OpenedStream<Self::Reader, Self::Writer, Self::Driver>> {
         let tls = self.tls.open_tls(self.server, self.connect_timeout).await?;
         let (reader, writer) = futures_io::split(tls);
-        Ok(OpenedStream::direct(TlsReadHalf(reader), TlsWriteHalf(writer)))
+        Ok(OpenedStream::direct(
+            TlsReadHalf(reader),
+            TlsWriteHalf(writer),
+        ))
     }
 }
