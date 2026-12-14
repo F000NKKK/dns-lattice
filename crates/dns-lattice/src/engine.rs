@@ -2308,7 +2308,6 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use dns_lattice_model::{RData, ResourceRecord};
-    use tokio::sync::Notify;
 
     use crate::hooks::{RouteDecision, RouteHook, RouteHookError, RouteRequest};
     use crate::observability::{ObservabilitySink, ObserveEvent};
@@ -2422,7 +2421,7 @@ mod tests {
     }
 
     struct PendingHook {
-        entered: Arc<Notify>,
+        entered: Arc<AtomicBool>,
         dropped: Arc<AtomicBool>,
     }
 
@@ -2441,7 +2440,7 @@ mod tests {
             _request: RouteRequest<'_>,
         ) -> std::result::Result<RouteDecision, RouteHookError> {
             let _drop_signal = DropSignal(self.dropped.clone());
-            self.entered.notify_waiters();
+            self.entered.store(true, Ordering::SeqCst);
             std::future::pending().await
         }
     }
@@ -2987,136 +2986,58 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn hook_use_overrides_the_static_group() {
-        let hook_calls = Arc::new(AtomicUsize::new(0));
-        let static_calls = Arc::new(AtomicUsize::new(0));
-        let selected_calls = Arc::new(AtomicUsize::new(0));
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("static"))
-                .build(),
-        )
-        .backend(
-            UpstreamGroupId::new("static"),
-            CountingBackend {
-                answer: answer_tagged(1),
-                calls: static_calls.clone(),
-            },
-        )
-        .backend(
-            UpstreamGroupId::new("selected"),
-            CountingBackend {
-                answer: answer_tagged(2),
-                calls: selected_calls.clone(),
-            },
-        )
-        .route_hook(FixedHook {
-            decision: Ok(RouteDecision::Use(UpstreamGroupId::new("selected"))),
-            calls: hook_calls.clone(),
-        })
-        .build();
-
-        let answer = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(answer.header.id, 2);
-        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(static_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(selected_calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn hook_abstain_uses_the_static_group() {
-        let backend_calls = Arc::new(AtomicUsize::new(0));
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("static"))
-                .build(),
-        )
-        .backend(
-            UpstreamGroupId::new("static"),
-            CountingBackend {
-                answer: answer_tagged(3),
-                calls: backend_calls.clone(),
-            },
-        )
-        .route_hook(FixedHook {
-            decision: Ok(RouteDecision::Abstain),
-            calls: Arc::new(AtomicUsize::new(0)),
-        })
-        .build();
-
-        assert_eq!(
-            resolver
-                .resolve(&query_for("example.com"))
-                .await
-                .unwrap()
-                .header
-                .id,
-            3
-        );
-        assert_eq!(backend_calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn hook_observes_static_candidate_and_can_supply_a_route_without_one() {
-        let static_groups = Arc::new(Mutex::new(Vec::new()));
-        let static_resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("static"))
-                .build(),
-        )
-        .backend(
-            UpstreamGroupId::new("static"),
-            fixed_backend(answer_tagged(30)),
-        )
-        .route_hook(RecordingHook {
-            decision: RouteDecision::Abstain,
-            static_groups: static_groups.clone(),
-        })
-        .build();
-        assert_eq!(
-            static_resolver
-                .resolve(&query_for("static.example"))
-                .await
-                .unwrap()
-                .header
-                .id,
-            30
-        );
-
-        let dynamic_resolver = Resolver::builder(SplitDnsPolicy::builder().build())
-            .backend(
-                UpstreamGroupId::new("dynamic"),
-                fixed_backend(answer_tagged(31)),
+    #[test]
+    fn hook_use_overrides_the_static_group() {
+        crate::test_runtime::run(async {
+            let hook_calls = Arc::new(AtomicUsize::new(0));
+            let static_calls = Arc::new(AtomicUsize::new(0));
+            let selected_calls = Arc::new(AtomicUsize::new(0));
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("static"))
+                    .build(),
             )
-            .route_hook(RecordingHook {
-                decision: RouteDecision::Use(UpstreamGroupId::new("dynamic")),
-                static_groups: static_groups.clone(),
+            .backend(
+                UpstreamGroupId::new("static"),
+                CountingBackend {
+                    answer: answer_tagged(1),
+                    calls: static_calls.clone(),
+                },
+            )
+            .backend(
+                UpstreamGroupId::new("selected"),
+                CountingBackend {
+                    answer: answer_tagged(2),
+                    calls: selected_calls.clone(),
+                },
+            )
+            .route_hook(FixedHook {
+                decision: Ok(RouteDecision::Use(UpstreamGroupId::new("selected"))),
+                calls: hook_calls.clone(),
             })
             .build();
-        assert_eq!(
-            dynamic_resolver
-                .resolve(&query_for("dynamic.example"))
-                .await
-                .unwrap()
-                .header
-                .id,
-            31
-        );
-        assert_eq!(
-            *static_groups.lock().unwrap(),
-            vec![Some(UpstreamGroupId::new("static")), None]
-        );
+
+            let answer = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(answer.header.id, 2);
+            assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(static_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(selected_calls.load(Ordering::SeqCst), 1);
+        });
     }
 
-    #[tokio::test]
-    async fn hook_abstain_without_static_route_returns_no_route() {
-        let backend_calls = Arc::new(AtomicUsize::new(0));
-        let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
+    #[test]
+    fn hook_abstain_uses_the_static_group() {
+        crate::test_runtime::run(async {
+            let backend_calls = Arc::new(AtomicUsize::new(0));
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("static"))
+                    .build(),
+            )
             .backend(
-                UpstreamGroupId::new("unused"),
+                UpstreamGroupId::new("static"),
                 CountingBackend {
-                    answer: answer_tagged(4),
+                    answer: answer_tagged(3),
                     calls: backend_calls.clone(),
                 },
             )
@@ -3126,18 +3047,148 @@ mod tests {
             })
             .build();
 
-        assert_eq!(
-            resolver.resolve(&query_for("example.com")).await,
-            Err(Error::NoRoute)
-        );
-        assert_eq!(backend_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                resolver
+                    .resolve(&query_for("example.com"))
+                    .await
+                    .unwrap()
+                    .header
+                    .id,
+                3
+            );
+            assert_eq!(backend_calls.load(Ordering::SeqCst), 1);
+        });
     }
 
-    #[tokio::test]
-    async fn hook_selected_unknown_or_empty_group_returns_no_route_without_fallback() {
-        for group in ["unknown", "empty"] {
-            let static_calls = Arc::new(AtomicUsize::new(0));
-            let builder = Resolver::builder(
+    #[test]
+    fn hook_observes_static_candidate_and_can_supply_a_route_without_one() {
+        crate::test_runtime::run(async {
+            let static_groups = Arc::new(Mutex::new(Vec::new()));
+            let static_resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("static"))
+                    .build(),
+            )
+            .backend(
+                UpstreamGroupId::new("static"),
+                fixed_backend(answer_tagged(30)),
+            )
+            .route_hook(RecordingHook {
+                decision: RouteDecision::Abstain,
+                static_groups: static_groups.clone(),
+            })
+            .build();
+            assert_eq!(
+                static_resolver
+                    .resolve(&query_for("static.example"))
+                    .await
+                    .unwrap()
+                    .header
+                    .id,
+                30
+            );
+
+            let dynamic_resolver = Resolver::builder(SplitDnsPolicy::builder().build())
+                .backend(
+                    UpstreamGroupId::new("dynamic"),
+                    fixed_backend(answer_tagged(31)),
+                )
+                .route_hook(RecordingHook {
+                    decision: RouteDecision::Use(UpstreamGroupId::new("dynamic")),
+                    static_groups: static_groups.clone(),
+                })
+                .build();
+            assert_eq!(
+                dynamic_resolver
+                    .resolve(&query_for("dynamic.example"))
+                    .await
+                    .unwrap()
+                    .header
+                    .id,
+                31
+            );
+            assert_eq!(
+                *static_groups.lock().unwrap(),
+                vec![Some(UpstreamGroupId::new("static")), None]
+            );
+        });
+    }
+
+    #[test]
+    fn hook_abstain_without_static_route_returns_no_route() {
+        crate::test_runtime::run(async {
+            let backend_calls = Arc::new(AtomicUsize::new(0));
+            let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
+                .backend(
+                    UpstreamGroupId::new("unused"),
+                    CountingBackend {
+                        answer: answer_tagged(4),
+                        calls: backend_calls.clone(),
+                    },
+                )
+                .route_hook(FixedHook {
+                    decision: Ok(RouteDecision::Abstain),
+                    calls: Arc::new(AtomicUsize::new(0)),
+                })
+                .build();
+
+            assert_eq!(
+                resolver.resolve(&query_for("example.com")).await,
+                Err(Error::NoRoute)
+            );
+            assert_eq!(backend_calls.load(Ordering::SeqCst), 0);
+        });
+    }
+
+    #[test]
+    fn hook_selected_unknown_or_empty_group_returns_no_route_without_fallback() {
+        crate::test_runtime::run(async {
+            for group in ["unknown", "empty"] {
+                let static_calls = Arc::new(AtomicUsize::new(0));
+                let builder = Resolver::builder(
+                    SplitDnsPolicy::builder()
+                        .default_group(UpstreamGroupId::new("static"))
+                        .build(),
+                )
+                .backend(
+                    UpstreamGroupId::new("static"),
+                    CountingBackend {
+                        answer: answer_tagged(5),
+                        calls: static_calls.clone(),
+                    },
+                );
+                let mut resolver = builder
+                    .route_hook(FixedHook {
+                        decision: Ok(RouteDecision::Use(UpstreamGroupId::new(group))),
+                        calls: Arc::new(AtomicUsize::new(0)),
+                    })
+                    .build();
+                if group == "empty" {
+                    Arc::get_mut(&mut resolver.inner)
+                        .expect("the resolver is not shared")
+                        .backends
+                        .insert(UpstreamGroupId::new("empty"), Vec::new());
+                }
+
+                assert_eq!(
+                    resolver.resolve(&query_for("example.com")).await,
+                    Err(Error::NoRoute)
+                );
+                assert_eq!(
+                    static_calls.load(Ordering::SeqCst),
+                    0,
+                    "static backend must not receive a hook-selected {group} route"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn hook_error_is_not_cached_retried_or_fallen_back() {
+        crate::test_runtime::run(async {
+            let hook_calls = Arc::new(AtomicUsize::new(0));
+            let backend_calls = Arc::new(AtomicUsize::new(0));
+            let resolver = Resolver::builder(
                 SplitDnsPolicy::builder()
                     .default_group(UpstreamGroupId::new("static"))
                     .build(),
@@ -3145,155 +3196,126 @@ mod tests {
             .backend(
                 UpstreamGroupId::new("static"),
                 CountingBackend {
-                    answer: answer_tagged(5),
-                    calls: static_calls.clone(),
-                },
-            );
-            let mut resolver = builder
-                .route_hook(FixedHook {
-                    decision: Ok(RouteDecision::Use(UpstreamGroupId::new(group))),
-                    calls: Arc::new(AtomicUsize::new(0)),
-                })
-                .build();
-            if group == "empty" {
-                Arc::get_mut(&mut resolver.inner)
-                    .expect("the resolver is not shared")
-                    .backends
-                    .insert(UpstreamGroupId::new("empty"), Vec::new());
-            }
-
-            assert_eq!(
-                resolver.resolve(&query_for("example.com")).await,
-                Err(Error::NoRoute)
-            );
-            assert_eq!(
-                static_calls.load(Ordering::SeqCst),
-                0,
-                "static backend must not receive a hook-selected {group} route"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn hook_error_is_not_cached_retried_or_fallen_back() {
-        let hook_calls = Arc::new(AtomicUsize::new(0));
-        let backend_calls = Arc::new(AtomicUsize::new(0));
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("static"))
-                .build(),
-        )
-        .backend(
-            UpstreamGroupId::new("static"),
-            CountingBackend {
-                answer: answer_tagged(6),
-                calls: backend_calls.clone(),
-            },
-        )
-        .route_hook(FixedHook {
-            decision: Err(RouteHookError::new("policy unavailable")),
-            calls: hook_calls.clone(),
-        })
-        .build();
-
-        for _ in 0..2 {
-            assert_eq!(
-                resolver.resolve(&query_for("example.com")).await,
-                Err(Error::Hook("policy unavailable".to_string()))
-            );
-        }
-        assert_eq!(hook_calls.load(Ordering::SeqCst), 2);
-        assert_eq!(backend_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(cache_len(&resolver), 0);
-    }
-
-    #[tokio::test]
-    async fn cache_is_scoped_to_the_effective_hook_selected_group() {
-        let first_calls = Arc::new(AtomicUsize::new(0));
-        let second_calls = Arc::new(AtomicUsize::new(0));
-        // A fixed clock keeps the cached TTLs equal to the first answer's:
-        // with the real clock a slow run would see them counted down.
-        let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
-            .clock(FakeClock::new())
-            .backend(
-                UpstreamGroupId::new("first"),
-                CountingBackend {
-                    answer: a_answer("example.com", 300),
-                    calls: first_calls.clone(),
+                    answer: answer_tagged(6),
+                    calls: backend_calls.clone(),
                 },
             )
-            .backend(
-                UpstreamGroupId::new("second"),
-                CountingBackend {
-                    answer: answer_tagged(8),
-                    calls: second_calls.clone(),
-                },
-            )
-            .route_hook(SequencedHook {
-                decisions: Mutex::new(vec![
-                    RouteDecision::Use(UpstreamGroupId::new("first")),
-                    RouteDecision::Use(UpstreamGroupId::new("second")),
-                    RouteDecision::Use(UpstreamGroupId::new("first")),
-                ]),
+            .route_hook(FixedHook {
+                decision: Err(RouteHookError::new("policy unavailable")),
+                calls: hook_calls.clone(),
             })
             .build();
 
-        let first = resolver
-            .resolve(&query_for_type("example.com", RecordType::A, Class::In, 41))
-            .await
-            .unwrap();
-        let second = resolver
-            .resolve(&query_for_type("example.com", RecordType::A, Class::In, 42))
-            .await
-            .unwrap();
-        let cached_first = resolver
-            .resolve(&query_for_type("example.com", RecordType::A, Class::In, 43))
-            .await
-            .unwrap();
-
-        assert_eq!(first.answers[0].ttl, 300);
-        assert_eq!(
-            second.header.id, 8,
-            "second route cannot reuse first route cache"
-        );
-        assert_eq!(cached_first.header.id, 43);
-        assert_eq!(cached_first.questions, query_for("example.com").questions);
-        assert_eq!(
-            cached_first.answers, first.answers,
-            "first route has its own cache hit"
-        );
-        assert_eq!(first_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(second_calls.load(Ordering::SeqCst), 1);
+            for _ in 0..2 {
+                assert_eq!(
+                    resolver.resolve(&query_for("example.com")).await,
+                    Err(Error::Hook("policy unavailable".to_string()))
+                );
+            }
+            assert_eq!(hook_calls.load(Ordering::SeqCst), 2);
+            assert_eq!(backend_calls.load(Ordering::SeqCst), 0);
+            assert_eq!(cache_len(&resolver), 0);
+        });
     }
 
-    #[tokio::test]
-    async fn dropping_resolve_drops_the_hook_future_without_holding_cache_lock() {
-        let entered = Arc::new(Notify::new());
-        let dropped = Arc::new(AtomicBool::new(false));
-        let resolver = Arc::new(
-            Resolver::builder(SplitDnsPolicy::builder().build())
-                .route_hook(PendingHook {
-                    entered: entered.clone(),
-                    dropped: dropped.clone(),
+    #[test]
+    fn cache_is_scoped_to_the_effective_hook_selected_group() {
+        crate::test_runtime::run(async {
+            let first_calls = Arc::new(AtomicUsize::new(0));
+            let second_calls = Arc::new(AtomicUsize::new(0));
+            // A fixed clock keeps the cached TTLs equal to the first answer's:
+            // with the real clock a slow run would see them counted down.
+            let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
+                .clock(FakeClock::new())
+                .backend(
+                    UpstreamGroupId::new("first"),
+                    CountingBackend {
+                        answer: a_answer("example.com", 300),
+                        calls: first_calls.clone(),
+                    },
+                )
+                .backend(
+                    UpstreamGroupId::new("second"),
+                    CountingBackend {
+                        answer: answer_tagged(8),
+                        calls: second_calls.clone(),
+                    },
+                )
+                .route_hook(SequencedHook {
+                    decisions: Mutex::new(vec![
+                        RouteDecision::Use(UpstreamGroupId::new("first")),
+                        RouteDecision::Use(UpstreamGroupId::new("second")),
+                        RouteDecision::Use(UpstreamGroupId::new("first")),
+                    ]),
                 })
-                .build(),
-        );
-        let entered_wait = entered.notified();
-        let task_resolver = resolver.clone();
-        let task =
-            tokio::spawn(async move { task_resolver.resolve(&query_for("example.com")).await });
+                .build();
 
-        entered_wait.await;
-        assert!(
-            resolver
-                .inner
-                .cache
-                .as_ref()
-                .is_none_or(Store::all_unlocked),
-            "no cache shard lock is held across the hook await"
-        );
-        task.abort();
-        assert!(task.await.unwrap_err().is_cancelled());
+            let first = resolver
+                .resolve(&query_for_type("example.com", RecordType::A, Class::In, 41))
+                .await
+                .unwrap();
+            let second = resolver
+                .resolve(&query_for_type("example.com", RecordType::A, Class::In, 42))
+                .await
+                .unwrap();
+            let cached_first = resolver
+                .resolve(&query_for_type("example.com", RecordType::A, Class::In, 43))
+                .await
+                .unwrap();
+
+            assert_eq!(first.answers[0].ttl, 300);
+            assert_eq!(
+                second.header.id, 8,
+                "second route cannot reuse first route cache"
+            );
+            assert_eq!(cached_first.header.id, 43);
+            assert_eq!(cached_first.questions, query_for("example.com").questions);
+            assert_eq!(
+                cached_first.answers, first.answers,
+                "first route has its own cache hit"
+            );
+            assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(second_calls.load(Ordering::SeqCst), 1);
+        });
+    }
+
+    #[test]
+    fn dropping_resolve_drops_the_hook_future_without_holding_cache_lock() {
+        use std::{
+            future::Future,
+            pin::pin,
+            task::{Context, Waker},
+        };
+
+        let entered = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
+            .route_hook(PendingHook {
+                entered: entered.clone(),
+                dropped: dropped.clone(),
+            })
+            .build();
+
+        {
+            let query = query_for("example.com");
+            let mut resolve = pin!(resolver.resolve(&query));
+            assert!(
+                resolve
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+            assert!(entered.load(Ordering::SeqCst), "resolve reached the hook");
+            assert!(!dropped.load(Ordering::SeqCst), "hook is still pending");
+            assert!(
+                resolver
+                    .inner
+                    .cache
+                    .as_ref()
+                    .is_some_and(Store::all_unlocked),
+                "the enabled cache holds no shard lock across the hook await"
+            );
+        }
         assert!(
             dropped.load(Ordering::SeqCst),
             "hook future was dropped on cancellation"
@@ -3339,95 +3361,99 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn fake_ip_a_answer_is_local_and_bypasses_upstream_and_cache() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let hook_calls = Arc::new(AtomicUsize::new(0));
-        let backend = CountingBackend {
-            answer: a_answer("example.test", 300),
-            calls: calls.clone(),
-        };
-        let pool = fake_ip_pool(PoolClock::new());
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .backend(UpstreamGroupId::new("g"), backend)
-        .fake_ip(pool, fake_ip_policy("example.test"))
-        .route_hook(FixedHook {
-            decision: Ok(RouteDecision::Use(UpstreamGroupId::new("g"))),
-            calls: hook_calls.clone(),
-        })
-        .build();
-
-        let first = resolver
-            .resolve(&query_for_type(
-                "www.example.test",
-                RecordType::A,
-                Class::In,
-                41,
-            ))
-            .await
-            .unwrap();
-        let second = resolver
-            .resolve(&query_for_type(
-                "www.example.test",
-                RecordType::A,
-                Class::In,
-                42,
-            ))
-            .await
-            .unwrap();
-
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            hook_calls.load(Ordering::SeqCst),
-            0,
-            "Fake IP is terminal before hooks"
-        );
-        assert_eq!(first.header.id, 41);
-        assert_eq!(second.header.id, 42, "synthetic answers are not cached");
-        assert!(first.header.qr);
-        assert_eq!(first.questions, query_for("www.example.test").questions);
-        assert_eq!(first.answers[0].ttl, 30);
-        assert_eq!(first.answers[0].rdata, second.answers[0].rdata);
-    }
-
-    #[tokio::test]
-    async fn fake_ip_disabled_family_returns_local_nodata() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .backend(
-            UpstreamGroupId::new("g"),
-            CountingBackend {
+    #[test]
+    fn fake_ip_a_answer_is_local_and_bypasses_upstream_and_cache() {
+        crate::test_runtime::run(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let hook_calls = Arc::new(AtomicUsize::new(0));
+            let backend = CountingBackend {
                 answer: a_answer("example.test", 300),
                 calls: calls.clone(),
-            },
-        )
-        .fake_ip(
-            fake_ip_pool(PoolClock::new()),
-            fake_ip_policy("example.test"),
-        )
-        .build();
+            };
+            let pool = fake_ip_pool(PoolClock::new());
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
+            )
+            .backend(UpstreamGroupId::new("g"), backend)
+            .fake_ip(pool, fake_ip_policy("example.test"))
+            .route_hook(FixedHook {
+                decision: Ok(RouteDecision::Use(UpstreamGroupId::new("g"))),
+                calls: hook_calls.clone(),
+            })
+            .build();
 
-        let answer = resolver
-            .resolve(&query_for_type(
-                "www.example.test",
-                RecordType::Aaaa,
-                Class::In,
-                9,
-            ))
-            .await
-            .unwrap();
+            let first = resolver
+                .resolve(&query_for_type(
+                    "www.example.test",
+                    RecordType::A,
+                    Class::In,
+                    41,
+                ))
+                .await
+                .unwrap();
+            let second = resolver
+                .resolve(&query_for_type(
+                    "www.example.test",
+                    RecordType::A,
+                    Class::In,
+                    42,
+                ))
+                .await
+                .unwrap();
 
-        assert_eq!(answer.header.rcode, Rcode::NoError);
-        assert!(answer.answers.is_empty());
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                hook_calls.load(Ordering::SeqCst),
+                0,
+                "Fake IP is terminal before hooks"
+            );
+            assert_eq!(first.header.id, 41);
+            assert_eq!(second.header.id, 42, "synthetic answers are not cached");
+            assert!(first.header.qr);
+            assert_eq!(first.questions, query_for("www.example.test").questions);
+            assert_eq!(first.answers[0].ttl, 30);
+            assert_eq!(first.answers[0].rdata, second.answers[0].rdata);
+        });
+    }
+
+    #[test]
+    fn fake_ip_disabled_family_returns_local_nodata() {
+        crate::test_runtime::run(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
+            )
+            .backend(
+                UpstreamGroupId::new("g"),
+                CountingBackend {
+                    answer: a_answer("example.test", 300),
+                    calls: calls.clone(),
+                },
+            )
+            .fake_ip(
+                fake_ip_pool(PoolClock::new()),
+                fake_ip_policy("example.test"),
+            )
+            .build();
+
+            let answer = resolver
+                .resolve(&query_for_type(
+                    "www.example.test",
+                    RecordType::Aaaa,
+                    Class::In,
+                    9,
+                ))
+                .await
+                .unwrap();
+
+            assert_eq!(answer.header.rcode, Rcode::NoError);
+            assert!(answer.answers.is_empty());
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+        });
     }
 
     /// A resolver with one default group, a counting backend and a counting
@@ -3506,14 +3532,18 @@ mod tests {
         assert_eq!(stats.coalesced(), 0, "NODATA must not coalesce");
     }
 
-    #[tokio::test]
-    async fn fake_ip_https_nodata_is_terminal() {
-        assert_fake_ip_https_svcb_nodata_terminal(RecordType::Https).await;
+    #[test]
+    fn fake_ip_https_nodata_is_terminal() {
+        crate::test_runtime::run(async {
+            assert_fake_ip_https_svcb_nodata_terminal(RecordType::Https).await;
+        });
     }
 
-    #[tokio::test]
-    async fn fake_ip_svcb_nodata_is_terminal() {
-        assert_fake_ip_https_svcb_nodata_terminal(RecordType::Svcb).await;
+    #[test]
+    fn fake_ip_svcb_nodata_is_terminal() {
+        crate::test_runtime::run(async {
+            assert_fake_ip_https_svcb_nodata_terminal(RecordType::Svcb).await;
+        });
     }
 
     /// Disabled (the default) preserves normal upstream resolution for a
@@ -3537,130 +3567,142 @@ mod tests {
         assert_eq!(answer.answers, a_answer("example.test", 300).answers);
     }
 
-    #[tokio::test]
-    async fn fake_ip_https_default_passes_through_upstream() {
-        assert_fake_ip_https_svcb_default_passthrough(RecordType::Https).await;
+    #[test]
+    fn fake_ip_https_default_passes_through_upstream() {
+        crate::test_runtime::run(async {
+            assert_fake_ip_https_svcb_default_passthrough(RecordType::Https).await;
+        });
     }
 
-    #[tokio::test]
-    async fn fake_ip_svcb_default_passes_through_upstream() {
-        assert_fake_ip_https_svcb_default_passthrough(RecordType::Svcb).await;
+    #[test]
+    fn fake_ip_svcb_default_passes_through_upstream() {
+        crate::test_runtime::run(async {
+            assert_fake_ip_https_svcb_default_passthrough(RecordType::Svcb).await;
+        });
     }
 
     /// Enabled, but the name does not match the Fake IP policy: normal
     /// upstream resolution, proving the NODATA is policy-gated rather than a
     /// blanket answer.
-    #[tokio::test]
-    async fn fake_ip_https_nodata_enabled_non_matching_name_goes_upstream() {
-        let (resolver, calls, hook_calls) = fake_ip_https_resolver(true);
-        let answer = resolver
-            .resolve(&query_for_type(
-                "other.test",
-                RecordType::Https,
-                Class::In,
-                8,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(answer.answers, a_answer("example.test", 300).answers);
+    #[test]
+    fn fake_ip_https_nodata_enabled_non_matching_name_goes_upstream() {
+        crate::test_runtime::run(async {
+            let (resolver, calls, hook_calls) = fake_ip_https_resolver(true);
+            let answer = resolver
+                .resolve(&query_for_type(
+                    "other.test",
+                    RecordType::Https,
+                    Class::In,
+                    8,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(answer.answers, a_answer("example.test", 300).answers);
+        });
     }
 
     /// Enabled, matched, but the question class is not IN: normal upstream
     /// resolution, proving the NODATA honors the IN-only contract.
-    #[tokio::test]
-    async fn fake_ip_https_nodata_enabled_non_in_class_goes_upstream() {
-        let (resolver, calls, hook_calls) = fake_ip_https_resolver(true);
-        let answer = resolver
-            .resolve(&query_for_type(
-                "www.example.test",
-                RecordType::Https,
-                Class::Ch,
-                9,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(answer.answers, a_answer("example.test", 300).answers);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+    #[test]
+    fn fake_ip_https_nodata_enabled_non_in_class_goes_upstream() {
+        crate::test_runtime::run(async {
+            let (resolver, calls, hook_calls) = fake_ip_https_resolver(true);
+            let answer = resolver
+                .resolve(&query_for_type(
+                    "www.example.test",
+                    RecordType::Https,
+                    Class::Ch,
+                    9,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(answer.answers, a_answer("example.test", 300).answers);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
+        });
     }
 
     /// The opt-in is order-independent: even when it is called before
     /// `.fake_ip()`, a matched IN HTTPS query is still terminal NODATA.
-    #[tokio::test]
-    async fn fake_ip_https_nodata_is_order_independent() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let hook_calls = Arc::new(AtomicUsize::new(0));
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .backend(
-            UpstreamGroupId::new("g"),
-            CountingBackend {
-                answer: a_answer("example.test", 300),
-                calls: calls.clone(),
-            },
-        )
-        .fake_ip_https_svcb_nodata()
-        .fake_ip(
-            fake_ip_pool(PoolClock::new()),
-            fake_ip_policy("example.test"),
-        )
-        .route_hook(FixedHook {
-            decision: Ok(RouteDecision::Use(UpstreamGroupId::new("g"))),
-            calls: hook_calls.clone(),
-        })
-        .build();
+    #[test]
+    fn fake_ip_https_nodata_is_order_independent() {
+        crate::test_runtime::run(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let hook_calls = Arc::new(AtomicUsize::new(0));
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
+            )
+            .backend(
+                UpstreamGroupId::new("g"),
+                CountingBackend {
+                    answer: a_answer("example.test", 300),
+                    calls: calls.clone(),
+                },
+            )
+            .fake_ip_https_svcb_nodata()
+            .fake_ip(
+                fake_ip_pool(PoolClock::new()),
+                fake_ip_policy("example.test"),
+            )
+            .route_hook(FixedHook {
+                decision: Ok(RouteDecision::Use(UpstreamGroupId::new("g"))),
+                calls: hook_calls.clone(),
+            })
+            .build();
 
-        let answer = resolver
-            .resolve(&query_for_type(
-                "www.example.test",
-                RecordType::Svcb,
-                Class::In,
-                12,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(answer.header.rcode, Rcode::NoError);
-        assert!(answer.answers.is_empty());
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+            let answer = resolver
+                .resolve(&query_for_type(
+                    "www.example.test",
+                    RecordType::Svcb,
+                    Class::In,
+                    12,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(answer.header.rcode, Rcode::NoError);
+            assert!(answer.answers.is_empty());
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+        });
     }
 
     /// The opt-in has no effect when Fake IP is not configured: an IN HTTPS
     /// query resolves normally even though the method was called.
-    #[tokio::test]
-    async fn fake_ip_https_nodata_without_fake_ip_config_has_no_effect() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .backend(
-            UpstreamGroupId::new("g"),
-            CountingBackend {
-                answer: a_answer("example.test", 300),
-                calls: calls.clone(),
-            },
-        )
-        .fake_ip_https_svcb_nodata()
-        .build();
+    #[test]
+    fn fake_ip_https_nodata_without_fake_ip_config_has_no_effect() {
+        crate::test_runtime::run(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
+            )
+            .backend(
+                UpstreamGroupId::new("g"),
+                CountingBackend {
+                    answer: a_answer("example.test", 300),
+                    calls: calls.clone(),
+                },
+            )
+            .fake_ip_https_svcb_nodata()
+            .build();
 
-        let answer = resolver
-            .resolve(&query_for_type(
-                "www.example.test",
-                RecordType::Https,
-                Class::In,
-                13,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(answer.answers, a_answer("example.test", 300).answers);
+            let answer = resolver
+                .resolve(&query_for_type(
+                    "www.example.test",
+                    RecordType::Https,
+                    Class::In,
+                    13,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(answer.answers, a_answer("example.test", 300).answers);
+        });
     }
 
     /// Enabled + matched: EDNS(0) alignment matches other local Fake IP
@@ -3701,293 +3743,313 @@ mod tests {
         assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
     }
 
-    #[tokio::test]
-    async fn fake_ip_https_nodata_aligns_edns() {
-        assert_fake_ip_https_svcb_edns_alignment(RecordType::Https).await;
+    #[test]
+    fn fake_ip_https_nodata_aligns_edns() {
+        crate::test_runtime::run(async {
+            assert_fake_ip_https_svcb_edns_alignment(RecordType::Https).await;
+        });
     }
 
-    #[tokio::test]
-    async fn fake_ip_svcb_nodata_aligns_edns() {
-        assert_fake_ip_https_svcb_edns_alignment(RecordType::Svcb).await;
+    #[test]
+    fn fake_ip_svcb_nodata_aligns_edns() {
+        crate::test_runtime::run(async {
+            assert_fake_ip_https_svcb_edns_alignment(RecordType::Svcb).await;
+        });
     }
 
     /// Enabling the HTTPS/SVCB NODATA opt-in leaves A/AAAA local synthesis
     /// intact: a matched IN A question still returns a pool address with no
     /// upstream call.
-    #[tokio::test]
-    async fn fake_ip_https_nodata_opt_in_preserves_a_synthesis() {
-        let (resolver, calls, hook_calls) = fake_ip_https_resolver(true);
-        let answer = resolver
-            .resolve(&query_for_type(
-                "www.example.test",
-                RecordType::A,
-                Class::In,
-                14,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(answer.header.rcode, Rcode::NoError);
-        assert_eq!(answer.answers.len(), 1);
-        assert_eq!(answer.answers[0].rtype, RecordType::A);
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn fake_ip_ptr_is_local_and_expires_with_its_mapping() {
-        let pool_clock = PoolClock::new();
-        let pool = fake_ip_pool(pool_clock.clone());
-        let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
-            .fake_ip(pool.clone(), fake_ip_policy("example.test"))
-            .build();
-        let address = pool.allocate_ipv4(n("www.example.test")).unwrap();
-        let reverse = format!(
-            "{}.{}.{}.{}.in-addr.arpa",
-            address.octets()[3],
-            address.octets()[2],
-            address.octets()[1],
-            address.octets()[0]
-        );
-
-        let found = resolver
-            .resolve(&query_for_type(&reverse, RecordType::Ptr, Class::In, 11))
-            .await
-            .unwrap();
-        assert_eq!(found.header.rcode, Rcode::NoError);
-        assert_eq!(found.answers[0].rdata, RData::Ptr(n("www.example.test")));
-        assert_eq!(found.answers[0].ttl, 30);
-
-        pool_clock.advance(Duration::from_secs(30));
-        let expired = resolver
-            .resolve(&query_for_type(&reverse, RecordType::Ptr, Class::In, 12))
-            .await
-            .unwrap();
-        assert_eq!(expired.header.rcode, Rcode::NxDomain);
-        assert!(expired.answers.is_empty());
-    }
-
-    #[tokio::test]
-    async fn fake_ip_answer_ttl_never_outlives_existing_mapping() {
-        let pool_clock = PoolClock::new();
-        let pool = fake_ip_pool(pool_clock.clone());
-        let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
-            .fake_ip(pool.clone(), fake_ip_policy("example.test"))
-            .build();
-        pool.allocate_ipv4(n("www.example.test")).unwrap();
-
-        pool_clock.advance(Duration::from_secs(29));
-        let answer = resolver
-            .resolve(&query_for_type(
-                "www.example.test",
-                RecordType::A,
-                Class::In,
-                20,
-            ))
-            .await
-            .unwrap();
-
-        assert_eq!(answer.answers[0].ttl, 1);
-    }
-
-    #[tokio::test]
-    async fn fake_ip_ptr_ttl_never_outlives_existing_mapping() {
-        let pool_clock = PoolClock::new();
-        let pool = fake_ip_pool(pool_clock.clone());
-        let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
-            .fake_ip(pool.clone(), fake_ip_policy("example.test"))
-            .build();
-        let address = pool.allocate_ipv4(n("www.example.test")).unwrap();
-        let reverse = format!(
-            "{}.{}.{}.{}.in-addr.arpa",
-            address.octets()[3],
-            address.octets()[2],
-            address.octets()[1],
-            address.octets()[0]
-        );
-
-        pool_clock.advance(Duration::from_secs(29));
-        let answer = resolver
-            .resolve(&query_for_type(&reverse, RecordType::Ptr, Class::In, 21))
-            .await
-            .unwrap();
-
-        assert_eq!(answer.answers[0].ttl, 1);
-    }
-
-    #[tokio::test]
-    async fn fake_ip_ipv6_ptr_is_local() {
-        let pool = fake_ip_pool_ipv6(PoolClock::new());
-        let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
-            .fake_ip(pool.clone(), fake_ip_policy("example.test"))
-            .build();
-        let address = pool.allocate_ipv6(n("www.example.test")).unwrap();
-        let reverse = address
-            .octets()
-            .iter()
-            .rev()
-            .flat_map(|byte| [format!("{:x}", byte & 0x0f), format!("{:x}", byte >> 4)])
-            .collect::<Vec<_>>()
-            .join(".");
-
-        let answer = resolver
-            .resolve(&query_for_type(
-                &format!("{reverse}.ip6.arpa"),
-                RecordType::Ptr,
-                Class::In,
-                22,
-            ))
-            .await
-            .unwrap();
-
-        assert_eq!(answer.header.rcode, Rcode::NoError);
-        assert_eq!(answer.answers[0].rdata, RData::Ptr(n("www.example.test")));
-    }
-
-    #[tokio::test]
-    async fn normal_queries_and_outside_reverse_ranges_still_use_upstream() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let pool = Arc::new(
-            FakeIpPool::builder()
-                .ipv4_range(Ipv4Addr::new(198, 18, 0, 1), Ipv4Addr::new(198, 18, 0, 2))
-                .ttl(Duration::from_secs(u64::MAX))
-                .clock(PoolClock::new())
-                .build()
-                .unwrap(),
-        );
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .backend(
-            UpstreamGroupId::new("g"),
-            CountingBackend {
-                answer: answer_tagged(77),
-                calls: calls.clone(),
-            },
-        )
-        .fake_ip(pool, fake_ip_policy("selected.test"))
-        .build();
-
-        for query in [
-            query_for_type("miss.test", RecordType::A, Class::In, 1),
-            query_for_type("selected.test", RecordType::A, Class::Ch, 2),
-            query_for_type("selected.test", RecordType::Txt, Class::In, 3),
-            query_for_type("1.0.0.203.in-addr.arpa", RecordType::Ptr, Class::In, 4),
-        ] {
-            let answer = resolver.resolve(&query).await.unwrap();
-            assert_eq!(answer.header.id, 77);
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 4);
-    }
-
-    #[tokio::test]
-    async fn unrepresentable_fake_ip_ttl_fails_before_allocation() {
-        let pool = Arc::new(
-            FakeIpPool::builder()
-                .ipv4_range(Ipv4Addr::new(198, 18, 0, 1), Ipv4Addr::new(198, 18, 0, 2))
-                .ttl(Duration::from_secs(u64::from(u32::MAX) + 1))
-                .clock(PoolClock::new())
-                .build()
-                .unwrap(),
-        );
-        let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
-            .fake_ip(pool.clone(), fake_ip_policy("example.test"))
-            .build();
-
-        assert_eq!(
-            resolver
+    #[test]
+    fn fake_ip_https_nodata_opt_in_preserves_a_synthesis() {
+        crate::test_runtime::run(async {
+            let (resolver, calls, hook_calls) = fake_ip_https_resolver(true);
+            let answer = resolver
                 .resolve(&query_for_type(
                     "www.example.test",
                     RecordType::A,
                     Class::In,
-                    23
+                    14,
                 ))
-                .await,
-            Err(Error::FakeIpTtlOutOfRange)
-        );
-        assert!(pool.snapshot().mappings.is_empty());
+                .await
+                .unwrap();
+            assert_eq!(answer.header.rcode, Rcode::NoError);
+            assert_eq!(answer.answers.len(), 1);
+            assert_eq!(answer.answers[0].rtype, RecordType::A);
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+        });
     }
 
-    #[tokio::test]
-    async fn disabled_fake_ip_families_return_nodata_even_with_unrepresentable_ttl() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let pool = Arc::new(
-            FakeIpPool::builder()
-                .ipv4_range(Ipv4Addr::new(198, 18, 0, 1), Ipv4Addr::new(198, 18, 0, 2))
-                .ttl(Duration::from_secs(u64::from(u32::MAX) + 1))
-                .clock(PoolClock::new())
-                .build()
-                .unwrap(),
-        );
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .backend(
-            UpstreamGroupId::new("g"),
-            CountingBackend {
-                answer: answer_tagged(78),
-                calls: calls.clone(),
-            },
-        )
-        .fake_ip(pool.clone(), fake_ip_policy("example.test"))
-        .build();
+    #[test]
+    fn fake_ip_ptr_is_local_and_expires_with_its_mapping() {
+        crate::test_runtime::run(async {
+            let pool_clock = PoolClock::new();
+            let pool = fake_ip_pool(pool_clock.clone());
+            let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
+                .fake_ip(pool.clone(), fake_ip_policy("example.test"))
+                .build();
+            let address = pool.allocate_ipv4(n("www.example.test")).unwrap();
+            let reverse = format!(
+                "{}.{}.{}.{}.in-addr.arpa",
+                address.octets()[3],
+                address.octets()[2],
+                address.octets()[1],
+                address.octets()[0]
+            );
 
-        let aaaa = resolver
-            .resolve(&query_for_type(
-                "www.example.test",
-                RecordType::Aaaa,
-                Class::In,
-                24,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(aaaa.header.rcode, Rcode::NoError);
-        assert!(aaaa.answers.is_empty());
-        assert!(pool.snapshot().mappings.is_empty());
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+            let found = resolver
+                .resolve(&query_for_type(&reverse, RecordType::Ptr, Class::In, 11))
+                .await
+                .unwrap();
+            assert_eq!(found.header.rcode, Rcode::NoError);
+            assert_eq!(found.answers[0].rdata, RData::Ptr(n("www.example.test")));
+            assert_eq!(found.answers[0].ttl, 30);
 
-        let ipv6_only_pool = Arc::new(
-            FakeIpPool::builder()
-                .ipv6_range(
-                    "2001:db8::1".parse().unwrap(),
-                    "2001:db8::2".parse().unwrap(),
-                )
-                .ttl(Duration::from_secs(u64::from(u32::MAX) + 1))
-                .clock(PoolClock::new())
-                .build()
-                .unwrap(),
-        );
-        let ipv6_only_resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .backend(
-            UpstreamGroupId::new("g"),
-            CountingBackend {
-                answer: answer_tagged(79),
-                calls: calls.clone(),
-            },
-        )
-        .fake_ip(ipv6_only_pool.clone(), fake_ip_policy("example.test"))
-        .build();
+            pool_clock.advance(Duration::from_secs(30));
+            let expired = resolver
+                .resolve(&query_for_type(&reverse, RecordType::Ptr, Class::In, 12))
+                .await
+                .unwrap();
+            assert_eq!(expired.header.rcode, Rcode::NxDomain);
+            assert!(expired.answers.is_empty());
+        });
+    }
 
-        let a = ipv6_only_resolver
-            .resolve(&query_for_type(
-                "www.example.test",
-                RecordType::A,
-                Class::In,
-                25,
-            ))
-            .await
-            .unwrap();
-        assert_eq!(a.header.rcode, Rcode::NoError);
-        assert!(a.answers.is_empty());
-        assert!(ipv6_only_pool.snapshot().mappings.is_empty());
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    #[test]
+    fn fake_ip_answer_ttl_never_outlives_existing_mapping() {
+        crate::test_runtime::run(async {
+            let pool_clock = PoolClock::new();
+            let pool = fake_ip_pool(pool_clock.clone());
+            let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
+                .fake_ip(pool.clone(), fake_ip_policy("example.test"))
+                .build();
+            pool.allocate_ipv4(n("www.example.test")).unwrap();
+
+            pool_clock.advance(Duration::from_secs(29));
+            let answer = resolver
+                .resolve(&query_for_type(
+                    "www.example.test",
+                    RecordType::A,
+                    Class::In,
+                    20,
+                ))
+                .await
+                .unwrap();
+
+            assert_eq!(answer.answers[0].ttl, 1);
+        });
+    }
+
+    #[test]
+    fn fake_ip_ptr_ttl_never_outlives_existing_mapping() {
+        crate::test_runtime::run(async {
+            let pool_clock = PoolClock::new();
+            let pool = fake_ip_pool(pool_clock.clone());
+            let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
+                .fake_ip(pool.clone(), fake_ip_policy("example.test"))
+                .build();
+            let address = pool.allocate_ipv4(n("www.example.test")).unwrap();
+            let reverse = format!(
+                "{}.{}.{}.{}.in-addr.arpa",
+                address.octets()[3],
+                address.octets()[2],
+                address.octets()[1],
+                address.octets()[0]
+            );
+
+            pool_clock.advance(Duration::from_secs(29));
+            let answer = resolver
+                .resolve(&query_for_type(&reverse, RecordType::Ptr, Class::In, 21))
+                .await
+                .unwrap();
+
+            assert_eq!(answer.answers[0].ttl, 1);
+        });
+    }
+
+    #[test]
+    fn fake_ip_ipv6_ptr_is_local() {
+        crate::test_runtime::run(async {
+            let pool = fake_ip_pool_ipv6(PoolClock::new());
+            let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
+                .fake_ip(pool.clone(), fake_ip_policy("example.test"))
+                .build();
+            let address = pool.allocate_ipv6(n("www.example.test")).unwrap();
+            let reverse = address
+                .octets()
+                .iter()
+                .rev()
+                .flat_map(|byte| [format!("{:x}", byte & 0x0f), format!("{:x}", byte >> 4)])
+                .collect::<Vec<_>>()
+                .join(".");
+
+            let answer = resolver
+                .resolve(&query_for_type(
+                    &format!("{reverse}.ip6.arpa"),
+                    RecordType::Ptr,
+                    Class::In,
+                    22,
+                ))
+                .await
+                .unwrap();
+
+            assert_eq!(answer.header.rcode, Rcode::NoError);
+            assert_eq!(answer.answers[0].rdata, RData::Ptr(n("www.example.test")));
+        });
+    }
+
+    #[test]
+    fn normal_queries_and_outside_reverse_ranges_still_use_upstream() {
+        crate::test_runtime::run(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let pool = Arc::new(
+                FakeIpPool::builder()
+                    .ipv4_range(Ipv4Addr::new(198, 18, 0, 1), Ipv4Addr::new(198, 18, 0, 2))
+                    .ttl(Duration::from_secs(u64::MAX))
+                    .clock(PoolClock::new())
+                    .build()
+                    .unwrap(),
+            );
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
+            )
+            .backend(
+                UpstreamGroupId::new("g"),
+                CountingBackend {
+                    answer: answer_tagged(77),
+                    calls: calls.clone(),
+                },
+            )
+            .fake_ip(pool, fake_ip_policy("selected.test"))
+            .build();
+
+            for query in [
+                query_for_type("miss.test", RecordType::A, Class::In, 1),
+                query_for_type("selected.test", RecordType::A, Class::Ch, 2),
+                query_for_type("selected.test", RecordType::Txt, Class::In, 3),
+                query_for_type("1.0.0.203.in-addr.arpa", RecordType::Ptr, Class::In, 4),
+            ] {
+                let answer = resolver.resolve(&query).await.unwrap();
+                assert_eq!(answer.header.id, 77);
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 4);
+        });
+    }
+
+    #[test]
+    fn unrepresentable_fake_ip_ttl_fails_before_allocation() {
+        crate::test_runtime::run(async {
+            let pool = Arc::new(
+                FakeIpPool::builder()
+                    .ipv4_range(Ipv4Addr::new(198, 18, 0, 1), Ipv4Addr::new(198, 18, 0, 2))
+                    .ttl(Duration::from_secs(u64::from(u32::MAX) + 1))
+                    .clock(PoolClock::new())
+                    .build()
+                    .unwrap(),
+            );
+            let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
+                .fake_ip(pool.clone(), fake_ip_policy("example.test"))
+                .build();
+
+            assert_eq!(
+                resolver
+                    .resolve(&query_for_type(
+                        "www.example.test",
+                        RecordType::A,
+                        Class::In,
+                        23
+                    ))
+                    .await,
+                Err(Error::FakeIpTtlOutOfRange)
+            );
+            assert!(pool.snapshot().mappings.is_empty());
+        });
+    }
+
+    #[test]
+    fn disabled_fake_ip_families_return_nodata_even_with_unrepresentable_ttl() {
+        crate::test_runtime::run(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let pool = Arc::new(
+                FakeIpPool::builder()
+                    .ipv4_range(Ipv4Addr::new(198, 18, 0, 1), Ipv4Addr::new(198, 18, 0, 2))
+                    .ttl(Duration::from_secs(u64::from(u32::MAX) + 1))
+                    .clock(PoolClock::new())
+                    .build()
+                    .unwrap(),
+            );
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
+            )
+            .backend(
+                UpstreamGroupId::new("g"),
+                CountingBackend {
+                    answer: answer_tagged(78),
+                    calls: calls.clone(),
+                },
+            )
+            .fake_ip(pool.clone(), fake_ip_policy("example.test"))
+            .build();
+
+            let aaaa = resolver
+                .resolve(&query_for_type(
+                    "www.example.test",
+                    RecordType::Aaaa,
+                    Class::In,
+                    24,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(aaaa.header.rcode, Rcode::NoError);
+            assert!(aaaa.answers.is_empty());
+            assert!(pool.snapshot().mappings.is_empty());
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+            let ipv6_only_pool = Arc::new(
+                FakeIpPool::builder()
+                    .ipv6_range(
+                        "2001:db8::1".parse().unwrap(),
+                        "2001:db8::2".parse().unwrap(),
+                    )
+                    .ttl(Duration::from_secs(u64::from(u32::MAX) + 1))
+                    .clock(PoolClock::new())
+                    .build()
+                    .unwrap(),
+            );
+            let ipv6_only_resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
+            )
+            .backend(
+                UpstreamGroupId::new("g"),
+                CountingBackend {
+                    answer: answer_tagged(79),
+                    calls: calls.clone(),
+                },
+            )
+            .fake_ip(ipv6_only_pool.clone(), fake_ip_policy("example.test"))
+            .build();
+
+            let a = ipv6_only_resolver
+                .resolve(&query_for_type(
+                    "www.example.test",
+                    RecordType::A,
+                    Class::In,
+                    25,
+                ))
+                .await
+                .unwrap();
+            assert_eq!(a.header.rcode, Rcode::NoError);
+            assert!(a.answers.is_empty());
+            assert!(ipv6_only_pool.snapshot().mappings.is_empty());
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+        });
     }
 
     // --- Cache correctness: countdown, negative TTL, clamps, gating, hit
