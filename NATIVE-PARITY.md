@@ -39,6 +39,14 @@ separation, response matching, reuse, and release of the caller's admission
 slot. It covers both retained and evicted cancellation markers: only the
 evicted one contributes to the unsolicited-response count.
 
+The native TCP peer-close tests first complete a request on a real pooled
+connection, then close it only after reading the next request. QUERY is
+retried exactly once on a new connection and that connection is reused.
+NOTIFY reports the transport failure without replay. These exercise the
+same rules as the legacy scripted stream tests
+`a_retry_reports_the_peer_close_the_retry_and_the_new_connection` and
+`a_query_that_is_not_opcode_query_reports_no_retry`, through native sockets.
+
 Remove Tokio/async-io, Hyper and Quinn from the resulting production DNS
 profiles once their behavior has a passing native replacement, not before.
 Check resolved normal, build and test dependencies for the native profiles.

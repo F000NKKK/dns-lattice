@@ -482,3 +482,108 @@ fn native_tcp_rejects_truncation_without_retrying_the_connection() {
         })
         .unwrap();
 }
+
+#[test]
+fn native_tcp_retries_query_once_when_previously_working_peer_closes() {
+    native_tcp_retry_after_peer_close(Opcode::Query);
+}
+
+#[test]
+fn native_tcp_does_not_replay_notify_when_previously_working_peer_closes() {
+    native_tcp_retry_after_peer_close(Opcode::Notify);
+}
+
+fn native_tcp_retry_after_peer_close(opcode: Opcode) {
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(runtime.handle());
+    let timeout = Duration::from_secs(5);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let backend = PipelinedStreamBackend::new(
+                PoolConfig::new().max_connections(1).max_in_flight(1),
+                TransportTcpProvider::new(
+                    provider,
+                    Arc::clone(&clock),
+                    TcpBackendConfig {
+                        server: address,
+                        connect_timeout: timeout,
+                        read_timeout: timeout,
+                    },
+                ),
+                timeout,
+                timeout,
+                "tcp",
+                &address.to_string(),
+                Arc::clone(&clock),
+            )
+            .unwrap();
+            let warmup = query(17, "warm.example");
+            let mut interrupted = query(17, "interrupted.example");
+            interrupted.header.opcode = opcode;
+            let followup = query(17, "followup.example");
+            let (finished, wait) = oneshot::channel();
+
+            let server = async {
+                {
+                    let (mut reader, mut writer) = listener.accept().await.unwrap().split();
+                    let mut buffer = Vec::new();
+                    let mut warm = read_message(&mut reader, &mut buffer).await;
+                    assert_eq!(warm.questions, warmup.questions);
+                    warm.header.qr = true;
+                    write_all(&mut writer, &encode_frame(&warm).unwrap())
+                        .await
+                        .unwrap();
+                    let request = read_message(&mut reader, &mut buffer).await;
+                    assert_eq!(request.questions, interrupted.questions);
+                    assert_eq!(request.header.opcode, opcode);
+                    // Close only after the request has reached the peer, without a reply.
+                }
+                if opcode == Opcode::Query {
+                    let (mut reader, mut writer) = listener.accept().await.unwrap().split();
+                    let mut buffer = Vec::new();
+                    for expected in [&interrupted, &followup] {
+                        let mut request = read_message(&mut reader, &mut buffer).await;
+                        assert_eq!(request.questions, expected.questions);
+                        assert_eq!(request.header.opcode, Opcode::Query);
+                        request.header.qr = true;
+                        write_all(&mut writer, &encode_frame(&request).unwrap())
+                            .await
+                            .unwrap();
+                    }
+                    wait.await.unwrap();
+                }
+            };
+            let client = async {
+                let warmed = backend.query(&warmup).await.unwrap();
+                assert_eq!(warmed.header.id, warmup.header.id);
+                assert_eq!(warmed.questions, warmup.questions);
+
+                let result = backend.query(&interrupted).await;
+                if opcode == Opcode::Query {
+                    let retried = result.unwrap();
+                    assert_eq!(retried.header.id, interrupted.header.id);
+                    assert_eq!(retried.questions, interrupted.questions);
+                    let reused = backend.query(&followup).await.unwrap();
+                    assert_eq!(reused.header.id, followup.header.id);
+                    assert_eq!(reused.questions, followup.questions);
+                    assert_eq!(backend.stats().connections_opened(), 2);
+                    assert_eq!(backend.stats().retries(), 1);
+                    finished.send(()).unwrap();
+                } else {
+                    assert!(matches!(result, Err(Error::Transport(_))), "{result:?}");
+                    assert_eq!(backend.stats().connections_opened(), 1);
+                    assert_eq!(backend.stats().retries(), 0);
+                }
+                assert_eq!(backend.stats().in_flight(), 0);
+            };
+            async_lattice::join!(server, client);
+        })
+        .unwrap();
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}
