@@ -18,6 +18,14 @@ gate.
 | DoH over HTTP/3 and DoQ, upstream and listener | Native QUIC primitives are not a complete transport | Use QUIC Lattice for connection/stream I/O, authentication and loss recovery; preserve HTTP/3 and DoQ framing, session behavior and shutdown. |
 | Integrated inbound server | Native listener components exist | Run 1.2 lifecycle and shared-resolver scenarios with simultaneous listeners, admission limits, shutdown, timeout and failures. |
 
+Run the native DoT and DoH/2 loopback suites separately with
+`native-transport,lattice-http2,lattice-tls-ring` and
+`native-transport,lattice-http2,lattice-tls-aws-lc`. Enabling both providers
+at once is not a substitute: shared fixtures choose Ring when both features
+are present, whereas the AWS-LC-only profile supplies AWS-LC explicitly to
+both Rustls endpoints. The profiles cover connection reuse for DoT, but not
+multiple requests on one DoH/2 connection.
+
 Remove Tokio/async-io, Hyper and Quinn from the resulting production DNS
 profiles once their behavior has a passing native replacement, not before.
 Check resolved normal, build and test dependencies for the native profiles.

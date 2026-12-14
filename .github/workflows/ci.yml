@@ -48,7 +48,7 @@ jobs:
           - name: lattice-tls-ring
             cargo_args: --no-default-features --features native-transport,lattice-tls-ring
           - name: lattice-tls-aws-lc
-            cargo_args: --no-default-features --features native-transport,lattice-tls-aws-lc
+            cargo_args: --no-default-features --features native-transport,lattice-tls-aws-lc,lattice-http2
           - name: lattice-http-ring
             cargo_args: --no-default-features --features native-transport,lattice-tls-ring,lattice-http2
           - name: dot
@@ -105,7 +105,7 @@ jobs:
           fi
 
       - name: Verify native DoH does not pull the compatibility HTTP stacks
-        if: matrix.feature.name == 'lattice-http-ring'
+        if: matrix.feature.name == 'lattice-http-ring' || matrix.feature.name == 'lattice-tls-aws-lc'
         shell: bash
         run: |
           deps=$(cargo tree -p dns-lattice ${{ matrix.feature.cargo_args }} -e normal,build --prefix none --format '{p}')
@@ -116,6 +116,16 @@ jobs:
 
       - name: cargo test -p dns-lattice ${{ matrix.feature.cargo_args }}
         run: cargo test -p dns-lattice ${{ matrix.feature.cargo_args }}
+
+      - name: Require AWS-LC loopback tests to be discovered
+        if: matrix.feature.name == 'lattice-tls-aws-lc'
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/dns-aws-lc-tests.log"
+          cargo test --color never -p dns-lattice ${{ matrix.feature.cargo_args }} --lib upstream::lattice_tls::tests -- --list 2>&1 | tee "$log"
+          grep -Eq '^upstream::lattice_tls::tests::native_dot_listener_reuses_session_and_survives_failed_handshake: test$' "$log"
+          grep -Eq '^upstream::lattice_tls::tests::native_doh_http2_listener_serves_both_methods_through_tls: test$' "$log"
 
       # `--all-features` alone can hide links to items gated behind a
       # different feature. Keep rustdoc warnings fatal for every supported

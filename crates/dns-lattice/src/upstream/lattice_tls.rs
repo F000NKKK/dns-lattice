@@ -269,7 +269,7 @@ where
 #[cfg(all(
     test,
     feature = "native-transport",
-    feature = "lattice-tls-ring",
+    any(feature = "lattice-tls-ring", feature = "lattice-tls-aws-lc"),
     any(target_os = "linux", target_os = "windows", target_os = "macos")
 ))]
 mod tests;

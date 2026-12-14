@@ -22,7 +22,10 @@ fn configs() -> (Arc<ServerConfig>, Arc<ClientConfig>) {
     let cert = cert.der().clone();
     let key = PrivateKeyDer::try_from(signing_key.serialize_der()).unwrap();
     #[allow(deprecated)]
+    #[cfg(feature = "lattice-tls-ring")]
     let crypto = Arc::new(tls_lattice::rustls::crypto::ring::default_provider());
+    #[cfg(all(not(feature = "lattice-tls-ring"), feature = "lattice-tls-aws-lc"))]
+    let crypto = Arc::new(tls_lattice::rustls::crypto::aws_lc_rs::default_provider());
     let server = ServerConfig::builder_with_provider(Arc::clone(&crypto))
         .with_safe_default_protocol_versions()
         .unwrap()
