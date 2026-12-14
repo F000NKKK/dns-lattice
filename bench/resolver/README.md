@@ -17,7 +17,9 @@ The criterion micro-benchmarks and the loopback client benchmark are in
 place: both libraries resolve against one library-neutral upstream over UDP,
 TCP, DoT, DoH over HTTP/2, DoH over HTTP/3 and DoQ, with cold and
 cache-hit scenarios. A forwarding-server benchmark is planned on top of the
-same harness.
+same harness. For UDP, `--native-udp` switches the DNS Lattice contestant to
+the native Async Lattice executor and Transport Lattice I/O. It selects only
+UDP rows; the other transports still use the legacy benchmark paths.
 
 ## Requirements
 
@@ -104,7 +106,7 @@ Things to keep in mind when reading the numbers:
 
 ## Client benchmark
 
-`dl-client` and `hk-client` run a closed loop (a fixed number of workers,
+`dl-client`, `dl-native-client` and `hk-client` run a closed loop (a fixed number of workers,
 each with one query in flight) against the responder and print one JSON
 document: queries, queries per second, latency percentiles (p50, p90, p99,
 p99.9, max), outcome counts, process CPU per 1,000 queries, resident
@@ -117,6 +119,15 @@ upstream saw fewer queries than the client completed (beyond a slack of
 Invalid rows retain their measurements and error counts for diagnosis, but
 are not valid comparable benchmark results and must not be used to claim a
 throughput or latency advantage.
+
+The native UDP client runs the same load generator using a
+`ThreadPool` with the same worker count as Hickory's runtime. One resolver
+and cache are shared across its load workers; the resolver registers
+all UDP sockets on one worker's reactor. This is a measurement of the
+shipping native backend, **not** of UDP sockets sharded across reactors.
+Hickory still runs on Tokio. The harness compiles the baseline and both
+runtimes to drive the comparison; the native contestant does not start
+Tokio or use the legacy DNS transport. Each JSON row identifies its runtime.
 
 Scenarios (`variants.tsv`):
 
@@ -168,6 +179,10 @@ scripts/bench-resolver.sh build
 # A short local pass over a few scenarios.
 scripts/bench-resolver.sh run --variants client-udp-c16,client-dot-c16,cache --reps 1 --duration 2 --warmup 1
 
+# Native DNS Lattice vs Hickory, both UDP cache modes, with no responder delay.
+scripts/bench-resolver.sh run --native-udp --variants client-udp,cache \
+  --latency-us 0 --reps 5 --duration 2 --warmup 1
+
 # Everything, three repetitions, results kept under a directory.
 scripts/bench-resolver.sh run --out target/bench-resolver/results/full
 ```
@@ -216,6 +231,22 @@ benchmark.
 
 ## Results
 
-No results are recorded here yet. Numbers from a short local run are not
-comparable across machines; publish results only together with the
-machine, the toolchain and the resolved crate versions.
+First native UDP run, 2026-12-14: Linux 6.18.64, AMD EPYC 9V74, Rust
+1.100.0, Hickory 0.26.4 / Tokio 1.54.2, Async Lattice `2f34e00` and
+Transport Lattice `7d5e0bf`. Release builds; client and responder CPUs pinned
+to 0–3 and 4–8, respectively. Five paired runs per row, 1 s warm-up, 2 s
+measurement, zero added upstream delay, one A record per answer. Values are
+medians; p99 is measured in whole microseconds (minimum 1 µs).
+
+| UDP | In flight | Native queries/s | Hickory queries/s | Native / Hickory p99 (µs) | Native / Hickory CPU ms per 1,000 |
+|---|---:|---:|---:|---:|---:|
+| Wire | 16 | 107,623 | 71,428 | 519 / 638 | 26.08 / 47.95 |
+| Wire | 256 | 101,628 | 79,138 | 5,299 / 30,367 | 29.24 / 45.42 |
+| Answer cache | 16 | 4,336,870 | 1,833,551 | 1 / 17 | 0.91 / 2.18 |
+| Answer cache | 256 | 3,943,137 | 2,221,812 | 1 / 8 | 1.00 / 1.80 |
+
+All 40 runs met the validity checks, including zero upstream queries in the
+cache measurements. The native client had 31 timeouts in 985,609 wire
+queries at concurrency 256; Hickory had zero in 775,698. Both had zero
+failures in the other rows. These are localhost comparisons, not evidence
+about other platforms, upstream latency, or other transports.

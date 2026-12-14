@@ -24,11 +24,17 @@
 //!   the responder's query counter.
 
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
+use async_lattice::{
+    executor::{BoxTask, TaskSpawner},
+    native::{RuntimeHandle, ThreadPoolHandle},
+    runtime::{oneshot, timer::Clock},
+};
 use hdrhistogram::Histogram;
 use serde_json::{Value, json};
 
@@ -244,6 +250,54 @@ where
     C: Contestant,
     F: Fn(Phase) + Send + Sync + 'static,
 {
+    closed_loop_on(
+        contestant,
+        spec,
+        on_phase,
+        |task| {
+            drop(tokio::spawn(task));
+        },
+        tokio::time::sleep,
+    )
+    .await
+}
+
+/// Runs the same load generator using the native Async Lattice worker pool.
+pub async fn closed_loop_native<C, F>(
+    contestant: Arc<C>,
+    spec: &LoadSpec,
+    on_phase: F,
+    pool: &ThreadPoolHandle,
+    clock: &RuntimeHandle,
+) -> LoadStats
+where
+    C: Contestant,
+    F: Fn(Phase) + Send + Sync + 'static,
+{
+    closed_loop_on(
+        contestant,
+        spec,
+        on_phase,
+        |task| {
+            pool.spawn_task(task);
+        },
+        |duration| clock.sleep_until(Instant::now() + duration),
+    )
+    .await
+}
+
+async fn closed_loop_on<C, F, S>(
+    contestant: Arc<C>,
+    spec: &LoadSpec,
+    on_phase: F,
+    submit: impl Fn(BoxTask),
+    sleep: impl Fn(Duration) -> S,
+) -> LoadStats
+where
+    C: Contestant,
+    F: Fn(Phase),
+    S: Future<Output = ()>,
+{
     let state = Arc::new(AtomicU8::new(WARMUP));
     let mut workers = Vec::with_capacity(spec.concurrency as usize);
     for worker in 0..spec.concurrency {
@@ -253,16 +307,18 @@ where
             .collect();
         let contestant = contestant.clone();
         let state = state.clone();
-        workers.push(tokio::spawn(async move {
-            run_worker(contestant, prepared, worker, state).await
+        let (send, receive) = oneshot::channel();
+        submit(Box::pin(async move {
+            let _ = send.send(run_worker(contestant, prepared, worker, state).await);
         }));
+        workers.push(receive);
     }
 
-    tokio::time::sleep(spec.warmup).await;
-    state.store(MEASURE, Ordering::Release);
-    let started = Instant::now();
+    sleep(spec.warmup).await;
     on_phase(Phase::MeasureStart);
-    tokio::time::sleep(spec.duration).await;
+    let started = Instant::now();
+    state.store(MEASURE, Ordering::Release);
+    sleep(spec.duration).await;
     state.store(STOP, Ordering::Release);
     let elapsed = started.elapsed();
     on_phase(Phase::MeasureEnd);
@@ -270,7 +326,9 @@ where
     let mut histogram = new_histogram();
     let mut outcomes = OutcomeCounts::default();
     for worker in workers {
-        let result = worker.await.expect("load worker panicked");
+        let result = worker
+            .await
+            .expect("load worker stopped before publishing its results");
         histogram
             .add(&result.histogram)
             .expect("histograms share bounds");
@@ -326,7 +384,17 @@ async fn run_worker<C: Contestant>(
         // section and identical for both contestants.
         iterations = iterations.wrapping_add(1);
         if iterations.is_multiple_of(16) {
-            tokio::task::yield_now().await;
+            let mut yielded = false;
+            poll_fn(|cx| {
+                if yielded {
+                    Poll::Ready(())
+                } else {
+                    yielded = true;
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+            })
+            .await;
         }
     }
     WorkerResult {

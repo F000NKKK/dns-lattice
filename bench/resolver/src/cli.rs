@@ -7,16 +7,21 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::num::NonZeroUsize;
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use async_lattice::native::{Runtime, RuntimeHandle, ThreadPool};
 
 use serde_json::{Value, json};
 
 use crate::Proto;
-use crate::dl::Connect;
-use crate::loadgen::{Contestant, LoadSpec, NameMode, Phase, closed_loop, prime};
+use crate::dl::{Connect, DlContestant};
+use crate::loadgen::{
+    Contestant, LoadSpec, NameMode, Phase, closed_loop, closed_loop_native, prime,
+};
 use crate::metrics::{self, ProcSample};
 use crate::wire::Mix;
 
@@ -207,8 +212,10 @@ impl ClientArgs {
         if parsed.concurrency == 0 || parsed.names == 0 || parsed.workers == 0 {
             return Err("--concurrency, --names and --workers must be at least 1".to_string());
         }
-        if !(parsed.warmup >= 0.0 && parsed.duration > 0.0) {
-            return Err("--warmup must be >= 0 and --duration > 0".to_string());
+        if Duration::try_from_secs_f64(parsed.warmup).is_err()
+            || !Duration::try_from_secs_f64(parsed.duration).is_ok_and(|value| !value.is_zero())
+        {
+            return Err("--warmup must be nonnegative and --duration positive; both must be finite representable times".to_string());
         }
         Ok(parsed)
     }
@@ -257,6 +264,21 @@ where
     C: Contestant,
     F: FnOnce(&Connect) -> Result<C, String>,
 {
+    client_main_with(library, false, |connect, _| build(connect))
+}
+
+/// Runs the DNS Lattice UDP contestant using the native Async Lattice executor.
+pub fn native_udp_main() -> ExitCode {
+    client_main_with("dns-lattice-native", true, |connect, handle| {
+        DlContestant::native_udp(connect, handle.expect("native worker handle"))
+    })
+}
+
+fn client_main_with<C, F>(library: &'static str, native: bool, build: F) -> ExitCode
+where
+    C: Contestant,
+    F: FnOnce(&Connect, Option<RuntimeHandle>) -> Result<C, String>,
+{
     let args = match ClientArgs::parse(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(message) => {
@@ -264,7 +286,7 @@ where
             return ExitCode::from(64);
         }
     };
-    match run_client(library, &args, build) {
+    match run_client(library, &args, native, build) {
         Ok(result) => {
             let text = serde_json::to_string_pretty(&result).expect("JSON serializes");
             let valid = result["valid"].as_bool() == Some(true);
@@ -291,10 +313,27 @@ where
     }
 }
 
-fn run_client<C, F>(library: &'static str, args: &ClientArgs, build: F) -> Result<Value, String>
+async fn prepare<C: Contestant>(contestant: C, spec: &LoadSpec) -> Result<(Arc<C>, u64), String> {
+    let primed = if spec.names == NameMode::Warm {
+        if let Some(outcome) = prime(&contestant, spec).await {
+            return Err(format!("priming the cache failed: {outcome:?}"));
+        }
+        u64::from(spec.names_per_worker)
+    } else {
+        0
+    };
+    Ok((Arc::new(contestant), primed))
+}
+
+fn run_client<C, F>(
+    library: &'static str,
+    args: &ClientArgs,
+    native: bool,
+    build: F,
+) -> Result<Value, String>
 where
     C: Contestant,
-    F: FnOnce(&Connect) -> Result<C, String>,
+    F: FnOnce(&Connect, Option<RuntimeHandle>) -> Result<C, String>,
 {
     // A provider is installed explicitly so TLS never depends on feature
     // unification picking one.
@@ -314,38 +353,71 @@ where
         names_per_worker: args.names,
         names: args.cache,
     };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(args.workers)
-        .enable_all()
-        .build()
-        .map_err(|e| format!("runtime: {e}"))?;
-
     let marks = Arc::new(Mutex::new(Marks::default()));
-    let (stats, queries_primed) = runtime.block_on(async {
-        let contestant = Arc::new(build(&connect)?);
-        let mut primed = 0;
-        if spec.names == NameMode::Warm {
-            if let Some(outcome) = prime(&*contestant, &spec).await {
-                return Err(format!("priming the cache failed: {outcome:?}"));
-            }
-            primed = u64::from(spec.names_per_worker);
-        }
-        let hook_marks = marks.clone();
-        let stats_port = args.stats_port;
-        let stats = closed_loop(contestant, &spec, move |phase| {
-            let slot = usize::from(phase == Phase::MeasureEnd);
-            let mut marks = hook_marks.lock().expect("marks lock");
-            marks.cpu[slot] = metrics::sample(None);
-            marks.stats[slot] = stats_port.and_then(fetch_stats_blocking);
-        })
-        .await;
-        Ok::<_, String>((stats, primed))
-    })?;
+    let hook_marks = marks.clone();
+    let stats_port = args.stats_port;
+    let sample = move |phase| {
+        let slot = usize::from(phase == Phase::MeasureEnd);
+        let mut marks = hook_marks.lock().expect("marks lock");
+        marks.cpu[slot] = metrics::sample(None);
+        marks.stats[slot] = stats_port.and_then(fetch_stats_blocking);
+    };
+
+    let (stats, queries_primed) = if native {
+        let count = NonZeroUsize::new(args.workers).expect("worker count validated");
+        let pool = ThreadPool::new(count).map_err(|error| error.to_string())?;
+        let pool_handle = pool.handle();
+        let worker = pool_handle
+            .next_worker()
+            .ok_or("pool stopped before startup")?;
+        let mut coordinator = Runtime::new().map_err(|error| error.to_string())?;
+        let clock = coordinator.handle();
+        // One DNS resolver and cache for all load workers. Its ports are
+        // registered on one of those workers. The coordinator only times the
+        // phases, starts tasks and gathers results; it doesn't drive DNS I/O.
+        let preparation = if spec.names == NameMode::Warm {
+            spec.names_per_worker
+        } else {
+            0
+        };
+        let budget = connect
+            .timeout
+            .checked_mul(preparation.saturating_add(1))
+            .and_then(|timeout| timeout.checked_add(spec.warmup))
+            .and_then(|timeout| timeout.checked_add(spec.duration))
+            .and_then(|timeout| timeout.checked_add(Duration::from_secs(10)))
+            .ok_or("benchmark duration overflow")?;
+        let limit = Instant::now()
+            .checked_add(budget)
+            .ok_or("benchmark deadline overflow")?;
+        let result = coordinator
+            .block_on_until(limit, async {
+                let (contestant, primed) = prepare(build(&connect, Some(worker))?, &spec).await?;
+                let stats =
+                    closed_loop_native(contestant, &spec, sample, &pool_handle, &clock).await;
+                Ok::<_, String>((stats, primed))
+            })
+            .map_err(|error| error.to_string())??;
+        pool.shutdown().map_err(|error| error.to_string())?;
+        result
+    } else {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(args.workers)
+            .enable_all()
+            .build()
+            .map_err(|e| format!("runtime: {e}"))?;
+        runtime.block_on(async {
+            let (contestant, primed) = prepare(build(&connect, None)?, &spec).await?;
+            let stats = closed_loop(contestant, &spec, sample).await;
+            Ok::<_, String>((stats, primed))
+        })?
+    };
 
     let marks = marks.lock().expect("marks lock");
     let mut invalid = Vec::new();
     let mut result = json!({
         "library": library,
+        "runtime": if native { "async-lattice" } else { "tokio" },
         "proto": args.proto.as_str(),
         "mix": args.mix.as_str(),
         "concurrency": args.concurrency,

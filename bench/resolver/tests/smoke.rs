@@ -526,24 +526,29 @@ async fn a_run_with_more_than_one_per_thousand_failures_is_invalid() {
     .iter()
     .map(|arg| (*arg).to_string())
     .collect();
-    let (ok, result) =
-        tokio::task::spawn_blocking(move || run_client(env!("CARGO_BIN_EXE_dl-client"), &args))
+    for binary in [
+        env!("CARGO_BIN_EXE_dl-client"),
+        env!("CARGO_BIN_EXE_dl-native-client"),
+    ] {
+        let args = args.clone();
+        let (ok, result) = tokio::task::spawn_blocking(move || run_client(binary, &args))
             .await
             .unwrap();
-    assert!(!ok, "{result}");
-    assert_eq!(result["valid"], false, "{result}");
-    assert!(
-        result["stats"]["outcomes"]["timeout"].as_u64().unwrap() > 0,
-        "{result}"
-    );
-    assert!(
-        result["invalid_reason"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|reason| { reason.as_str().unwrap().contains("more than 0.1%") }),
-        "{result}"
-    );
+        assert!(!ok, "{result}");
+        assert_eq!(result["valid"], false, "{result}");
+        assert!(
+            result["stats"]["outcomes"]["timeout"].as_u64().unwrap() > 0,
+            "{result}"
+        );
+        assert!(
+            result["invalid_reason"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reason| { reason.as_str().unwrap().contains("more than 0.1%") }),
+            "{result}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -643,4 +648,60 @@ async fn a_warm_run_against_a_zero_ttl_responder_is_invalid() {
             .contains("responder saw"),
         "{result}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_client_reports_wire_queries_when_cold_and_none_when_warm() {
+    for (mode, ttl) in [("cold", 0), ("warm", 3600)] {
+        let env = start(ResponderConfig {
+            ttl,
+            ..ResponderConfig::default()
+        })
+        .await;
+        let ca =
+            std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("native-{mode}.der"));
+        std::fs::write(&ca, &env.ca_der).unwrap();
+        let ports = env.responder.ports();
+        let args: Vec<_> = [
+            "--proto",
+            "udp",
+            "--port",
+            &ports.udp.to_string(),
+            "--ca",
+            ca.to_str().unwrap(),
+            "--stats-port",
+            &ports.stats.to_string(),
+            "--concurrency",
+            "16",
+            "--workers",
+            "2",
+            "--cache",
+            mode,
+            "--names",
+            "8",
+            "--warmup",
+            "0.1",
+            "--duration",
+            "0.3",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let (ok, result) = tokio::task::spawn_blocking(move || {
+            run_client(env!("CARGO_BIN_EXE_dl-native-client"), &args)
+        })
+        .await
+        .unwrap();
+        assert!(ok, "{mode}: {result}");
+        assert_eq!(result["runtime"], "async-lattice");
+        let queries = result["stats"]["queries"].as_u64().unwrap();
+        assert!(queries > 0);
+        assert_eq!(result["stats"]["outcomes"]["ok"], queries);
+        let upstream = result["responder"]["queries"].as_u64().unwrap();
+        if mode == "warm" {
+            assert_eq!(upstream, 0);
+        } else {
+            assert!(upstream > 0 && upstream + 16 >= queries);
+        }
+    }
 }

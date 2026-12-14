@@ -19,12 +19,12 @@
 #       (for example a benchmark name filter).
 #
 #   scripts/bench-resolver.sh build
-#       Builds the responder, dl-client and hk-client in release mode.
+#       Builds the responder and all clients in release mode.
 #
 #   scripts/bench-resolver.sh run [--variants LIST] [--variants-file FILE]
 #                                 [--reps N] [--duration S] [--warmup S]
 #                                 [--concurrency N] [--latency-us US]
-#                                 [--out DIR] [--no-pin]
+#                                 [--out DIR] [--no-pin] [--native-udp]
 #       Linux. Unprivileged, loopback only. For every row of
 #       bench/resolver/variants.tsv selected by LIST (comma-separated row ids
 #       or groups; default all), starts the responder (upstream TTL 0 for cold
@@ -33,8 +33,10 @@
 #       more CPUs and taskset, clients and responder are pinned to disjoint
 #       halves. DIR (default $CARGO_TARGET_DIR/results/<UTC time>) receives
 #       meta.json (commit, toolchain, resolved versions) and, per row and
-#       repetition, dl.json, hk.json and responder-<library>.json. The exit
-#       status is non-zero if any run was invalid or failed. Run `build`
+#       repetition, dl.json, hk.json and responder-<library>.json.
+#       --native-udp selects only UDP rows and uses the Async Lattice client
+#       instead of the legacy DNS Lattice client. Hickory is unchanged.
+#       The exit status is non-zero if any run was invalid or failed. Run `build`
 #       first.
 #
 # Builds go to $CARGO_TARGET_DIR, default target/bench-resolver.
@@ -194,7 +196,7 @@ start_responder() {
 
 cmd_run() {
     local variants="$ROOT/bench/resolver/variants.tsv" select="" reps=3
-    local duration=8 warmup=2 concurrency=16 latency=200 out="" pin=1
+    local duration=8 warmup=2 concurrency=16 latency=200 out="" pin=1 native=0
     while [[ $# -gt 0 ]]; do
         case $1 in
             --variants) need_value "$@"; select=$2; shift 2 ;;
@@ -206,6 +208,7 @@ cmd_run() {
             --latency-us) need_value "$@"; latency=$2; shift 2 ;;
             --out) need_value "$@"; out=$2; shift 2 ;;
             --no-pin) pin=0; shift ;;
+            --native-udp) native=1; shift ;;
             -h | --help) usage ;;
             *) die "unknown run option: $1" ;;
         esac
@@ -214,7 +217,9 @@ cmd_run() {
     [[ $reps =~ ^[0-9]+$ && $reps -ge 1 ]] || die "--reps must be a positive integer"
 
     BIN="$TARGET_DIR/release"
-    [[ -x $BIN/responder && -x $BIN/dl-client && -x $BIN/hk-client ]] ||
+    local dl_client="$BIN/dl-client"
+    [[ $native == 0 ]] || dl_client="$BIN/dl-native-client"
+    [[ -x $BIN/responder && -x $dl_client && -x $BIN/hk-client ]] ||
         die "binaries missing in $BIN; run: scripts/bench-resolver.sh build"
     [[ -n $out ]] || out="$TARGET_DIR/results/$(date -u +%Y%m%dT%H%M%SZ)"
     mkdir -p "$out"
@@ -249,9 +254,10 @@ cmd_run() {
         printf '  "reps": %s, "duration_s": %s, "warmup_s": %s,\n' "$reps" "$duration" "$warmup"
         printf '  "latency_us": %s, "default_concurrency": %s,\n' "$latency" "$concurrency"
         printf '  "pinned": %s,\n' "$([[ ${#client_pin[@]} -gt 0 ]] && echo true || echo false)"
+        printf '  "dns_runtime": "%s",\n' "$([[ $native == 1 ]] && echo async-lattice || echo tokio)"
         printf '  "resolved": [\n'
-        (cd "$ROOT/bench/resolver" && cargo tree --prefix none --depth 1 2>/dev/null) |
-            grep -E '^(hickory|dns-lattice|rustls|quinn|tokio) ' | sort -u |
+        (cd "$ROOT/bench/resolver" && cargo tree --color never --prefix none --depth 1 2>/dev/null) |
+            grep -E '^(hickory-resolver|dns-lattice|async-lattice|transport-lattice|rustls|quinn|tokio) ' | sort -u |
             sed 's/.*/    "&",/' | sed '$ s/,$//'
         printf '  ]\n}\n'
     } >"$out/meta.json"
@@ -260,6 +266,7 @@ cmd_run() {
     local failed=0 ran=0 id group proto mix cache conc
     while IFS=$'\t' read -r id group proto mix cache conc; do
         [[ -z $id || $id == \#* ]] && continue
+        [[ $native == 0 || $proto == udp ]] || continue
         if [[ -n $select ]]; then
             local wanted=0 token
             for token in ${select//,/ }; do
@@ -287,7 +294,9 @@ cmd_run() {
                 [[ -z $client_workers ]] || extra=(--workers "$client_workers")
                 log "$id rep $rep $lib"
                 local status=0
-                "${client_pin[@]}" "$BIN/$lib-client" --proto "$proto" --port "$port" \
+                local client="$BIN/hk-client"
+                [[ $lib != dl ]] || client="$dl_client"
+                "${client_pin[@]}" "$client" --proto "$proto" --port "$port" \
                     --ca "$CA_FILE" --mix "$mix" --cache "$cache" --concurrency "$conc" \
                     --warmup "$warmup" --duration "$duration" --stats-port "$stats" \
                     "${extra[@]}" --out "$dir/$lib.json" || status=$?

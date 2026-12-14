@@ -19,6 +19,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
 
+use async_lattice::native::RuntimeHandle;
 use dns_lattice::core::Error;
 use dns_lattice::engine::Resolver;
 use dns_lattice::model::{
@@ -26,11 +27,12 @@ use dns_lattice::model::{
     UpstreamGroupId,
 };
 use dns_lattice::upstream::{
-    Doh3Backend, Doh3BackendConfig, DohBackend, DohBackendConfig, DohMethod, DoqBackend,
-    DoqBackendConfig, DotBackend, DotBackendConfig, PoolConfig, TcpBackend, TcpBackendConfig,
-    UdpBackend, UdpBackendConfig,
+    DatagramBackend, Doh3Backend, Doh3BackendConfig, DohBackend, DohBackendConfig, DohMethod,
+    DoqBackend, DoqBackendConfig, DotBackend, DotBackendConfig, PoolConfig, TcpBackend,
+    TcpBackendConfig, UdpBackend, UdpBackendConfig,
 };
 use rustls::pki_types::ServerName;
+use transport_lattice::NativeProvider;
 
 use crate::Proto;
 use crate::fixture::{self, SERVER_NAME};
@@ -160,6 +162,37 @@ impl DlContestant {
                 )
             }
         }
+        .build();
+        Ok(Self {
+            resolver,
+            next_id: AtomicU16::new(1),
+        })
+    }
+
+    /// Builds the native UDP contestant (no Tokio transport or executor).
+    pub fn native_udp(connect: &Connect, handle: RuntimeHandle) -> Result<Self, String> {
+        if connect.proto != Proto::Udp {
+            return Err("the native benchmark supports only UDP".to_string());
+        }
+        let provider = NativeProvider::new(handle.reactor().clone());
+        let backend = DatagramBackend::with_transport(
+            UdpBackendConfig {
+                server: SocketAddr::from((Ipv4Addr::LOCALHOST, connect.port)),
+                timeout: connect.timeout,
+                bind_addr: None,
+            },
+            PoolConfig::new(),
+            provider,
+            Arc::new(handle),
+        )
+        .map_err(|error| error.to_string())?;
+        let group = UpstreamGroupId::new("bench");
+        let resolver = Resolver::builder(
+            SplitDnsPolicy::builder()
+                .default_group(group.clone())
+                .build(),
+        )
+        .backend(group, backend)
         .build();
         Ok(Self {
             resolver,
