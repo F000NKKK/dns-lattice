@@ -53,10 +53,13 @@ reconnects for a subsequent request with no retry. This covers the autonomous
 close and reopen behavior of the legacy scripted idle test
 `an_idle_connection_is_closed_at_the_idle_timeout`. A separate native TCP
 fixture holds a request beyond an idle interval, admits a second on the same
-socket, and observes EOF only after a fresh idle interval following the final
-reply. It covers the busy-to-idle behavior of
-`without_a_lifetime_a_connection_that_turns_idle_after_a_busy_wakeup_is_closed`
-without assuming a maintenance wake while the only connection is busy.
+socket, and reuses it again before the idle deadline. The old deadline does
+not close the refreshed connection; EOF arrives after a fresh interval
+without a further acquire. This covers the busy-to-idle behavior of
+`without_a_lifetime_a_connection_that_turns_idle_after_a_busy_wakeup_is_closed`.
+The native variants with and without a maximum lifetime replace the legacy
+Tokio activity-reset tests, without assuming that maintenance wakes while
+every connection is busy.
 The native TCP lifetime fixture maps
 `an_old_connection_drains_and_a_new_one_takes_over` to two real sockets:
 the new query uses a replacement while the old query still gets its answer;
@@ -75,8 +78,7 @@ covers the earlier-idle-deadline behavior of
 Two unanswered requests stay on the original connection; the proactively
 opened spare never receives a lease and still closes at the idle deadline.
 There is no new query or lease release to wake maintenance after it opens.
-Legacy virtual-time tests remain for their exact clock and pool assertions,
-including activity reset.
+Other legacy virtual-time tests remain for their exact clock and pool assertions.
 
 Remove Tokio/async-io, Hyper and Quinn from the resulting production DNS
 profiles once their behavior has a passing native replacement, not before.

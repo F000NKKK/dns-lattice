@@ -23,28 +23,6 @@ async fn an_idle_connection_is_closed_at_the_idle_timeout() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn activity_defers_the_idle_close_and_a_busy_connection_never_idles() {
-    let fake = Fake::new();
-    let pool = pool_with(config(1, 8).idle_timeout(Duration::from_secs(20)), &fake);
-    let busy = pool.acquire(deadline()).await.unwrap();
-    tokio::time::advance(Duration::from_secs(60)).await;
-    settle().await;
-    assert_eq!(pool.stats().connections_open(), 1, "in flight, not idle");
-    drop(busy); // idle clock restarts here
-    tokio::time::advance(Duration::from_secs(15)).await;
-    settle().await;
-    assert_eq!(pool.stats().connections_open(), 1);
-    pool.acquire(deadline()).await.unwrap().complete(); // activity
-    tokio::time::advance(Duration::from_secs(15)).await;
-    settle().await;
-    assert_eq!(pool.stats().connections_open(), 1, "idle clock was reset");
-    tokio::time::advance(Duration::from_secs(6)).await;
-    settle().await;
-    assert_eq!(pool.stats().connections_open(), 0);
-    assert_eq!(pool.stats().closed_idle(), 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn without_a_lifetime_a_connection_that_turns_idle_after_a_busy_wakeup_is_closed() {
     let fake = Fake::new();
     let pool = pool_with(
@@ -68,32 +46,6 @@ async fn without_a_lifetime_a_connection_that_turns_idle_after_a_busy_wakeup_is_
     assert_eq!(pool.stats().connections_open(), 0);
     assert_eq!(pool.stats().closed_idle(), 1);
     assert!(fake.probe(0).closed.load(Ordering::SeqCst));
-}
-
-#[tokio::test(start_paused = true)]
-async fn activity_defers_the_idle_close_without_a_lifetime() {
-    let fake = Fake::new();
-    let pool = pool_with(
-        config(1, 8)
-            .max_lifetime(None)
-            .idle_timeout(Duration::from_secs(20)),
-        &fake,
-    );
-    let busy = pool.acquire(deadline()).await.unwrap();
-    tokio::time::advance(Duration::from_secs(60)).await;
-    settle().await;
-    assert_eq!(pool.stats().connections_open(), 1, "in flight, not idle");
-    drop(busy);
-    tokio::time::advance(Duration::from_secs(15)).await;
-    settle().await;
-    pool.acquire(deadline()).await.unwrap().complete();
-    tokio::time::advance(Duration::from_secs(15)).await;
-    settle().await;
-    assert_eq!(pool.stats().connections_open(), 1);
-    tokio::time::advance(Duration::from_secs(6)).await;
-    settle().await;
-    assert_eq!(pool.stats().connections_open(), 0);
-    assert_eq!(pool.stats().closed_idle(), 1);
 }
 
 #[tokio::test(start_paused = true)]

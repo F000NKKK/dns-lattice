@@ -721,10 +721,19 @@ fn native_tcp_idle_reaper_closes_the_socket_without_another_query() {
 
 #[test]
 fn native_tcp_busy_connection_survives_idle_window_and_starts_a_fresh_one() {
+    native_tcp_activity_defers_idle_close(None);
+}
+
+#[test]
+fn native_tcp_activity_defers_idle_close_with_a_lifetime() {
+    native_tcp_activity_defers_idle_close(Some(Duration::from_secs(30)));
+}
+
+fn native_tcp_activity_defers_idle_close(lifetime: Option<Duration>) {
     let mut runtime = Runtime::new().unwrap();
     let clock = Arc::new(runtime.handle());
-    let timeout = Duration::from_secs(8);
-    let idle = Duration::from_secs(1);
+    let timeout = Duration::from_secs(9);
+    let idle = Duration::from_secs(2);
     runtime
         .block_on_until(Instant::now() + timeout, async {
             let provider = NativeProvider::new(clock.reactor().clone());
@@ -737,7 +746,7 @@ fn native_tcp_busy_connection_survives_idle_window_and_starts_a_fresh_one() {
                     .max_connections(1)
                     .max_in_flight(2)
                     .idle_timeout(idle)
-                    .max_lifetime(None),
+                    .max_lifetime(lifetime),
                 TransportTcpProvider::new(
                     provider,
                     Arc::clone(&clock),
@@ -756,6 +765,7 @@ fn native_tcp_busy_connection_survives_idle_window_and_starts_a_fresh_one() {
             .unwrap();
             let first = query(17, "slow.example");
             let second = query(21, "next.example");
+            let third = query(25, "idle-refresh.example");
             let (ready, start_second) = oneshot::channel();
 
             let server = async {
@@ -786,10 +796,29 @@ fn native_tcp_busy_connection_survives_idle_window_and_starts_a_fresh_one() {
                     .await
                     .unwrap();
 
-                // The fresh idle interval begins when the last lease drops,
-                // not when the connection was opened or the request sent.
+                // Reuse during the first idle window, on this same socket.
+                let mut refresh = read_message(&mut reader, &mut buffer).await;
+                assert_eq!(refresh.questions, third.questions);
+                assert!(final_reply.elapsed() < idle);
+                refresh.header.qr = true;
+                let refreshed_at = Instant::now();
+                write_all(&mut writer, &encode_frame(&refresh).unwrap())
+                    .await
+                    .unwrap();
+
+                // The old idle deadline must not retire the refreshed socket.
+                clock
+                    .reactor()
+                    .sleep_until(final_reply + idle + Duration::from_millis(100))
+                    .await;
+                let stats = backend.stats();
+                assert_eq!(stats.connections_open(), 1);
+                assert_eq!(stats.in_flight(), 0);
+                assert_eq!(stats.closed_idle(), 0);
+
+                // No additional acquire should be necessary to retire it.
                 assert_eq!(reader.read_append(&mut buffer).await.unwrap(), 0);
-                assert!(final_reply.elapsed() >= idle);
+                assert!(refreshed_at.elapsed() >= idle);
             };
 
             let slow = async {
@@ -809,6 +838,11 @@ fn native_tcp_busy_connection_survives_idle_window_and_starts_a_fresh_one() {
             };
             let client = async {
                 async_lattice::join!(slow, next);
+                assert_eq!(backend.stats().in_flight(), 0);
+                clock.reactor().sleep_until(Instant::now() + idle / 2).await;
+                let reply = backend.query(&third).await.unwrap();
+                assert_eq!(reply.header.id, third.header.id);
+                assert_eq!(reply.questions, third.questions);
             };
             async_lattice::join!(server, client);
             let stats = backend.stats();
