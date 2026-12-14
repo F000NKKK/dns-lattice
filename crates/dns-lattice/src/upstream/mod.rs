@@ -265,6 +265,17 @@ pub(crate) fn validate_response(
     Ok(())
 }
 
+/// A reliable framed stream cannot complete a query with a partial answer.
+fn validate_stream_response(query: &Message, answer: &Message, id_check: IdCheck) -> Result<()> {
+    validate_response(query, answer, id_check)?;
+    if answer.header.truncated {
+        return Err(Error::Transport(
+            "upstream sent a truncated DNS stream response".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// A public, async, object-safe upstream DNS backend seam: given a query
 /// [`Message`], resolve it against this backend and return the answer.
 ///
@@ -728,7 +739,7 @@ where
             write_encoded_frame(stream, budget, &frame).await?;
         }
         let response = decode_upstream_response(&read_framed_bytes(stream, budget).await?)?;
-        validate_response(query, &response, id_check)?;
+        validate_stream_response(query, &response, id_check)?;
         Ok(response)
     })
     .await

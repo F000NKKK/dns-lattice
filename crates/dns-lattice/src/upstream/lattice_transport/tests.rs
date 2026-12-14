@@ -138,6 +138,15 @@ fn expired_connect_budget_does_not_open_a_socket() {
 
 #[test]
 fn native_udp_retries_without_edns_then_falls_back_to_native_tcp() {
+    native_truncated_udp_fallback(false);
+}
+
+#[test]
+fn native_udp_then_truncated_tcp_does_not_retry_the_query() {
+    native_truncated_udp_fallback(true);
+}
+
+fn native_truncated_udp_fallback(truncated_tcp: bool) {
     use transport_lattice::platform::{UdpBind, UdpSocket};
 
     let mut runtime = Runtime::new().unwrap();
@@ -199,16 +208,22 @@ fn native_udp_retries_without_edns_then_falls_back_to_native_tcp() {
                 let mut answer = read_message(&mut reader, &mut Vec::new()).await;
                 assert!(answer.edns().unwrap().is_none());
                 answer.header.qr = true;
+                answer.header.truncated = truncated_tcp;
                 write_all(&mut writer, &encode_frame(&answer).unwrap())
                     .await
                     .unwrap();
                 wait.await.unwrap();
             };
             let client = async {
-                let answer = backend.resolve(&query(99, "example.com")).await.unwrap();
-                assert_eq!(answer.header.id, 99);
-                assert!(answer.header.qr);
-                assert!(!answer.header.truncated);
+                let result = backend.resolve(&query(99, "example.com")).await;
+                if truncated_tcp {
+                    assert!(matches!(result, Err(Error::Transport(_))), "{result:?}");
+                } else {
+                    let answer = result.unwrap();
+                    assert_eq!(answer.header.id, 99);
+                    assert!(answer.header.qr);
+                    assert!(!answer.header.truncated);
+                }
                 done.send(()).unwrap();
             };
             async_lattice::join!(server, client);
@@ -261,6 +276,58 @@ fn native_udp_listener_serves_dns_without_external_runtime() {
                 assert_eq!(message.header.rcode, Rcode::ServFail);
             };
             async_lattice::join!(server, request);
+        })
+        .unwrap();
+}
+
+#[test]
+fn native_tcp_rejects_truncation_without_retrying_the_connection() {
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(runtime.handle());
+    let timeout = Duration::from_secs(3);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let backend = PipelinedStreamBackend::new(
+                PoolConfig::new().max_connections(1),
+                TransportTcpProvider::new(
+                    provider,
+                    Arc::clone(&clock),
+                    TcpBackendConfig {
+                        server: address,
+                        connect_timeout: timeout,
+                        read_timeout: timeout,
+                    },
+                ),
+                timeout,
+                timeout,
+                "tcp",
+                &address.to_string(),
+                Arc::clone(&clock),
+            )
+            .unwrap();
+            let (done, wait) = oneshot::channel();
+            let server = async {
+                let (mut reader, mut writer) = listener.accept().await.unwrap().split();
+                let mut answer = read_message(&mut reader, &mut Vec::new()).await;
+                answer.header.qr = true;
+                answer.header.truncated = true;
+                write_all(&mut writer, &encode_frame(&answer).unwrap())
+                    .await
+                    .unwrap();
+                wait.await.unwrap();
+            };
+            let client = async {
+                let outcome = backend.query(&query(99, "example.com")).await;
+                assert!(matches!(outcome, Err(Error::Transport(_))), "{outcome:?}");
+                assert_eq!(backend.stats().connections_opened(), 1);
+                done.send(()).unwrap();
+            };
+            async_lattice::join!(server, client);
         })
         .unwrap();
 }

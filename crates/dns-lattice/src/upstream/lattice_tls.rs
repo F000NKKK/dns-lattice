@@ -21,7 +21,7 @@ use super::{
     byte_stream::pool::{Connection, IdlePool},
     decode_upstream_response,
     framing::{Frames, write_frame},
-    validate_response,
+    validate_stream_response,
 };
 
 type Reader<P> = <<P as TcpConnector>::Connection as TcpConnection>::Reader;
@@ -157,7 +157,7 @@ where
                     .next(&mut connection.stream)
                     .await?,
             )?;
-            validate_response(query, &response, IdCheck::Match)?;
+            validate_stream_response(query, &response, IdCheck::Match)?;
             Ok(response)
         })
         .await

@@ -395,3 +395,44 @@ fn injected_clock_bounds_socket_setup_edns_retry_and_tcp_fallback() {
         }
     }
 }
+
+#[test]
+fn truncated_tcp_fallback_is_not_reported_as_a_success_or_retried() {
+    struct StillTruncated(AtomicUsize);
+
+    #[async_trait]
+    impl UpstreamBackend for StillTruncated {
+        async fn resolve(&self, query: &Message) -> Result<Message> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            let mut answer = query.clone();
+            answer.header.qr = true;
+            answer.header.truncated = true;
+            Ok(answer)
+        }
+    }
+
+    let query = query();
+    let mut truncated = query.clone();
+    truncated.header.qr = true;
+    truncated.header.truncated = true;
+    let socket = Arc::new(MockSocket::default());
+    socket
+        .received
+        .lock()
+        .unwrap()
+        .push_back(truncated.encode().unwrap());
+    let fallback = Arc::new(StillTruncated(AtomicUsize::new(0)));
+    let backend = DatagramBackend::new(
+        UdpBackendConfig {
+            server: "127.0.0.1:53".parse().unwrap(),
+            timeout: Duration::from_secs(1),
+            bind_addr: None,
+        },
+        Arc::new(Provider(socket.clone())),
+        fallback.clone(),
+    );
+    let outcome = crate::test_runtime::run(backend.resolve(&query));
+    assert!(matches!(outcome, Err(Error::Transport(_))), "{outcome:?}");
+    assert_eq!(socket.sent.lock().unwrap().len(), 1);
+    assert_eq!(fallback.0.load(Ordering::SeqCst), 1);
+}

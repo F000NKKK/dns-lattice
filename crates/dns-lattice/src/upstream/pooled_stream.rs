@@ -20,7 +20,7 @@ use super::{
     IdCheck, UpstreamBackend, encode_frame,
     multiplex::{Connection, Failure, Submitted, run_reader, run_writer},
     pool::{Connector, PoolConfig, PoolHooks, PoolStats, RuntimePool},
-    validate_response,
+    validate_stream_response,
 };
 
 /// Explicit runtime for a pipelined stream backend. Its task handles may
@@ -330,7 +330,8 @@ impl<O: SplitStreamProvider, R: StreamRuntime> PipelinedStreamBackend<O, R> {
                 guard.disarm();
                 // The wire id matched; the question and QR bit are checked
                 // against the caller's query.
-                validate_response(query, &answer, IdCheck::Ignore).map_err(AttemptError::final_)?;
+                validate_stream_response(query, &answer, IdCheck::Ignore)
+                    .map_err(AttemptError::final_)?;
                 answer.header.id = query.header.id;
                 lease.complete();
                 Ok(answer)

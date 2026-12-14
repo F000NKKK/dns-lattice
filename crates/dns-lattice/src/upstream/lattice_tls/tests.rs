@@ -12,6 +12,8 @@ use transport_lattice::{
     platform::{TcpBind, TcpListener},
 };
 
+use crate::upstream::validate_response;
+
 use super::*;
 
 fn configs() -> (Arc<ServerConfig>, Arc<ClientConfig>) {

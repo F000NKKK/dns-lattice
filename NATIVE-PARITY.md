@@ -42,8 +42,8 @@ Initial test mapping (Hickory 0.26.4; partial matches remain open):
 
 | Upstream test | Lattice evidence or next contract |
 |---|---|
-| `hickory-resolver/src/name_server_pool.rs::test_truncated_udp_then_tcp_no_infinite_retry` | `both_native_lattice_and_hickory_fall_back_to_tcp_on_udp_truncation` covers the positive transition. Add the separate case where TCP itself returns TC and verify that no retry loop starts. |
-| `hickory-resolver/src/name_server_pool.rs::test_truncated_tcp_only_no_infinite_retry` | Open: fail the query on an incomplete TCP answer, without recreating the connection to repeat it. |
+| `hickory-resolver/src/name_server_pool.rs::test_truncated_udp_then_tcp_no_infinite_retry` | `both_native_lattice_and_hickory_fall_back_to_tcp_on_udp_truncation` covers the positive case; `native_udp_then_truncated_tcp_does_not_retry_the_query` covers the failed fallback over real loopback sockets. |
+| `hickory-resolver/src/name_server_pool.rs::test_truncated_tcp_only_no_infinite_retry` | `native_tcp_rejects_truncation_without_retrying_the_connection` verifies one connection and a transport error for the incomplete answer. |
 | `hickory-net/src/udp/udp_client_stream.rs::test_ignore_invalid_message_truncated_id` and `test_ignore_invalid_message_truncated_header` | `ignores_wrong_responses_and_falls_back_on_truncation_without_tokio` exercises the parser rejection class. Exact truncated-ID and header fixtures on the native socket still need separate tests. |
 
 DNSSEC must cover trust anchors and key discovery, validated positive and

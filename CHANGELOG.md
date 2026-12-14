@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Report truncated framed DNS answers as upstream failures, including when a UDP query already fell back to TCP. Do not retry the same truncated stream exchange.
+
 - Native HTTP/1.1 DoH clients can select GET as well as POST without an extra encoding dependency. The TLS-backed POST path remains the default.
 
 - Remove the unreleased `async-io` and `tls-stream` adapters and their features.

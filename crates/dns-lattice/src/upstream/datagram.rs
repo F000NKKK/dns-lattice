@@ -180,7 +180,7 @@ impl DatagramBackend {
                 return Err(Error::Timeout);
             }
             let answer = self.fallback.resolve(query).await?;
-            validate_response(query, &answer, IdCheck::Match)?;
+            super::validate_stream_response(query, &answer, IdCheck::Match)?;
             return Ok(answer);
         }
         Ok(response)

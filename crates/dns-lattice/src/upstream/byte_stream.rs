@@ -2,7 +2,7 @@
 
 use super::{
     IdCheck, TcpBackendConfig, UpstreamBackend, decode_upstream_response, encode_frame,
-    validate_response,
+    validate_stream_response,
 };
 pub(super) mod pool;
 use crate::executor::{
@@ -241,7 +241,7 @@ async fn exchange(
         .await
         .map_err(ExchangeError::Io)?;
     let response = decode_upstream_response(response_buffer).map_err(ExchangeError::Response)?;
-    validate_response(query, &response, IdCheck::Match).map_err(ExchangeError::Response)?;
+    validate_stream_response(query, &response, IdCheck::Match).map_err(ExchangeError::Response)?;
     Ok(response)
 }
 
