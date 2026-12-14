@@ -55,6 +55,9 @@ const MAX_MESSAGE: usize = 65_535;
 /// responder is never the stream-limit bottleneck.
 const QUIC_STREAMS: u32 = 4_096;
 
+/// Requested kernel receive queue for the shared UDP fixture socket.
+pub const DEFAULT_UDP_RECEIVE_BUFFER: usize = 1024 * 1024;
+
 /// How the responder answers.
 #[derive(Debug, Clone, Copy)]
 pub struct ResponderConfig {
@@ -65,6 +68,8 @@ pub struct ResponderConfig {
     /// Drop every N-th received query without answering; 0 drops none and
     /// 1 drops all.
     pub drop_every: u64,
+    /// Requested UDP socket receive buffer; zero keeps the OS default.
+    pub udp_receive_buffer: usize,
 }
 
 impl Default for ResponderConfig {
@@ -73,6 +78,7 @@ impl Default for ResponderConfig {
             ttl: 0,
             latency: Duration::ZERO,
             drop_every: 0,
+            udp_receive_buffer: DEFAULT_UDP_RECEIVE_BUFFER,
         }
     }
 }
@@ -211,9 +217,25 @@ struct Shared {
     config: ResponderConfig,
     counters: Counters,
     received: AtomicU64,
+    udp_receive_buffer: usize,
+    #[cfg(target_os = "linux")]
+    udp_inode: Option<u64>,
 }
 
 impl Shared {
+    fn stats_json(&self) -> Value {
+        let mut stats = self.counters.to_json();
+        stats["udp_receive_buffer_bytes"] = json!(self.udp_receive_buffer);
+        #[cfg(target_os = "linux")]
+        if let Some(drops) = self.udp_inode.and_then(|inode| {
+            let table = std::fs::read_to_string("/proc/net/udp").ok()?;
+            udp_queue_drops(&table, inode)
+        }) {
+            stats["udp_queue_drops"] = json!(drops);
+        }
+        stats
+    }
+
     /// Counts and answers one query received over `proto`: `Ok(Some)` is
     /// the answer, `Ok(None)` a deliberate drop, `Err` a malformed query.
     async fn reply(&self, proto: Proto, bytes: &[u8]) -> Result<Option<Vec<u8>>, WireError> {
@@ -279,15 +301,21 @@ impl Responder {
     /// Returns an error if a socket cannot be bound or the TLS fixture
     /// cannot be turned into server configurations.
     pub async fn start(fixture: &Fixture, config: ResponderConfig) -> io::Result<Responder> {
+        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let udp = Arc::new(UdpSocket::bind(loopback).await?);
+        let socket = socket2::SockRef::from(udp.as_ref());
+        if config.udp_receive_buffer != 0 {
+            socket.set_recv_buffer_size(config.udp_receive_buffer)?;
+        }
         let shared = Arc::new(Shared {
             config,
             counters: Counters::default(),
             received: AtomicU64::new(0),
+            udp_receive_buffer: socket.recv_buffer_size()?,
+            #[cfg(target_os = "linux")]
+            udp_inode: socket_inode(&udp),
         });
-        let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         let mut listeners = Vec::new();
-
-        let udp = Arc::new(UdpSocket::bind(loopback).await?);
         let udp_port = udp.local_addr()?.port();
         for _ in 0..2 {
             let task = tokio::spawn(serve_udp(udp.clone(), shared.clone()));
@@ -343,6 +371,11 @@ impl Responder {
     /// The live counters.
     pub fn counters(&self) -> &Counters {
         &self.shared.counters
+    }
+
+    /// Samples counters and the actual socket buffer before shutdown.
+    pub fn stats_json(&self) -> Value {
+        self.shared.stats_json()
     }
 
     /// Stops accepting new connections and datagrams.
@@ -674,9 +707,33 @@ async fn doq_stream(shared: Arc<Shared>, mut send: quinn::SendStream, mut recv: 
 
 // ---------------------------------------------------------------- stats ---
 
+#[cfg(target_os = "linux")]
+fn socket_inode(socket: &UdpSocket) -> Option<u64> {
+    use std::os::fd::AsRawFd;
+    let target = std::fs::read_link(format!("/proc/self/fd/{}", socket.as_raw_fd())).ok()?;
+    target
+        .to_str()?
+        .strip_prefix("socket:[")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
+}
+
+#[cfg(target_os = "linux")]
+fn udp_queue_drops(table: &str, inode: u64) -> Option<u64> {
+    table.lines().skip(1).find_map(|line| {
+        let mut fields = line.split_ascii_whitespace();
+        if fields.nth(9)?.parse::<u64>().ok()? != inode {
+            return None;
+        }
+        // Inode is followed by refcount, pointer and drops.
+        fields.nth(2)?.parse().ok()
+    })
+}
+
 async fn serve_stats(listener: TcpListener, shared: Arc<Shared>) {
     while let Ok((mut stream, _)) = listener.accept().await {
-        let mut line = shared.counters.to_json().to_string();
+        let mut line = shared.stats_json().to_string();
         line.push('\n');
         let _ = stream.write_all(line.as_bytes()).await;
         let _ = stream.shutdown().await;
@@ -693,4 +750,15 @@ pub async fn fetch_stats(port: u16) -> io::Result<Value> {
     let mut text = String::new();
     stream.read_to_string(&mut text).await?;
     serde_json::from_str(&text).map_err(|err| io_err("stats reply", err))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #[test]
+    fn reports_only_drops_from_the_matching_socket_inode() {
+        let table = "header\n  0: 0100007F:1234 00000000:0000 07 0:0 00:0 0 0 0 17 2 0 999\n  1: 0100007F:1234 00000000:0000 07 0:0 00:0 0 0 0 42 2 0 5";
+        assert_eq!(super::udp_queue_drops(table, 42), Some(5));
+        assert_eq!(super::udp_queue_drops(table, 18), None);
+        assert_eq!(super::udp_queue_drops("header\n  1: broken", 42), None);
+    }
 }

@@ -59,6 +59,7 @@ h3-quinn = "0.0.10"
 rcgen = "0.14.10"
 hdrhistogram = { version = "7", default-features = false }
 serde_json = "1.0.151"
+socket2 = "0.6"
 
 [dev-dependencies]
 # Codec and name comparison only: `std` (its only default feature), no

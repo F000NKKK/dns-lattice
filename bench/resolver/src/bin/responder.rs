@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use dns_lattice_bench_resolver::cli::Args;
 use dns_lattice_bench_resolver::fixture::Fixture;
-use dns_lattice_bench_resolver::responder::{Responder, ResponderConfig};
+use dns_lattice_bench_resolver::responder::{
+    DEFAULT_UDP_RECEIVE_BUFFER, Responder, ResponderConfig,
+};
 use serde_json::json;
 use tokio::io::AsyncReadExt;
 
@@ -49,11 +51,19 @@ usage: responder --ca-out FILE [options]
   --latency-us MICROS  delay before every answer (default 0)
   --drop-every N       leave every N-th query unanswered; 1 drops all
                        (default 0: none)
+  --udp-recv-buffer B  UDP receive queue request (default 1048576; 0 keeps OS default)
   --out FILE           write the final counters there on exit";
 
 fn main() -> ExitCode {
     let args = match Args::parse(std::env::args().skip(1)).and_then(|args| {
-        args.only(&["ca-out", "ttl", "latency-us", "drop-every", "out"])?;
+        args.only(&[
+            "ca-out",
+            "ttl",
+            "latency-us",
+            "drop-every",
+            "udp-recv-buffer",
+            "out",
+        ])?;
         Ok(args)
     }) {
         Ok(args) => args,
@@ -77,6 +87,7 @@ fn run(args: &Args) -> Result<(), String> {
         ttl: args.parsed("ttl", 0)?,
         latency: Duration::from_micros(args.parsed("latency-us", 0)?),
         drop_every: args.parsed("drop-every", 0)?,
+        udp_receive_buffer: args.parsed("udp-recv-buffer", DEFAULT_UDP_RECEIVE_BUFFER)?,
     };
     let ca_out = args.required("ca-out")?.to_string();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -110,12 +121,12 @@ fn run(args: &Args) -> Result<(), String> {
                 }
             }
         }
-        responder.shutdown();
         if let Some(path) = args.get("out") {
-            let text = serde_json::to_string_pretty(&responder.counters().to_json())
-                .expect("JSON serializes");
+            let text =
+                serde_json::to_string_pretty(&responder.stats_json()).expect("JSON serializes");
             std::fs::write(path, text + "\n").map_err(|e| format!("writing {path}: {e}"))?;
         }
+        responder.shutdown();
         Ok(())
     })
 }

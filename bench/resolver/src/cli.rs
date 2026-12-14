@@ -467,6 +467,21 @@ where
                         Value::Null
                     },
                 });
+                if args.proto == Proto::Udp {
+                    let stat =
+                        |mark: usize, key: &str| marks.stats[mark].as_ref()?.get(key)?.as_u64();
+                    result["responder"]["udp_receive_buffer_bytes"] =
+                        json!(stat(1, "udp_receive_buffer_bytes"));
+                    let drops = stat(1, "udp_queue_drops")
+                        .zip(stat(0, "udp_queue_drops"))
+                        .and_then(|(end, start)| end.checked_sub(start));
+                    result["responder"]["udp_queue_drops"] = json!(drops);
+                    if let Some(drops) = drops.filter(|drops| *drops != 0) {
+                        invalid.push(format!(
+                            "UDP responder kernel queue dropped {drops} packets"
+                        ));
+                    }
+                }
                 if args.cache == NameMode::Warm && upstream > 0 {
                     invalid.push(format!(
                         "warm run: the responder saw {upstream} queries during the measurement"

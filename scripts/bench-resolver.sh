@@ -24,7 +24,7 @@
 #   scripts/bench-resolver.sh run [--variants LIST] [--variants-file FILE]
 #                                 [--reps N] [--duration S] [--warmup S]
 #                                 [--concurrency N] [--latency-us US]
-#                                 [--out DIR] [--no-pin] [--native-udp]
+#                                 [--out DIR] [--no-pin] [--native-udp] [--udp-recv-buffer BYTES]
 #       Linux. Unprivileged, loopback only. For every row of
 #       bench/resolver/variants.tsv selected by LIST (comma-separated row ids
 #       or groups; default all), starts the responder (upstream TTL 0 for cold
@@ -36,6 +36,7 @@
 #       repetition, dl.json, hk.json and responder-<library>.json.
 #       --native-udp selects only UDP rows and uses the Async Lattice client
 #       instead of the legacy DNS Lattice client. Hickory is unchanged.
+#       --udp-recv-buffer defaults to 1048576 requested bytes; 0 uses the OS default.
 #       The exit status is non-zero if any run was invalid or failed. Run `build`
 #       first.
 #
@@ -171,9 +172,9 @@ json_port() {
     sed -n "s/.*\"$2\":\([0-9][0-9]*\).*/\1/p" "$1" | head -n 1
 }
 
-# start_responder TTL LATENCY_US COUNTERS_FILE: sets READY_FILE and CA_FILE.
+# start_responder TTL LATENCY_US COUNTERS_FILE UDP_BUFFER: sets READY_FILE and CA_FILE.
 start_responder() {
-    local ttl=$1 latency=$2 counters=$3
+    local ttl=$1 latency=$2 counters=$3 udp_buffer=$4
     READY_FILE="$WORK_DIR/ready.json"
     CA_FILE="$WORK_DIR/ca.der"
     : >"$READY_FILE"
@@ -182,7 +183,7 @@ start_responder() {
     mkfifo "$fifo"
     exec {RESPONDER_FD}<>"$fifo"
     "${RESPONDER_PIN[@]}" "$BIN/responder" --ca-out "$CA_FILE" --ttl "$ttl" \
-        --latency-us "$latency" --out "$counters" <"$fifo" >"$READY_FILE" {RESPONDER_FD}>&- &
+        --latency-us "$latency" --udp-recv-buffer "$udp_buffer" --out "$counters" <"$fifo" >"$READY_FILE" {RESPONDER_FD}>&- &
     RESPONDER_PID=$!
     rm -f "$fifo"
     local waited=0
@@ -196,7 +197,7 @@ start_responder() {
 
 cmd_run() {
     local variants="$ROOT/bench/resolver/variants.tsv" select="" reps=3
-    local duration=8 warmup=2 concurrency=16 latency=200 out="" pin=1 native=0
+    local duration=8 warmup=2 concurrency=16 latency=200 out="" pin=1 native=0 udp_buffer=1048576
     while [[ $# -gt 0 ]]; do
         case $1 in
             --variants) need_value "$@"; select=$2; shift 2 ;;
@@ -206,6 +207,7 @@ cmd_run() {
             --warmup) need_value "$@"; warmup=$2; shift 2 ;;
             --concurrency) need_value "$@"; concurrency=$2; shift 2 ;;
             --latency-us) need_value "$@"; latency=$2; shift 2 ;;
+            --udp-recv-buffer) need_value "$@"; udp_buffer=$2; shift 2 ;;
             --out) need_value "$@"; out=$2; shift 2 ;;
             --no-pin) pin=0; shift ;;
             --native-udp) native=1; shift ;;
@@ -214,6 +216,7 @@ cmd_run() {
         esac
     done
     [[ -f $variants ]] || die "no variants file: $variants"
+    [[ $udp_buffer =~ ^(0|[1-9][0-9]*)$ ]] || die "--udp-recv-buffer must be a nonnegative integer"
     [[ $reps =~ ^[0-9]+$ && $reps -ge 1 ]] || die "--reps must be a positive integer"
 
     BIN="$TARGET_DIR/release"
@@ -253,6 +256,7 @@ cmd_run() {
         printf '  "cpus": %s,\n' "$cpus"
         printf '  "reps": %s, "duration_s": %s, "warmup_s": %s,\n' "$reps" "$duration" "$warmup"
         printf '  "latency_us": %s, "default_concurrency": %s,\n' "$latency" "$concurrency"
+        printf '  "udp_receive_buffer_requested": %s,\n' "$udp_buffer"
         printf '  "pinned": %s,\n' "$([[ ${#client_pin[@]} -gt 0 ]] && echo true || echo false)"
         printf '  "dns_runtime": "%s",\n' "$([[ $native == 1 ]] && echo async-lattice || echo tokio)"
         printf '  "resolved": [\n'
@@ -285,7 +289,7 @@ cmd_run() {
             for lib in "${order[@]}"; do
                 local dir="$out/$id/rep$rep"
                 mkdir -p "$dir"
-                start_responder "$ttl" "$latency" "$dir/responder-$lib.json"
+                start_responder "$ttl" "$latency" "$dir/responder-$lib.json" "$udp_buffer"
                 local port stats
                 port=$(json_port "$READY_FILE" "$proto")
                 stats=$(json_port "$READY_FILE" stats)

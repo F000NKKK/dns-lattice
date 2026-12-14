@@ -118,7 +118,14 @@ upstream saw fewer queries than the client completed (beyond a slack of
 `--concurrency` in-flight queries at the window edges).
 Invalid rows retain their measurements and error counts for diagnosis, but
 are not valid comparable benchmark results and must not be used to claim a
-throughput or latency advantage.
+throughput or latency advantage. For UDP it also reports the effective responder receive buffer,
+which the OS may clamp. On Linux the fixture samples its own socket's queue
+drop counter. A nonzero increase invalidates the run as responder saturation;
+an unavailable counter is reported as null, not zero. Both contestants use the
+same 1 MiB receive-buffer request by default. To reproduce the former setup,
+pass `--udp-recv-buffer 0` to leave the system default unchanged. This adjusts
+only the benchmark responder socket, not host network settings or the DNS
+Lattice client.
 
 The native UDP client runs the same load generator using a
 `ThreadPool` with the same worker count as Hickory's runtime. One resolver
@@ -245,8 +252,21 @@ medians; p99 is measured in whole microseconds (minimum 1 µs).
 | Answer cache | 16 | 4,336,870 | 1,833,551 | 1 / 17 | 0.91 / 2.18 |
 | Answer cache | 256 | 3,943,137 | 2,221,812 | 1 / 8 | 1.00 / 1.80 |
 
-All 40 runs met the validity checks, including zero upstream queries in the
-cache measurements. The native client had 31 timeouts in 985,609 wire
+All 40 runs met the original validity checks, including zero upstream queries
+in the cache measurements. The original check did not inspect the responder's
+kernel queue. The native client had 31 timeouts in 985,609 wire
 queries at concurrency 256; Hickory had zero in 775,698. Both had zero
 failures in the other rows. These are localhost comparisons, not evidence
 about other platforms, upstream latency, or other transports.
+
+The follow-up reproduced the old setup six times at concurrency 256: Linux
+recorded 118 receive-buffer drops on that responder socket (equal to the UDP
+`RcvbufErrors` increments), and the native client recorded 81 timed queries
+that expired. Not every drop counts as a timeout in the measured window,
+which excludes warm-up. With the new socket setting, Linux reported an
+effective buffer of 2 MiB. In five new paired runs (3 s each, otherwise
+the same documented setup), there were **no responder queue drops or
+timeouts** over 1,430,947 native and 1,103,094 Hickory wire queries. Median
+results were 98,040 vs 74,140 queries/s, 6,415 vs 37,727 µs p99, and
+30.39 vs 47.72 CPU ms per 1,000 queries, respectively. This addresses
+the benchmark fixture, not DNS timeouts on arbitrary networks.

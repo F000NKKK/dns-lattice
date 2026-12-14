@@ -698,6 +698,17 @@ async fn native_client_reports_wire_queries_when_cold_and_none_when_warm() {
         assert!(queries > 0);
         assert_eq!(result["stats"]["outcomes"]["ok"], queries);
         let upstream = result["responder"]["queries"].as_u64().unwrap();
+        let stats = fetch_stats(ports.stats).await.unwrap();
+        assert_eq!(
+            result["responder"]["udp_receive_buffer_bytes"],
+            stats["udp_receive_buffer_bytes"]
+        );
+        assert!(stats["udp_receive_buffer_bytes"].as_u64().unwrap() > 0);
+        #[cfg(target_os = "linux")]
+        if std::fs::read_to_string("/proc/net/udp").is_ok() {
+            assert_eq!(stats["udp_queue_drops"], 0);
+            assert_eq!(result["responder"]["udp_queue_drops"], 0);
+        }
         if mode == "warm" {
             assert_eq!(upstream, 0);
         } else {
