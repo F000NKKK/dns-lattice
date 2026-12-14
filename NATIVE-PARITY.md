@@ -11,7 +11,7 @@ gate.
 |---|---|---|
 | DNS wire codec; split DNS; TTL/negative cache; bounded shards; ordered failover; Fake IP (A/AAAA/PTR); dynamic route hook; observability | Shared resolver and model | Run the equivalent fixtures against the 1.2 baseline and the native profile; audit defaults, expiry, cancellation and hook ordering. |
 | UDP upstream and listener, EDNS limits and TCP fallback | Async + Transport Lattice | Preserve EDNS fallback, extended response codes, peer/ID/question checks and listener lifecycle. Verify each on Linux, Windows and macOS. |
-| TCP upstream and listener | Native framing and pipelined pool | Verify out-of-order replies, queue/connection limits, cancellation and reuse from the same public resolver and server entry points. |
+| TCP upstream and listener | Native framing and pipelined pool | Loopback fixtures cover replies out of order and reuse after a cancelled query's late reply. Extend admission, cancellation and listener lifecycle checks through the public resolver/server entry points. |
 | DoT upstream and listener | TLS Lattice client/server and bounded sessions | Verify certificate failures, deadlines, pool reuse, concurrent handshakes and separate Ring/AWS-LC profiles. |
 | DoH over HTTP/1.1 upstream and listener | Native GET/POST client and TLS listener via the shared HTTP Lattice HTTP/1.1 codec; one authenticated connection covers GET, POST and HTTP policy errors | Verify admission, deadlines and shutdown on all native platforms; compare malformed HTTP behavior against 1.2. |
 | DoH over HTTP/2 upstream and listener | Native GET/POST client and TLS listener via HTTP Lattice, with required h2 ALPN and one exchange per connection | Add connection reuse and multiplexing. Verify deadlines, bounded bodies, and cancellation on each native platform. |
@@ -31,6 +31,13 @@ cancelling the first waiter releases its permit but not the pool's connect;
 a second waiter receives and reuses that same connection. This fixture uses
 a controlled connector, not a TCP socket. Legacy virtual-time idle/lifetime
 tests remain separate.
+
+The native TCP cancellation fixture waits for the real loopback peer to read
+the cancelled query before dropping the caller. The peer sends its late reply
+after it receives the next request, on the same connection. It checks wire ID
+separation, response matching, reuse, and release of the caller's admission
+slot. It covers both retained and evicted cancellation markers: only the
+evicted one contributes to the unsolicited-response count.
 
 Remove Tokio/async-io, Hyper and Quinn from the resulting production DNS
 profiles once their behavior has a passing native replacement, not before.

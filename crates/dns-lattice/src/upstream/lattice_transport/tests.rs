@@ -117,6 +117,108 @@ fn native_runtime_pipelines_two_dns_queries_on_one_tcp_connection() {
 }
 
 #[test]
+fn native_tcp_reuses_a_connection_after_a_cancelled_query_gets_a_late_answer() {
+    // At capacity one the replacement evicts the tombstone; the late frame
+    // is counted as unsolicited but gets an allowance, not a connection reset.
+    native_tcp_cancelled_query(1, 1);
+    native_tcp_cancelled_query(2, 0);
+}
+
+fn native_tcp_cancelled_query(max_in_flight: usize, unsolicited: u64) {
+    use std::{future::poll_fn, task::Poll};
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(runtime.handle());
+    let timeout = Duration::from_secs(5);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let backend = PipelinedStreamBackend::new(
+                PoolConfig::new()
+                    .max_connections(1)
+                    .max_in_flight(max_in_flight),
+                TransportTcpProvider::new(
+                    provider,
+                    Arc::clone(&clock),
+                    TcpBackendConfig {
+                        server: address,
+                        connect_timeout: timeout,
+                        read_timeout: timeout,
+                    },
+                ),
+                timeout,
+                timeout,
+                "tcp",
+                &address.to_string(),
+                Arc::clone(&clock),
+            )
+            .unwrap();
+            let first = query(41, "cancelled.example");
+            let second = query(41, "replacement.example");
+            let third = query(41, "reused.example");
+            let (seen, arrived) = oneshot::channel();
+            let (done, wait) = oneshot::channel();
+            let server = async {
+                let (mut reader, mut writer) = listener.accept().await.unwrap().split();
+                let mut buffer = Vec::new();
+                let mut late = read_message(&mut reader, &mut buffer).await;
+                assert_eq!(late.questions, first.questions);
+                seen.send(()).unwrap();
+                let mut current = read_message(&mut reader, &mut buffer).await;
+                assert_eq!(current.questions, second.questions);
+                assert_ne!(late.header.id, current.header.id);
+                late.header.qr = true;
+                current.header.qr = true;
+                // Both are valid replies, but the original caller is gone.
+                for response in [&late, &current] {
+                    write_all(&mut writer, &encode_frame(response).unwrap())
+                        .await
+                        .unwrap();
+                }
+                let mut reused = read_message(&mut reader, &mut buffer).await;
+                assert_eq!(reused.questions, third.questions);
+                reused.header.qr = true;
+                write_all(&mut writer, &encode_frame(&reused).unwrap())
+                    .await
+                    .unwrap();
+                wait.await.unwrap();
+            };
+            let client = async {
+                let mut issued = Box::pin(backend.query(&first));
+                let mut arrived = std::pin::pin!(arrived);
+                poll_fn(|cx| {
+                    assert!(issued.as_mut().poll(cx).is_pending());
+                    match arrived.as_mut().poll(cx) {
+                        Poll::Pending => Poll::Pending,
+                        Poll::Ready(result) => Poll::Ready(result.unwrap()),
+                    }
+                })
+                .await;
+                drop(issued);
+                assert_eq!(backend.stats().in_flight(), 0);
+                for request in [&second, &third] {
+                    let mut expected = request.clone();
+                    expected.header.qr = true;
+                    assert_eq!(backend.query(request).await.unwrap(), expected);
+                }
+                let stats = backend.stats();
+                assert_eq!(stats.connections_opened(), 1);
+                assert_eq!(stats.unsolicited(), unsolicited);
+                assert_eq!(stats.in_flight(), 0);
+                done.send(()).unwrap();
+            };
+            async_lattice::join!(server, client);
+        })
+        .unwrap();
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}
+
+#[test]
 fn expired_connect_budget_does_not_open_a_socket() {
     let mut runtime = Runtime::new().unwrap();
     let clock = Arc::new(runtime.handle());
