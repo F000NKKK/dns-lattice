@@ -448,6 +448,12 @@ pub fn respond_with(query: &Query<'_>, answer: Answer, config: ResponseConfig) -
     }
 }
 
+/// Builds a valid UDP truncation response, for compatibility checks.
+pub(crate) fn truncated_response(query: &Query<'_>, ttl: u32) -> Vec<u8> {
+    let answer = Mix::from_first_label(query.first_label()).map_or(Answer::Refused, Mix::answer);
+    build_response(query, answer, ttl, true)
+}
+
 fn build_response(query: &Query<'_>, answer: Answer, ttl: u32, truncated: bool) -> Vec<u8> {
     let rcode = match answer {
         Answer::NxDomain => RCODE_NXDOMAIN,
@@ -511,10 +517,27 @@ pub fn txt_rdata() -> Vec<u8> {
     for string in 0..TXT_STRINGS {
         rdata.push(TXT_STRING_LEN as u8);
         for byte in 0..TXT_STRING_LEN {
-            rdata.push(b'a' + ((string * 7 + byte) % 26) as u8);
+            rdata.push(txt_byte(string, byte));
         }
     }
     rdata
+}
+
+const fn txt_byte(string: usize, byte: usize) -> u8 {
+    b'a' + ((string * 7 + byte) % 26) as u8
+}
+
+/// Checks the exact TXT character-strings without allocating an expected record.
+pub(crate) fn matches_txt<'a>(mut strings: impl Iterator<Item = &'a [u8]>) -> bool {
+    (0..TXT_STRINGS).all(|index| {
+        strings.next().is_some_and(|string| {
+            string.len() == TXT_STRING_LEN
+                && string
+                    .iter()
+                    .enumerate()
+                    .all(|(byte, &value)| value == txt_byte(index, byte))
+        })
+    }) && strings.next().is_none()
 }
 
 fn soa_rdata(minimum: u32) -> Vec<u8> {

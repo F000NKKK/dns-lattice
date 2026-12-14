@@ -88,6 +88,7 @@ fn run(args: &Args) -> Result<(), String> {
         latency: Duration::from_micros(args.parsed("latency-us", 0)?),
         drop_every: args.parsed("drop-every", 0)?,
         udp_receive_buffer: args.parsed("udp-recv-buffer", DEFAULT_UDP_RECEIVE_BUFFER)?,
+        ..ResponderConfig::default()
     };
     let ca_out = args.required("ca-out")?.to_string();
     let runtime = tokio::runtime::Builder::new_multi_thread()

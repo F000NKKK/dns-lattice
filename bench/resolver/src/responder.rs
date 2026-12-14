@@ -70,6 +70,8 @@ pub struct ResponderConfig {
     pub drop_every: u64,
     /// Requested UDP socket receive buffer; zero keeps the OS default.
     pub udp_receive_buffer: usize,
+    /// Send only the truncated header and question on UDP (test fixture).
+    pub truncate_udp: bool,
 }
 
 impl Default for ResponderConfig {
@@ -79,6 +81,7 @@ impl Default for ResponderConfig {
             latency: Duration::ZERO,
             drop_every: 0,
             udp_receive_buffer: DEFAULT_UDP_RECEIVE_BUFFER,
+            truncate_udp: false,
         }
     }
 }
@@ -262,13 +265,17 @@ impl Shared {
         } else {
             Transport::Stream
         };
-        let response = wire::respond(
-            &query,
-            ResponseConfig {
-                ttl: self.config.ttl,
-                transport,
-            },
-        );
+        let response = if proto == Proto::Udp && self.config.truncate_udp {
+            wire::truncated_response(&query, self.config.ttl)
+        } else {
+            wire::respond(
+                &query,
+                ResponseConfig {
+                    ttl: self.config.ttl,
+                    transport,
+                },
+            )
+        };
         if proto == Proto::Udp && response.get(2).is_some_and(|flags| flags & 0x02 != 0) {
             self.counters.tc_replies.fetch_add(1, Ordering::Relaxed);
         }
@@ -292,6 +299,24 @@ pub struct Responder {
     listeners: Vec<AbortHandle>,
 }
 
+async fn bind_dns_pair(loopback: SocketAddr) -> io::Result<(UdpSocket, TcpListener)> {
+    // Match a real upstream: UDP and TCP must have the same port for
+    // automatic fallback. Another process can already hold the ephemeral
+    // port on TCP; release the UDP socket before trying a fresh port.
+    for _ in 0..8 {
+        let udp = UdpSocket::bind(loopback).await?;
+        match TcpListener::bind(udp.local_addr()?).await {
+            Ok(tcp) => return Ok((udp, tcp)),
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AddrInUse,
+        "no common loopback UDP/TCP port",
+    ))
+}
+
 impl Responder {
     /// Binds every listener on an ephemeral `127.0.0.1` port and starts
     /// serving.
@@ -302,7 +327,8 @@ impl Responder {
     /// cannot be turned into server configurations.
     pub async fn start(fixture: &Fixture, config: ResponderConfig) -> io::Result<Responder> {
         let loopback = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-        let udp = Arc::new(UdpSocket::bind(loopback).await?);
+        let (udp, tcp) = bind_dns_pair(loopback).await?;
+        let udp = Arc::new(udp);
         let socket = socket2::SockRef::from(udp.as_ref());
         if config.udp_receive_buffer != 0 {
             socket.set_recv_buffer_size(config.udp_receive_buffer)?;
@@ -322,7 +348,6 @@ impl Responder {
             listeners.push(task.abort_handle());
         }
 
-        let tcp = TcpListener::bind(loopback).await?;
         let tcp_port = tcp.local_addr()?.port();
         listeners.push(tokio::spawn(serve_tcp(tcp, shared.clone())).abort_handle());
 

@@ -772,3 +772,79 @@ async fn a_caller_deadline_is_not_mislabeled_as_a_library_timeout() {
         assert!(counts["deadline"].as_u64().unwrap() > 0);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_native_lattice_and_hickory_fall_back_to_tcp_on_udp_truncation() {
+    let env = start(ResponderConfig {
+        truncate_udp: true,
+        ..ResponderConfig::default()
+    })
+    .await;
+    assert_eq!(env.responder.ports().udp, env.responder.ports().tcp);
+    let connect = env.connect(Proto::Udp, TIMEOUT);
+    let hk = HkContestant::new(&connect).unwrap();
+    assert_eq!(one(&hk, Mix::A, "hk-fallback").await, Outcome::Ok);
+    tokio::task::spawn_blocking(move || {
+        let mut runtime = async_lattice::native::Runtime::new().unwrap();
+        let dl = DlContestant::native_udp(&connect, runtime.handle()).unwrap();
+        let outcome = runtime
+            .block_on_until(
+                std::time::Instant::now() + TIMEOUT,
+                one(&dl, Mix::A, "dl-fallback"),
+            )
+            .unwrap();
+        assert_eq!(outcome, Outcome::Ok);
+    })
+    .await
+    .unwrap();
+    assert_eq!(env.queries(Proto::Udp), 2);
+    assert_eq!(env.queries(Proto::Tcp), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn both_contestants_reject_a_wrong_fixture_address_of_the_right_type() {
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let fixture = Fixture::generate().unwrap();
+    let connect = Connect {
+        proto: Proto::Udp,
+        port: udp.local_addr().unwrap().port(),
+        ca_der: fixture.ca_der().to_vec(),
+        timeout: TIMEOUT,
+    };
+    let server = tokio::spawn(async move {
+        let mut buf = [0; 512];
+        for _ in 0..4 {
+            let (len, peer) = udp.recv_from(&mut buf).await.unwrap();
+            let query = wire::parse_query(&buf[..len]).unwrap();
+            let mut answer = wire::respond(
+                &query,
+                wire::ResponseConfig {
+                    ttl: 0,
+                    transport: wire::Transport::Udp,
+                },
+            );
+            if query.first_label().starts_with(b"a-wrong") {
+                let rdata = wire::HEADER_LEN + query.question().len() + 12;
+                assert_eq!(&answer[rdata..rdata + 4], &wire::A_ADDR);
+                answer[rdata + 3] = 77;
+            }
+            udp.send_to(&answer, peer).await.unwrap();
+        }
+    });
+    let hk = HkContestant::new(&connect).unwrap();
+    assert_eq!(one(&hk, Mix::A, "good-hk").await, Outcome::Ok);
+    assert_eq!(one(&hk, Mix::A, "wrong-hk").await, Outcome::Mismatch);
+    tokio::task::spawn_blocking(move || {
+        let mut runtime = async_lattice::native::Runtime::new().unwrap();
+        let dl = DlContestant::native_udp(&connect, runtime.handle()).unwrap();
+        runtime
+            .block_on_until(std::time::Instant::now() + TIMEOUT, async {
+                assert_eq!(one(&dl, Mix::A, "good-dl").await, Outcome::Ok);
+                assert_eq!(one(&dl, Mix::A, "wrong-dl").await, Outcome::Mismatch);
+            })
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    server.await.unwrap();
+}

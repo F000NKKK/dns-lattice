@@ -206,16 +206,27 @@ impl DlContestant {
     }
 }
 
-fn expected(mix: Mix, response: &Message) -> bool {
-    let answers = &response.answers;
-    match mix {
-        Mix::A => matches!(answers.as_slice(), [one] if matches!(one.rdata, RData::A(_))),
-        Mix::Aaaa => matches!(answers.as_slice(), [one] if matches!(one.rdata, RData::Aaaa(_))),
-        Mix::Txt => matches!(
-            answers.as_slice(),
-            [one] if matches!(&one.rdata, RData::Txt(strings) if strings.len() == wire::TXT_STRINGS)
-        ),
-        Mix::Nx => response.header.rcode == Rcode::NxDomain && answers.is_empty(),
+fn expected(prepared: &Prepared, response: &Message) -> bool {
+    if !response.header.qr || response.header.truncated {
+        return false;
+    }
+    if prepared.mix == Mix::Nx {
+        return response.header.rcode == Rcode::NxDomain && response.answers.is_empty();
+    }
+    let [one] = response.answers.as_slice() else {
+        return false;
+    };
+    if response.header.rcode != Rcode::NoError
+        || one.name != prepared.name
+        || one.class != Class::In
+    {
+        return false;
+    }
+    match (prepared.mix, &one.rdata) {
+        (Mix::A, RData::A(addr)) => addr.octets() == wire::A_ADDR,
+        (Mix::Aaaa, RData::Aaaa(addr)) => addr.octets() == wire::AAAA_ADDR,
+        (Mix::Txt, RData::Txt(strings)) => wire::matches_txt(strings.iter().map(Vec::as_slice)),
+        _ => false,
     }
 }
 
@@ -259,7 +270,7 @@ impl Contestant for DlContestant {
         };
         query.set_edns(Some(Edns::new(wire::EDNS_PAYLOAD)));
         match self.resolver.resolve(&query).await {
-            Ok(response) if expected(prepared.mix, &response) => Outcome::Ok,
+            Ok(response) if expected(prepared, &response) => Outcome::Ok,
             Ok(_) => Outcome::Mismatch,
             Err(Error::Timeout) => Outcome::Timeout,
             Err(Error::Transport(_)) => Outcome::Error("transport"),

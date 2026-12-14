@@ -248,6 +248,19 @@ scripts/bench-resolver.sh micro --baseline before
 Criterion then reports the change against the saved baseline for every
 benchmark.
 
+## What a successful UDP result proves
+
+Both clients must receive the expected owner, class and **exact** A, AAAA
+or TXT payload; a record of the right type but the wrong value is a failure.
+The regression fixture changes a valid A record's value and verifies that
+both clients reject it as a benchmark answer. The UDP and TCP responders
+share one port so both clients can recover from a valid truncated UDP
+response by querying the same endpoint over TCP. A real loopback test covers
+that transition in both clients. The throughput table is still only for
+plain, untruncated UDP A responses; transport fallback and the failure cases
+have correctness tests, not throughput claims. Neither contender has DNSSEC
+validation enabled in this benchmark.
+
 ## Results
 
 First native UDP run, 2026-12-14: Linux 6.18.64, AMD EPYC 9V74, Rust
@@ -329,3 +342,11 @@ scripts/bench-resolver.sh run --native-udp --variants-file /tmp/dns-udp-load.tsv
   --names 8 --udp-recv-buffer 4194304 --latency-us 0 --deadline-ms 100 \
   --reps 3 --warmup 1 --duration 4
 ```
+
+After tightening the answer check and aligning TCP fallback, three new
+paired runs of the plain UDP A scenario at concurrency 256 had zero
+incorrect answers, timeouts and responder queue drops (831,306 native and
+634,369 Hickory queries). The medians were 89,520 vs 71,240 answers/s on
+the same Linux host. The TCP fallback and exact-payload checks make this
+comparison stronger; it still does not establish parity or speed for the
+encrypted transports, DNSSEC, or other platforms.

@@ -33,7 +33,7 @@ use hickory_resolver::config::{
 };
 use hickory_resolver::net::NetError;
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
-use hickory_resolver::proto::rr::{Name, RData, RecordType};
+use hickory_resolver::proto::rr::{DNSClass, Name, RData, RecordType};
 
 use crate::Proto;
 use crate::dl::Connect;
@@ -107,7 +107,13 @@ impl HkContestant {
             Proto::Doq => ConnectionConfig::quic(name),
         };
         connection.port = connect.port;
-        let server = NameServerConfig::new(IpAddr::V4(Ipv4Addr::LOCALHOST), true, vec![connection]);
+        let mut connections = vec![connection];
+        if connect.proto == Proto::Udp {
+            let mut fallback = ConnectionConfig::tcp();
+            fallback.port = connect.port;
+            connections.push(fallback);
+        }
+        let server = NameServerConfig::new(IpAddr::V4(Ipv4Addr::LOCALHOST), true, connections);
         let tls = fixture::client_config(&connect.ca_der).map_err(|e| e.to_string())?;
         let mut opts = options(connect.timeout);
         tweak(&mut opts);
@@ -150,15 +156,19 @@ impl Contestant for HkContestant {
             .await
         {
             Ok(lookup) => {
-                let answers = lookup.answers();
-                let matches = match prepared.mix {
-                    Mix::A => matches!(answers, [one] if matches!(one.data, RData::A(_))),
-                    Mix::Aaaa => matches!(answers, [one] if matches!(one.data, RData::AAAA(_))),
-                    Mix::Txt => matches!(
-                        answers,
-                        [one] if matches!(&one.data, RData::TXT(txt) if txt.txt_data.len() == wire::TXT_STRINGS)
-                    ),
-                    Mix::Nx => false,
+                let [one] = lookup.answers() else {
+                    return Outcome::Mismatch;
+                };
+                if one.name != prepared.name || one.dns_class != DNSClass::IN {
+                    return Outcome::Mismatch;
+                }
+                let matches = match (prepared.mix, &one.data) {
+                    (Mix::A, RData::A(addr)) => addr.0.octets() == wire::A_ADDR,
+                    (Mix::Aaaa, RData::AAAA(addr)) => addr.0.octets() == wire::AAAA_ADDR,
+                    (Mix::Txt, RData::TXT(txt)) => {
+                        wire::matches_txt(txt.txt_data.iter().map(AsRef::as_ref))
+                    }
+                    _ => false,
                 };
                 if matches {
                     Outcome::Ok
