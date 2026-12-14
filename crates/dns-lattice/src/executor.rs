@@ -179,10 +179,9 @@ pub(crate) mod tests_support {
             Box::pin(tokio::time::sleep(duration))
         }
     }
-    pub(crate) fn current() -> Option<Arc<dyn BackgroundExecutor>> {
-        tokio::runtime::Handle::try_current()
-            .ok()
-            .map(|handle| Arc::new(TokioExecutor(handle)) as Arc<dyn BackgroundExecutor>)
+    /// Only for an explicitly selected legacy test, never a builder default.
+    pub(crate) fn legacy_tokio_executor() -> Arc<dyn BackgroundExecutor> {
+        Arc::new(TokioExecutor(tokio::runtime::Handle::current()))
     }
 }
 

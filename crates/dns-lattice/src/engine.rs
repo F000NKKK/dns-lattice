@@ -203,9 +203,6 @@ impl Resolver {
             policy,
             backends: HashMap::new(),
             clock: Box::new(SystemClock),
-            #[cfg(test)]
-            executor: crate::executor::tests_support::current(),
-            #[cfg(not(test))]
             executor: None,
             cache: CacheConfig::new(),
             fake_ip: None,
@@ -1989,6 +1986,13 @@ mod tests {
             .emit_cache(|| panic!("no cache observation sink"));
     }
 
+    #[tokio::test]
+    async fn an_ambient_tokio_runtime_is_not_an_implicit_resolver_executor() {
+        assert!(Handle::try_current().is_ok());
+        let resolver = Resolver::builder(SplitDnsPolicy::builder().build()).build();
+        assert!(resolver.inner.executor.is_none());
+    }
+
     /// A minimal test-only fake [`UpstreamBackend`] that always returns a
     /// fixed answer, proving routing wiring without modelling any real
     /// upstream transport behavior.
@@ -2053,8 +2057,8 @@ mod tests {
         msg
     }
 
-    #[tokio::test]
-    async fn routes_exact_match_to_its_group() {
+    #[test]
+    fn routes_exact_match_to_its_group() {
         let policy = SplitDnsPolicy::builder()
             .rule(
                 DomainPattern::exact(n("host.corp.internal")),
@@ -2068,15 +2072,13 @@ mod tests {
             )
             .build();
 
-        let answer = resolver
-            .resolve(&query_for("host.corp.internal"))
-            .await
+        let answer = crate::test_runtime::run(resolver.resolve(&query_for("host.corp.internal")))
             .expect("routed to corp backend");
         assert_eq!(answer.header.id, 42);
     }
 
-    #[tokio::test]
-    async fn routes_suffix_match_to_its_group() {
+    #[test]
+    fn routes_suffix_match_to_its_group() {
         let policy = SplitDnsPolicy::builder()
             .rule(
                 DomainPattern::suffix(n("corp.internal")),
@@ -2090,15 +2092,13 @@ mod tests {
             )
             .build();
 
-        let answer = resolver
-            .resolve(&query_for("host.corp.internal"))
-            .await
+        let answer = crate::test_runtime::run(resolver.resolve(&query_for("host.corp.internal")))
             .expect("routed to corp backend via suffix");
         assert_eq!(answer.header.id, 7);
     }
 
-    #[tokio::test]
-    async fn routes_wildcard_match_to_its_group() {
+    #[test]
+    fn routes_wildcard_match_to_its_group() {
         let policy = SplitDnsPolicy::builder()
             .rule(
                 DomainPattern::wildcard(n("corp.internal")),
@@ -2112,15 +2112,13 @@ mod tests {
             )
             .build();
 
-        let answer = resolver
-            .resolve(&query_for("host.corp.internal"))
-            .await
+        let answer = crate::test_runtime::run(resolver.resolve(&query_for("host.corp.internal")))
             .expect("routed to corp backend via wildcard");
         assert_eq!(answer.header.id, 9);
     }
 
-    #[tokio::test]
-    async fn routes_unmatched_query_to_default_group() {
+    #[test]
+    fn routes_unmatched_query_to_default_group() {
         let policy = SplitDnsPolicy::builder()
             .rule(
                 DomainPattern::suffix(n("corp.internal")),
@@ -2135,27 +2133,23 @@ mod tests {
             )
             .build();
 
-        let answer = resolver
-            .resolve(&query_for("example.com"))
-            .await
+        let answer = crate::test_runtime::run(resolver.resolve(&query_for("example.com")))
             .expect("routed to default group");
         assert_eq!(answer.header.id, 3);
     }
 
-    #[tokio::test]
-    async fn no_route_when_no_match_and_no_default_group() {
+    #[test]
+    fn no_route_when_no_match_and_no_default_group() {
         let policy = SplitDnsPolicy::builder().build();
         let resolver = Resolver::builder(policy).build();
 
-        let err = resolver
-            .resolve(&query_for("example.com"))
-            .await
+        let err = crate::test_runtime::run(resolver.resolve(&query_for("example.com")))
             .expect_err("no rule and no default group configured");
         assert_eq!(err, Error::NoRoute);
     }
 
-    #[tokio::test]
-    async fn no_route_when_matched_group_has_no_registered_backend() {
+    #[test]
+    fn no_route_when_matched_group_has_no_registered_backend() {
         let policy = SplitDnsPolicy::builder()
             .rule(
                 DomainPattern::suffix(n("corp.internal")),
@@ -2164,15 +2158,13 @@ mod tests {
             .build();
         let resolver = Resolver::builder(policy).build();
 
-        let err = resolver
-            .resolve(&query_for("host.corp.internal"))
-            .await
+        let err = crate::test_runtime::run(resolver.resolve(&query_for("host.corp.internal")))
             .expect_err("matched group has no backend registered");
         assert_eq!(err, Error::NoRoute);
     }
 
-    #[tokio::test]
-    async fn failover_first_backend_succeeds_second_never_called() {
+    #[test]
+    fn failover_first_backend_succeeds_second_never_called() {
         let policy = SplitDnsPolicy::builder()
             .default_group(UpstreamGroupId::new("g"))
             .build();
@@ -2186,9 +2178,7 @@ mod tests {
             .backend(UpstreamGroupId::new("g"), second)
             .build();
 
-        let answer = resolver
-            .resolve(&query_for("example.com"))
-            .await
+        let answer = crate::test_runtime::run(resolver.resolve(&query_for("example.com")))
             .expect("first backend answers");
         assert_eq!(answer.header.id, 1);
         assert_eq!(
@@ -2218,8 +2208,8 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
-    #[tokio::test]
-    async fn failover_first_backend_fails_second_succeeds() {
+    #[test]
+    fn failover_first_backend_fails_second_succeeds() {
         let policy = SplitDnsPolicy::builder()
             .default_group(UpstreamGroupId::new("g"))
             .build();
@@ -2228,9 +2218,7 @@ mod tests {
             .backend(UpstreamGroupId::new("g"), fixed_backend(answer_tagged(99)))
             .build();
 
-        let answer = resolver
-            .resolve(&query_for("example.com"))
-            .await
+        let answer = crate::test_runtime::run(resolver.resolve(&query_for("example.com")))
             .expect("second backend answers after first times out");
         assert_eq!(
             answer.header.id, 99,
@@ -2238,8 +2226,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn failover_tls_error_retries_to_next_backend() {
+    #[test]
+    fn failover_tls_error_retries_to_next_backend() {
         let policy = SplitDnsPolicy::builder()
             .default_group(UpstreamGroupId::new("g"))
             .build();
@@ -2251,15 +2239,13 @@ mod tests {
             .backend(UpstreamGroupId::new("g"), fixed_backend(answer_tagged(5)))
             .build();
 
-        let answer = resolver
-            .resolve(&query_for("example.com"))
-            .await
+        let answer = crate::test_runtime::run(resolver.resolve(&query_for("example.com")))
             .expect("tls error on first backend retries to the second");
         assert_eq!(answer.header.id, 5);
     }
 
-    #[tokio::test]
-    async fn failover_all_backends_fail_returns_last_error() {
+    #[test]
+    fn failover_all_backends_fail_returns_last_error() {
         let policy = SplitDnsPolicy::builder()
             .default_group(UpstreamGroupId::new("g"))
             .build();
@@ -2271,9 +2257,7 @@ mod tests {
             )
             .build();
 
-        let err = resolver
-            .resolve(&query_for("example.com"))
-            .await
+        let err = crate::test_runtime::run(resolver.resolve(&query_for("example.com")))
             .expect_err("both backends fail");
         assert_eq!(
             err,
@@ -2282,8 +2266,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn single_backend_group_still_behaves_as_before() {
+    #[test]
+    fn single_backend_group_still_behaves_as_before() {
         let policy = SplitDnsPolicy::builder()
             .default_group(UpstreamGroupId::new("g"))
             .build();
@@ -2291,15 +2275,13 @@ mod tests {
             .backend(UpstreamGroupId::new("g"), fixed_backend(answer_tagged(11)))
             .build();
 
-        let answer = resolver
-            .resolve(&query_for("example.com"))
-            .await
+        let answer = crate::test_runtime::run(resolver.resolve(&query_for("example.com")))
             .expect("single-backend group still resolves");
         assert_eq!(answer.header.id, 11);
     }
 
-    #[tokio::test]
-    async fn backend_error_propagates_as_is() {
+    #[test]
+    fn backend_error_propagates_as_is() {
         let policy = SplitDnsPolicy::builder()
             .rule(
                 DomainPattern::suffix(n("corp.internal")),
@@ -2313,9 +2295,7 @@ mod tests {
             )
             .build();
 
-        let err = resolver
-            .resolve(&query_for("host.corp.internal"))
-            .await
+        let err = crate::test_runtime::run(resolver.resolve(&query_for("host.corp.internal")))
             .expect_err("backend failure propagates");
         assert_eq!(err, Error::NameTooLong);
     }
@@ -6162,6 +6142,8 @@ mod tests {
                 .default_group(UpstreamGroupId::new("g"))
                 .build(),
         )
+        // These legacy timing scenarios explicitly opt into Tokio’s test clock.
+        .executor(crate::executor::tests_support::legacy_tokio_executor())
         .clock(clock.clone())
         .cache(config)
         .observability_sink(log.clone())
