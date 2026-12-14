@@ -17,7 +17,10 @@ use super::{DohResponse, DohTransport, MAX_DNS_MESSAGE};
 /// authentication policy and clock. DNS transfers its encoded query as the
 /// HTTP body and receives an owned, bounded response. No HTTP framing is
 /// implemented here and no additional task is started.
-pub struct LatticeDohTransport<P, H, C> {
+pub struct LatticeDohTransport<P, H, C>
+where
+    TlsProvider<P, H>: StreamProvider,
+{
     client: Http1Client<TlsProvider<P, H>, C>,
     authority: String,
     target: String,
