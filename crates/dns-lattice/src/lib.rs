@@ -3,46 +3,43 @@
 //!
 //! # Quick start
 //!
-//! The usual inbound path is `Server` → `Resolver` → static split-DNS
-//! policy → `UpstreamBackend`. This `no_run` example uses the baseline UDP
-//! transport; it needs a Tokio runtime, an available local listen address,
-//! and a reachable upstream to run. It requires the `tokio-runtime` feature.
+//! Enable `lattice-transport` and your platform feature (`linux`,
+//! `windows` or `macos`) for native UDP with TCP fallback. The application
+//! explicitly owns its Async Lattice runtime and Transport Lattice provider.
 //!
 //! ```no_run
-//! # #[cfg(feature = "tokio-runtime")]
-//! # async fn example() {
-//! use std::{net::SocketAddr, sync::Arc, time::Duration};
-//!
+//! # #[cfg(all(feature = "native-transport", any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+//! # fn example() -> std::result::Result<(), Box<dyn std::error::Error>> {
+//! use std::{sync::Arc, time::Duration};
+//! use async_lattice::native::Runtime;
+//! use transport_lattice::NativeProvider;
 //! use dns_lattice::{
-//!     core::Result,
 //!     engine::Resolver,
 //!     model::{SplitDnsPolicy, UpstreamGroupId},
-//!     server::ServerBuilder,
-//!     upstream::{UdpBackend, UdpBackendConfig},
+//!     upstream::{DatagramBackend, PoolConfig, UdpBackendConfig},
 //! };
 //!
-//! # async fn run() -> Result<()> {
+//! let runtime = Runtime::new()?;
+//! let clock = Arc::new(runtime.handle());
+//! let provider = NativeProvider::new(clock.reactor().clone());
 //! let group = UpstreamGroupId::new("default");
-//! let policy = SplitDnsPolicy::builder().default_group(group.clone()).build();
-//! let resolver = Arc::new(
-//!     Resolver::builder(policy)
-//!         .backend(
-//!             group,
-//!             UdpBackend::new(UdpBackendConfig {
-//!                 server: "1.1.1.1:53".parse::<SocketAddr>().unwrap(),
-//!                 timeout: Duration::from_secs(5),
-//!                 bind_addr: None,
-//!             }),
-//!         )
-//!         .build(),
-//! );
-//! let server = ServerBuilder::new(resolver)
-//!     .udp_addr("127.0.0.1:5353".parse().unwrap())
-//!     .bind()
-//!     .await?;
-//! server.serve().await?;
+//! let backend = DatagramBackend::with_transport(
+//!     UdpBackendConfig {
+//!         server: "1.1.1.1:53".parse()?,
+//!         timeout: Duration::from_secs(5),
+//!         bind_addr: None,
+//!     },
+//!     PoolConfig::new(),
+//!     provider,
+//!     clock.clone(),
+//! )?;
+//! let resolver = Resolver::builder(SplitDnsPolicy::builder().default_group(group.clone()).build())
+//!     .executor(clock)
+//!     .backend(group, backend)
+//!     .build();
+//! // Drive resolver queries with runtime.block_on_until(...).
+//! # let _ = (runtime, resolver);
 //! # Ok(())
-//! # }
 //! # }
 //! ```
 //!
@@ -128,7 +125,8 @@
 //!
 //! # Transport features
 //!
-//! UDP and TCP are available without Cargo features. The default-off `dot`,
+//! No runtime or crypto provider is selected by default. UDP and TCP are
+//! available through `lattice-transport`. The legacy default-off `dot`,
 //! `doh`, and `doq` features respectively add DNS-over-TLS,
 //! DNS-over-HTTPS (including HTTP/3 over QUIC), and DNS-over-QUIC. `doh`
 //! therefore includes HTTP/3/QUIC dependencies; `doq` remains an independent

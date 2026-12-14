@@ -4,6 +4,12 @@
 
 # 🧭 DNS Lattice
 
+> Development baseline: defaults are empty; native UDP/TCP is available with
+> `lattice-transport` and `linux`, `windows` or `macos`. The new
+> `DatagramBackend::with_transport` constructor composes the UDP provider
+> and bounded TCP fallback without Tokio or async-io. Older examples using
+> the legacy UdpBackend/ServerBuilder require explicit `tokio-runtime`.
+
 ### A Programmable, Embeddable DNS Resolver and Server Engine for Rust
 
 [![crates.io](https://img.shields.io/crates/v/dns-lattice.svg?cacheSeconds=86400)](https://crates.io/crates/dns-lattice)
@@ -92,7 +98,7 @@ composable.
   leakage
 
 ### Transports
-- ✅ **UDP and TCP** in the default build, with UDP → TCP fallback on `TC=1`
+- ✅ **UDP and TCP** with an explicitly selected transport, with UDP → TCP fallback on `TC=1`
 - ✅ **DoT** (`dot`), **DoH** over HTTP/1.1, HTTP/2, and HTTP/3 (`doh`), and
   **DoQ** (`doq`), each an independent, default-off Cargo feature
 - ✅ **Inbound server** on the same transports, sharing one `Arc<Resolver>`
@@ -717,7 +723,7 @@ TLS 1.2/1.3 according to the supplied configuration.
 `Server` / `ServerBuilder` provide an embeddable inbound DNS server over a
 shared `Arc<Resolver>`:
 
-- UDP/TCP in the default build;
+- UDP/TCP with an explicit transport;
 - DoT through `ServerBuilder::dot_addr` with `dot`;
 - DoH HTTP/1.1/HTTP/2 through `ServerBuilder::doh_addr` with `doh`;
 - DoH HTTP/3 through `ServerBuilder::doh3_addr` with `doh`;

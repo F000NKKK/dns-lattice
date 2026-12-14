@@ -37,6 +37,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         feature:
+          - name: default
+            cargo_args: ""
           - name: no-default-features
             cargo_args: --no-default-features
           - name: lattice-transport
@@ -90,7 +92,7 @@ jobs:
           fi
 
       - name: Verify native transport dependency tree
-        if: matrix.feature.name == 'native-transport' || matrix.feature.name == 'lattice-transport' || startsWith(matrix.feature.name, 'lattice-tls-') || startsWith(matrix.feature.name, 'lattice-http-')
+        if: matrix.feature.name == 'default' || matrix.feature.name == 'no-default-features' || matrix.feature.name == 'native-transport' || matrix.feature.name == 'lattice-transport' || startsWith(matrix.feature.name, 'lattice-tls-') || startsWith(matrix.feature.name, 'lattice-http-')
         shell: bash
         run: |
           deps=$(cargo tree -p dns-lattice ${{ matrix.feature.cargo_args }} -e normal --prefix none --format '{p}')

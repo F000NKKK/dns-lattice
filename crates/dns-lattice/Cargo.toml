@@ -16,7 +16,7 @@ readme = "README.md"
 linux = ["async-lattice/linux", "transport-lattice?/linux", "tls-lattice?/linux", "http-lattice?/linux"]
 windows = ["async-lattice/windows", "transport-lattice?/windows", "tls-lattice?/windows", "http-lattice?/windows"]
 macos = ["async-lattice/macos", "transport-lattice?/macos", "tls-lattice?/macos", "http-lattice?/macos"]
-default = ["tls-aws-lc", "tokio-runtime"]
+default = []
 tokio-runtime = ["dep:tokio", "dep:async-channel", "dep:futures-channel"]
 # DNSSEC helper selection: SHA-256/SHA-384 DS digests and the ring
 # signature backend, available without enabling validation.

@@ -13,8 +13,7 @@ use transport_lattice::{
 
 use super::*;
 use crate::upstream::{
-    DatagramBackend, PipelinedStreamBackend, PoolConfig, UdpBackendConfig, UpstreamBackend,
-    encode_frame,
+    UpstreamBackend, encode_frame,
 };
 
 fn query(id: u16, name: &str) -> Message {
@@ -154,33 +153,17 @@ fn native_udp_falls_back_to_native_tcp_under_one_runtime() {
                 .unwrap();
             let address = listener.local_addr().unwrap();
             let udp = UdpBind::bind(&provider, address).await.unwrap();
-            let fallback = PipelinedStreamBackend::new(
-                PoolConfig::new().max_connections(1),
-                TransportTcpProvider::new(
-                    provider.clone(),
-                    Arc::clone(&clock),
-                    TcpBackendConfig {
-                        server: address,
-                        connect_timeout: timeout,
-                        read_timeout: timeout,
-                    },
-                ),
-                timeout,
-                timeout,
-                "tcp",
-                &address.to_string(),
-                Arc::clone(&clock),
-            )
-            .unwrap();
-            let backend = DatagramBackend::new(
+            let backend = DatagramBackend::with_transport(
                 UdpBackendConfig {
                     server: address,
                     timeout,
                     bind_addr: None,
                 },
-                Arc::new(TransportDatagramProvider::new(provider, Arc::clone(&clock))),
-                Arc::new(fallback),
-            );
+                PoolConfig::new().max_connections(1),
+                provider,
+                Arc::clone(&clock),
+            )
+            .unwrap();
             let (done, wait) = oneshot::channel();
             let server = async {
                 let mut buffer = [0; 512];

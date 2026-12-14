@@ -2,6 +2,12 @@
 
 # 🧭 dns-lattice
 
+> Development baseline: defaults are empty; native UDP/TCP is available with
+> `lattice-transport` and `linux`, `windows` or `macos`. The new
+> `DatagramBackend::with_transport` constructor composes the UDP provider
+> and bounded TCP fallback without Tokio or async-io. Older examples using
+> the legacy UdpBackend/ServerBuilder require explicit `tokio-runtime`.
+
 ### A Programmable, Embeddable DNS Resolver and Server Engine for Rust
 
 [![crates.io](https://img.shields.io/crates/v/dns-lattice.svg?cacheSeconds=86400)](https://crates.io/crates/dns-lattice)
@@ -68,7 +74,7 @@ tokio = { version = "1.53.1", features = ["rt-multi-thread", "macros"] }
 # dns-lattice = { version = "1.2", features = ["dot", "doh", "doq"] }
 ```
 
-Encrypted transport features are default-off. The default `tls-aws-lc` feature
+Encrypted transport features are default-off. The optional `tls-aws-lc` feature
 selects a provider without enabling TLS itself; baseline UDP and TCP still
 use Tokio. MSRV: Rust 1.100.
 
@@ -248,7 +254,7 @@ caller's id).
   for the corresponding built-in cryptographic provider.
 
 In unreleased `main`, the existing Tokio-based UDP/TCP backends and server
-require `tokio-runtime` (enabled by default; also enabled by `dot`, `doh`,
+require `tokio-runtime` (explicit opt-in; also enabled by `dot`, `doh`,
 and `doq`). With defaults disabled, `async-io,tls-stream,tls-ring` uses the
 new backends without Tokio or AWS-LC in normal dependencies.
 - **DoT** (`dot`): `DotBackend` / `dot_addr`, over `rustls`/`tokio-rustls`.
