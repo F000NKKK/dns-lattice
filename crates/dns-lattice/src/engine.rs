@@ -4139,47 +4139,51 @@ mod tests {
             .collect()
     }
 
-    #[tokio::test]
-    async fn cached_ttls_count_down_by_whole_elapsed_seconds_in_every_section() {
-        let mut answer = a_answer("example.com", 300);
-        answer.authorities.push(record(
-            "example.com",
-            RecordType::Ns,
-            600,
-            RData::Ns(n("ns1.example.com")),
-        ));
-        answer
-            .additionals
-            .push(a_record("ns1.example.com", 400, 53));
-        let (resolver, calls, clock) = cache_resolver(answer);
+    #[test]
+    fn cached_ttls_count_down_by_whole_elapsed_seconds_in_every_section() {
+        crate::test_runtime::run(async {
+            let mut answer = a_answer("example.com", 300);
+            answer.authorities.push(record(
+                "example.com",
+                RecordType::Ns,
+                600,
+                RData::Ns(n("ns1.example.com")),
+            ));
+            answer
+                .additionals
+                .push(a_record("ns1.example.com", 400, 53));
+            let (resolver, calls, clock) = cache_resolver(answer);
 
-        let first = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(ttls(&first), [300, 600, 400]);
+            let first = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(ttls(&first), [300, 600, 400]);
 
-        clock.advance(Duration::from_millis(120_900));
-        let hit = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            ttls(&hit),
-            [180, 480, 280],
-            "120.9 s elapsed counts as 120 whole seconds"
-        );
+            clock.advance(Duration::from_millis(120_900));
+            let hit = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                ttls(&hit),
+                [180, 480, 280],
+                "120.9 s elapsed counts as 120 whole seconds"
+            );
+        });
     }
 
-    #[tokio::test]
-    async fn cache_entry_is_a_miss_exactly_when_its_ttl_elapses() {
-        let (resolver, calls, clock) = cache_resolver(a_answer("example.com", 300));
-        resolver.resolve(&query_for("example.com")).await.unwrap();
+    #[test]
+    fn cache_entry_is_a_miss_exactly_when_its_ttl_elapses() {
+        crate::test_runtime::run(async {
+            let (resolver, calls, clock) = cache_resolver(a_answer("example.com", 300));
+            resolver.resolve(&query_for("example.com")).await.unwrap();
 
-        clock.advance(Duration::from_secs(299));
-        let last_hit = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(last_hit.answers[0].ttl, 1);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+            clock.advance(Duration::from_secs(299));
+            let last_hit = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(last_hit.answers[0].ttl, 1);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-        clock.advance(Duration::from_secs(1));
-        let refreshed = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "a miss at inserted + ttl");
-        assert_eq!(refreshed.answers[0].ttl, 300);
+            clock.advance(Duration::from_secs(1));
+            let refreshed = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "a miss at inserted + ttl");
+            assert_eq!(refreshed.answers[0].ttl, 300);
+        });
     }
 
     /// Whether no cache entry keeps an OPT record.
@@ -4196,359 +4200,377 @@ mod tests {
         resolver.inner.cache.as_ref().map_or(0, Store::len)
     }
 
-    #[tokio::test]
-    async fn opt_record_is_never_stored_counted_down_or_used_as_a_lifetime() {
-        // OPT TTL field 0: counting it would make the entry TTL 0.
-        let mut plain = a_answer("example.com", 300);
-        plain.set_edns(Some(Edns::new(4096)));
-        let (resolver, calls, clock) = cache_resolver(plain);
-        let query = edns_query_for("example.com", 4096, false);
-        let first = resolver.resolve(&query).await.unwrap();
-        assert_eq!(
-            first.edns().unwrap(),
-            Some(Edns::new(4096)),
-            "a fresh answer keeps its own OPT"
-        );
-        assert!(cache_holds_no_opt(&resolver), "the stored copy has no OPT");
-        clock.advance(Duration::from_secs(100));
-        let hit = resolver.resolve(&query).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "OPT TTL 0 does not block");
-        assert_eq!(hit.answers[0].ttl, 200);
-        assert_eq!(hit.edns().unwrap(), Some(Edns::new(1232)), "a fresh OPT");
+    #[test]
+    fn opt_record_is_never_stored_counted_down_or_used_as_a_lifetime() {
+        crate::test_runtime::run(async {
+            // OPT TTL field 0: counting it would make the entry TTL 0.
+            let mut plain = a_answer("example.com", 300);
+            plain.set_edns(Some(Edns::new(4096)));
+            let (resolver, calls, clock) = cache_resolver(plain);
+            let query = edns_query_for("example.com", 4096, false);
+            let first = resolver.resolve(&query).await.unwrap();
+            assert_eq!(
+                first.edns().unwrap(),
+                Some(Edns::new(4096)),
+                "a fresh answer keeps its own OPT"
+            );
+            assert!(cache_holds_no_opt(&resolver), "the stored copy has no OPT");
+            clock.advance(Duration::from_secs(100));
+            let hit = resolver.resolve(&query).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "OPT TTL 0 does not block");
+            assert_eq!(hit.answers[0].ttl, 200);
+            assert_eq!(hit.edns().unwrap(), Some(Edns::new(1232)), "a fresh OPT");
 
-        // OPT TTL field 98 304 (version 1, DO): above the positive clamp and
-        // above the answer TTL, so using it as a lifetime would show.
-        let mut edns = Edns::new(1232);
-        edns.set_version(1).set_dnssec_ok(true);
-        let mut flagged = a_answer("example.com", 300);
-        flagged.set_edns(Some(edns));
-        assert!(flagged.additionals[0].ttl > 86_400);
-        let (resolver, calls, clock) = cache_resolver(flagged);
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        clock.advance(Duration::from_secs(299));
-        let hit = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(hit.answers[0].ttl, 1);
-        assert_eq!(hit.edns().unwrap(), None);
-        clock.advance(Duration::from_secs(1));
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "lifetime is the A TTL");
+            // OPT TTL field 98 304 (version 1, DO): above the positive clamp and
+            // above the answer TTL, so using it as a lifetime would show.
+            let mut edns = Edns::new(1232);
+            edns.set_version(1).set_dnssec_ok(true);
+            let mut flagged = a_answer("example.com", 300);
+            flagged.set_edns(Some(edns));
+            assert!(flagged.additionals[0].ttl > 86_400);
+            let (resolver, calls, clock) = cache_resolver(flagged);
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            clock.advance(Duration::from_secs(299));
+            let hit = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(hit.answers[0].ttl, 1);
+            assert_eq!(hit.edns().unwrap(), None);
+            clock.advance(Duration::from_secs(1));
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "lifetime is the A TTL");
+        });
     }
 
-    #[tokio::test]
-    async fn negative_ttl_is_the_minimum_of_soa_ttl_and_soa_minimum() {
-        // SOA TTL 3600, MINIMUM 300: 300 wins and the SOA TTL is rewritten.
-        let (resolver, calls, clock) =
-            cache_resolver(nxdomain_answer("missing.example.com", Some(300)));
-        let first = resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .unwrap();
-        assert_eq!(first.authorities[0].ttl, 3600, "upstream answer unchanged");
-        let hit = resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .unwrap();
-        assert_eq!(hit.authorities[0].ttl, 300);
-        clock.advance(Duration::from_secs(100));
-        let hit = resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .unwrap();
-        assert_eq!(hit.authorities[0].ttl, 200, "the SOA counts down");
-        clock.advance(Duration::from_secs(200));
-        resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    #[test]
+    fn negative_ttl_is_the_minimum_of_soa_ttl_and_soa_minimum() {
+        crate::test_runtime::run(async {
+            // SOA TTL 3600, MINIMUM 300: 300 wins and the SOA TTL is rewritten.
+            let (resolver, calls, clock) =
+                cache_resolver(nxdomain_answer("missing.example.com", Some(300)));
+            let first = resolver
+                .resolve(&query_for("missing.example.com"))
+                .await
+                .unwrap();
+            assert_eq!(first.authorities[0].ttl, 3600, "upstream answer unchanged");
+            let hit = resolver
+                .resolve(&query_for("missing.example.com"))
+                .await
+                .unwrap();
+            assert_eq!(hit.authorities[0].ttl, 300);
+            clock.advance(Duration::from_secs(100));
+            let hit = resolver
+                .resolve(&query_for("missing.example.com"))
+                .await
+                .unwrap();
+            assert_eq!(hit.authorities[0].ttl, 200, "the SOA counts down");
+            clock.advance(Duration::from_secs(200));
+            resolver
+                .resolve(&query_for("missing.example.com"))
+                .await
+                .unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-        // SOA TTL 120, MINIMUM 900: the SOA TTL wins (this was MINIMUM only).
-        let mut answer = query_for_response("missing.example.com");
-        answer.header.rcode = Rcode::NxDomain;
-        answer.authorities.push(soa_record(120, 900));
-        let (resolver, calls, clock) = cache_resolver(answer);
-        resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .unwrap();
-        clock.advance(Duration::from_secs(119));
-        let hit = resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .unwrap();
-        assert_eq!(hit.authorities[0].ttl, 1);
-        clock.advance(Duration::from_secs(1));
-        resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[tokio::test]
-    async fn negative_answer_without_soa_lives_sixty_seconds() {
-        for answer in [
-            nxdomain_answer("missing.example.com", None),
-            nodata_answer("missing.example.com"),
-        ] {
+            // SOA TTL 120, MINIMUM 900: the SOA TTL wins (this was MINIMUM only).
+            let mut answer = query_for_response("missing.example.com");
+            answer.header.rcode = Rcode::NxDomain;
+            answer.authorities.push(soa_record(120, 900));
             let (resolver, calls, clock) = cache_resolver(answer);
             resolver
                 .resolve(&query_for("missing.example.com"))
                 .await
                 .unwrap();
-            clock.advance(Duration::from_secs(59));
-            resolver
+            clock.advance(Duration::from_secs(119));
+            let hit = resolver
                 .resolve(&query_for("missing.example.com"))
                 .await
                 .unwrap();
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(hit.authorities[0].ttl, 1);
             clock.advance(Duration::from_secs(1));
             resolver
                 .resolve(&query_for("missing.example.com"))
                 .await
                 .unwrap();
             assert_eq!(calls.load(Ordering::SeqCst), 2);
-        }
-    }
-
-    #[tokio::test]
-    async fn negative_entry_never_outlives_another_record_in_the_answer() {
-        // An NXDOMAIN that follows a CNAME: the CNAME's 30 s TTL caps the
-        // 300 s negative TTL.
-        let mut answer = nxdomain_answer("alias.example.com", Some(300));
-        answer.answers.push(record(
-            "alias.example.com",
-            RecordType::Cname,
-            30,
-            RData::Cname(n("gone.example.com")),
-        ));
-        let (resolver, calls, clock) = cache_resolver(answer);
-        resolver
-            .resolve(&query_for("alias.example.com"))
-            .await
-            .unwrap();
-        clock.advance(Duration::from_secs(29));
-        let hit = resolver
-            .resolve(&query_for("alias.example.com"))
-            .await
-            .unwrap();
-        assert_eq!(hit.answers[0].ttl, 1);
-        assert_eq!(hit.authorities[0].ttl, 271);
-        clock.advance(Duration::from_secs(1));
-        resolver
-            .resolve(&query_for("alias.example.com"))
-            .await
-            .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[tokio::test]
-    async fn record_ttls_are_clamped_to_one_day_and_negative_ones_to_one_hour() {
-        let (resolver, calls, clock) = cache_resolver(a_answer("example.com", 1_000_000));
-        let first = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(first.answers[0].ttl, 1_000_000, "upstream answer unchanged");
-        let hit = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(hit.answers[0].ttl, 86_400);
-        clock.advance(Duration::from_secs(86_399));
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        clock.advance(Duration::from_secs(1));
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-
-        let mut answer = query_for_response("missing.example.com");
-        answer.header.rcode = Rcode::NxDomain;
-        answer.authorities.push(soa_record(172_800, 86_400));
-        let (resolver, calls, clock) = cache_resolver(answer);
-        resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .unwrap();
-        let hit = resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .unwrap();
-        assert_eq!(hit.authorities[0].ttl, 3_600);
-        clock.advance(Duration::from_secs(3_600));
-        resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[tokio::test]
-    async fn answers_that_are_not_clean_are_returned_but_never_cached() {
-        let with_rcode = |rcode| {
-            let mut answer = a_answer("example.com", 300);
-            answer.header.rcode = rcode;
-            answer
-        };
-        let mut truncated = a_answer("example.com", 300);
-        truncated.header.truncated = true;
-        let mut truncated_negative = nxdomain_answer("example.com", Some(300));
-        truncated_negative.header.truncated = true;
-        let mut extended_rcode = a_answer("example.com", 300);
-        let mut edns = Edns::new(1232);
-        edns.set_extended_rcode(1);
-        extended_rcode.set_edns(Some(edns));
-        let mut malformed_opt = a_answer("example.com", 300);
-        malformed_opt.additionals.push(ResourceRecord {
-            name: n("not-root.example.com"),
-            rtype: RecordType::Other(OPT_RTYPE),
-            class: Class::Other(1232),
-            ttl: 0,
-            rdata: RData::Unknown {
-                rtype: OPT_RTYPE,
-                data: Vec::new(),
-            },
         });
-        let mut status_opcode = a_answer("example.com", 300);
-        status_opcode.header.opcode = Opcode::Status;
+    }
 
-        let cases = [
-            ("SERVFAIL with records", with_rcode(Rcode::ServFail)),
-            ("REFUSED with records", with_rcode(Rcode::Refused)),
-            ("FORMERR with records", with_rcode(Rcode::FormErr)),
-            ("NOTIMP with records", with_rcode(Rcode::NotImp)),
-            ("unassigned rcode", with_rcode(Rcode::Other(11))),
-            ("TC=1 positive", truncated),
-            ("TC=1 negative", truncated_negative),
-            ("TTL 0 positive", a_answer("example.com", 0)),
-            (
-                "SOA MINIMUM 0 negative",
-                nxdomain_answer("example.com", Some(0)),
-            ),
-            ("extended RCODE 1", extended_rcode),
-            ("malformed OPT", malformed_opt),
-            ("opcode STATUS", status_opcode),
-        ];
-        for (label, answer) in cases {
-            let (resolver, calls, _clock) = cache_resolver(answer.clone());
+    #[test]
+    fn negative_answer_without_soa_lives_sixty_seconds() {
+        crate::test_runtime::run(async {
+            for answer in [
+                nxdomain_answer("missing.example.com", None),
+                nodata_answer("missing.example.com"),
+            ] {
+                let (resolver, calls, clock) = cache_resolver(answer);
+                resolver
+                    .resolve(&query_for("missing.example.com"))
+                    .await
+                    .unwrap();
+                clock.advance(Duration::from_secs(59));
+                resolver
+                    .resolve(&query_for("missing.example.com"))
+                    .await
+                    .unwrap();
+                assert_eq!(calls.load(Ordering::SeqCst), 1);
+                clock.advance(Duration::from_secs(1));
+                resolver
+                    .resolve(&query_for("missing.example.com"))
+                    .await
+                    .unwrap();
+                assert_eq!(calls.load(Ordering::SeqCst), 2);
+            }
+        });
+    }
+
+    #[test]
+    fn negative_entry_never_outlives_another_record_in_the_answer() {
+        crate::test_runtime::run(async {
+            // An NXDOMAIN that follows a CNAME: the CNAME's 30 s TTL caps the
+            // 300 s negative TTL.
+            let mut answer = nxdomain_answer("alias.example.com", Some(300));
+            answer.answers.push(record(
+                "alias.example.com",
+                RecordType::Cname,
+                30,
+                RData::Cname(n("gone.example.com")),
+            ));
+            let (resolver, calls, clock) = cache_resolver(answer);
+            resolver
+                .resolve(&query_for("alias.example.com"))
+                .await
+                .unwrap();
+            clock.advance(Duration::from_secs(29));
+            let hit = resolver
+                .resolve(&query_for("alias.example.com"))
+                .await
+                .unwrap();
+            assert_eq!(hit.answers[0].ttl, 1);
+            assert_eq!(hit.authorities[0].ttl, 271);
+            clock.advance(Duration::from_secs(1));
+            resolver
+                .resolve(&query_for("alias.example.com"))
+                .await
+                .unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        });
+    }
+
+    #[test]
+    fn record_ttls_are_clamped_to_one_day_and_negative_ones_to_one_hour() {
+        crate::test_runtime::run(async {
+            let (resolver, calls, clock) = cache_resolver(a_answer("example.com", 1_000_000));
             let first = resolver.resolve(&query_for("example.com")).await.unwrap();
-            // The query carries no OPT, so the returned answer carries none.
-            let mut expected = answer.clone();
-            expected.set_edns(None);
-            assert_eq!(first, expected, "{label}: the answer is returned as-is");
+            assert_eq!(first.answers[0].ttl, 1_000_000, "upstream answer unchanged");
+            let hit = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(hit.answers[0].ttl, 86_400);
+            clock.advance(Duration::from_secs(86_399));
             resolver.resolve(&query_for("example.com")).await.unwrap();
-            assert_eq!(calls.load(Ordering::SeqCst), 2, "{label}: not cached");
-            assert_eq!(cache_len(&resolver), 0, "{label}");
-        }
-    }
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            clock.advance(Duration::from_secs(1));
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-    #[tokio::test]
-    async fn queries_without_exactly_one_question_or_with_another_opcode_bypass_the_cache() {
-        let sink = Arc::new(RecordingSink::default());
-        let calls = Arc::new(AtomicUsize::new(0));
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .clock(FakeClock::new())
-        .backend(
-            UpstreamGroupId::new("g"),
-            CountingBackend {
-                answer: a_answer("example.com", 300),
-                calls: calls.clone(),
-            },
-        )
-        .observability_sink(sink.clone())
-        .build();
-
-        let mut two_questions = query_for("example.com");
-        two_questions.questions.push(Question {
-            name: n("extra.example.com"),
-            qtype: RecordType::Aaaa,
-            qclass: Class::In,
+            let mut answer = query_for_response("missing.example.com");
+            answer.header.rcode = Rcode::NxDomain;
+            answer.authorities.push(soa_record(172_800, 86_400));
+            let (resolver, calls, clock) = cache_resolver(answer);
+            resolver
+                .resolve(&query_for("missing.example.com"))
+                .await
+                .unwrap();
+            let hit = resolver
+                .resolve(&query_for("missing.example.com"))
+                .await
+                .unwrap();
+            assert_eq!(hit.authorities[0].ttl, 3_600);
+            clock.advance(Duration::from_secs(3_600));
+            resolver
+                .resolve(&query_for("missing.example.com"))
+                .await
+                .unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
         });
-        let mut notify = query_for("example.com");
-        notify.header.opcode = Opcode::Notify;
-        for query in [&two_questions, &two_questions, &notify, &notify] {
-            resolver.resolve(query).await.unwrap();
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), 4);
-        assert_eq!(cache_len(&resolver), 0);
-        let misses = sink
-            .0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|event| matches!(event, ObserveEvent::CacheMiss { .. }))
-            .count();
-        assert_eq!(misses, 4, "a bypassed query is reported as a cache miss");
-
-        // An ordinary query is still cached and is not served by the
-        // bypassed ones.
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 5);
     }
 
-    #[tokio::test]
-    async fn cache_hit_echoes_the_query_rd_bit_and_clears_aa() {
-        let mut answer = a_answer("example.com", 300);
-        answer.header.authoritative = true;
-        answer.header.recursion_available = true;
-        let (resolver, calls, _clock) = cache_resolver(answer);
+    #[test]
+    fn answers_that_are_not_clean_are_returned_but_never_cached() {
+        crate::test_runtime::run(async {
+            let with_rcode = |rcode| {
+                let mut answer = a_answer("example.com", 300);
+                answer.header.rcode = rcode;
+                answer
+            };
+            let mut truncated = a_answer("example.com", 300);
+            truncated.header.truncated = true;
+            let mut truncated_negative = nxdomain_answer("example.com", Some(300));
+            truncated_negative.header.truncated = true;
+            let mut extended_rcode = a_answer("example.com", 300);
+            let mut edns = Edns::new(1232);
+            edns.set_extended_rcode(1);
+            extended_rcode.set_edns(Some(edns));
+            let mut malformed_opt = a_answer("example.com", 300);
+            malformed_opt.additionals.push(ResourceRecord {
+                name: n("not-root.example.com"),
+                rtype: RecordType::Other(OPT_RTYPE),
+                class: Class::Other(1232),
+                ttl: 0,
+                rdata: RData::Unknown {
+                    rtype: OPT_RTYPE,
+                    data: Vec::new(),
+                },
+            });
+            let mut status_opcode = a_answer("example.com", 300);
+            status_opcode.header.opcode = Opcode::Status;
 
-        let first = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert!(first.header.authoritative, "upstream answer unchanged");
-        let hit = resolver
-            .resolve(&query_for_type("example.com", RecordType::A, Class::In, 7))
-            .await
-            .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(hit.header.id, 7);
-        assert!(!hit.header.authoritative);
-        assert!(hit.header.recursion_desired);
-        assert!(hit.header.recursion_available);
-        assert!(hit.header.qr);
-        assert_eq!(hit.header.rcode, Rcode::NoError);
-
-        // RD is part of the cache identity: RD=0 is a separate entry.
-        let mut no_rd = query_for_type("example.com", RecordType::A, Class::In, 8);
-        no_rd.header.recursion_desired = false;
-        resolver.resolve(&no_rd).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-        let hit = resolver.resolve(&no_rd).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert!(!hit.header.recursion_desired, "RD echoes the query");
-        assert!(!hit.header.authoritative);
+            let cases = [
+                ("SERVFAIL with records", with_rcode(Rcode::ServFail)),
+                ("REFUSED with records", with_rcode(Rcode::Refused)),
+                ("FORMERR with records", with_rcode(Rcode::FormErr)),
+                ("NOTIMP with records", with_rcode(Rcode::NotImp)),
+                ("unassigned rcode", with_rcode(Rcode::Other(11))),
+                ("TC=1 positive", truncated),
+                ("TC=1 negative", truncated_negative),
+                ("TTL 0 positive", a_answer("example.com", 0)),
+                (
+                    "SOA MINIMUM 0 negative",
+                    nxdomain_answer("example.com", Some(0)),
+                ),
+                ("extended RCODE 1", extended_rcode),
+                ("malformed OPT", malformed_opt),
+                ("opcode STATUS", status_opcode),
+            ];
+            for (label, answer) in cases {
+                let (resolver, calls, _clock) = cache_resolver(answer.clone());
+                let first = resolver.resolve(&query_for("example.com")).await.unwrap();
+                // The query carries no OPT, so the returned answer carries none.
+                let mut expected = answer.clone();
+                expected.set_edns(None);
+                assert_eq!(first, expected, "{label}: the answer is returned as-is");
+                resolver.resolve(&query_for("example.com")).await.unwrap();
+                assert_eq!(calls.load(Ordering::SeqCst), 2, "{label}: not cached");
+                assert_eq!(cache_len(&resolver), 0, "{label}");
+            }
+        });
     }
 
-    #[tokio::test]
-    async fn an_expired_entry_is_removed_when_a_lookup_finds_it() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut servfail = query_for_response("example.com");
-        servfail.header.rcode = Rcode::ServFail;
-        let clock = FakeClock::new();
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .clock(clock.clone())
-        .backend(
-            UpstreamGroupId::new("g"),
-            SequencedBackend {
-                answers: Mutex::new(vec![a_answer("example.com", 10), servfail]),
-                calls: calls.clone(),
-            },
-        )
-        .build();
+    #[test]
+    fn queries_without_exactly_one_question_or_with_another_opcode_bypass_the_cache() {
+        crate::test_runtime::run(async {
+            let sink = Arc::new(RecordingSink::default());
+            let calls = Arc::new(AtomicUsize::new(0));
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
+            )
+            .clock(FakeClock::new())
+            .backend(
+                UpstreamGroupId::new("g"),
+                CountingBackend {
+                    answer: a_answer("example.com", 300),
+                    calls: calls.clone(),
+                },
+            )
+            .observability_sink(sink.clone())
+            .build();
 
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(cache_len(&resolver), 1);
-        clock.advance(Duration::from_secs(10));
-        let refreshed = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(refreshed.header.rcode, Rcode::ServFail);
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert_eq!(
-            cache_len(&resolver),
-            0,
-            "the expired entry is gone and SERVFAIL was not stored"
-        );
+            let mut two_questions = query_for("example.com");
+            two_questions.questions.push(Question {
+                name: n("extra.example.com"),
+                qtype: RecordType::Aaaa,
+                qclass: Class::In,
+            });
+            let mut notify = query_for("example.com");
+            notify.header.opcode = Opcode::Notify;
+            for query in [&two_questions, &two_questions, &notify, &notify] {
+                resolver.resolve(query).await.unwrap();
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 4);
+            assert_eq!(cache_len(&resolver), 0);
+            let misses = sink
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| matches!(event, ObserveEvent::CacheMiss { .. }))
+                .count();
+            assert_eq!(misses, 4, "a bypassed query is reported as a cache miss");
+
+            // An ordinary query is still cached and is not served by the
+            // bypassed ones.
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 5);
+        });
+    }
+
+    #[test]
+    fn cache_hit_echoes_the_query_rd_bit_and_clears_aa() {
+        crate::test_runtime::run(async {
+            let mut answer = a_answer("example.com", 300);
+            answer.header.authoritative = true;
+            answer.header.recursion_available = true;
+            let (resolver, calls, _clock) = cache_resolver(answer);
+
+            let first = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert!(first.header.authoritative, "upstream answer unchanged");
+            let hit = resolver
+                .resolve(&query_for_type("example.com", RecordType::A, Class::In, 7))
+                .await
+                .unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(hit.header.id, 7);
+            assert!(!hit.header.authoritative);
+            assert!(hit.header.recursion_desired);
+            assert!(hit.header.recursion_available);
+            assert!(hit.header.qr);
+            assert_eq!(hit.header.rcode, Rcode::NoError);
+
+            // RD is part of the cache identity: RD=0 is a separate entry.
+            let mut no_rd = query_for_type("example.com", RecordType::A, Class::In, 8);
+            no_rd.header.recursion_desired = false;
+            resolver.resolve(&no_rd).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            let hit = resolver.resolve(&no_rd).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert!(!hit.header.recursion_desired, "RD echoes the query");
+            assert!(!hit.header.authoritative);
+        });
+    }
+
+    #[test]
+    fn an_expired_entry_is_removed_when_a_lookup_finds_it() {
+        crate::test_runtime::run(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mut servfail = query_for_response("example.com");
+            servfail.header.rcode = Rcode::ServFail;
+            let clock = FakeClock::new();
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
+            )
+            .clock(clock.clone())
+            .backend(
+                UpstreamGroupId::new("g"),
+                SequencedBackend {
+                    answers: Mutex::new(vec![a_answer("example.com", 10), servfail]),
+                    calls: calls.clone(),
+                },
+            )
+            .build();
+
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(cache_len(&resolver), 1);
+            clock.advance(Duration::from_secs(10));
+            let refreshed = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(refreshed.header.rcode, Rcode::ServFail);
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                cache_len(&resolver),
+                0,
+                "the expired entry is gone and SERVFAIL was not stored"
+            );
+        });
     }
 
     /// Clears the parts of `message` a cache hit may legitimately change
@@ -4609,127 +4631,133 @@ mod tests {
         hit
     }
 
-    #[tokio::test]
-    async fn golden_cname_chain_keeps_cnames_first_and_in_chain_order() {
-        let mut answer = query_for_response("www.example.com");
-        answer.header.recursion_available = true;
-        answer.answers = vec![
-            record(
-                "www.example.com",
-                RecordType::Cname,
-                3600,
-                RData::Cname(n("edge.cdn.example.net")),
-            ),
-            record(
-                "edge.cdn.example.net",
-                RecordType::Cname,
-                300,
-                RData::Cname(n("lb.cdn.example.net")),
-            ),
-            a_record("lb.cdn.example.net", 60, 7),
-            a_record("lb.cdn.example.net", 60, 3),
-            a_record("lb.cdn.example.net", 60, 5),
-        ];
+    #[test]
+    fn golden_cname_chain_keeps_cnames_first_and_in_chain_order() {
+        crate::test_runtime::run(async {
+            let mut answer = query_for_response("www.example.com");
+            answer.header.recursion_available = true;
+            answer.answers = vec![
+                record(
+                    "www.example.com",
+                    RecordType::Cname,
+                    3600,
+                    RData::Cname(n("edge.cdn.example.net")),
+                ),
+                record(
+                    "edge.cdn.example.net",
+                    RecordType::Cname,
+                    300,
+                    RData::Cname(n("lb.cdn.example.net")),
+                ),
+                a_record("lb.cdn.example.net", 60, 7),
+                a_record("lb.cdn.example.net", 60, 3),
+                a_record("lb.cdn.example.net", 60, 5),
+            ];
 
-        let hit = assert_cache_hit_is_golden(answer).await;
-        let types: Vec<_> = hit.answers.iter().map(|record| record.rtype).collect();
-        assert_eq!(
-            types,
-            [
-                RecordType::Cname,
-                RecordType::Cname,
-                RecordType::A,
-                RecordType::A,
-                RecordType::A
-            ],
-            "CNAME records stay ahead of the records they lead to"
-        );
+            let hit = assert_cache_hit_is_golden(answer).await;
+            let types: Vec<_> = hit.answers.iter().map(|record| record.rtype).collect();
+            assert_eq!(
+                types,
+                [
+                    RecordType::Cname,
+                    RecordType::Cname,
+                    RecordType::A,
+                    RecordType::A,
+                    RecordType::A
+                ],
+                "CNAME records stay ahead of the records they lead to"
+            );
+        });
     }
 
-    #[tokio::test]
-    async fn golden_mixed_sections_keep_their_section_and_record_order() {
-        let mut answer = query_for_response("example.com");
-        answer.header.recursion_available = true;
-        answer.answers = vec![
-            a_record("example.com", 300, 2),
-            a_record("example.com", 300, 1),
-        ];
-        answer.authorities = vec![
-            record(
-                "example.com",
-                RecordType::Ns,
-                3600,
-                RData::Ns(n("ns2.example.com")),
-            ),
-            record(
-                "example.com",
-                RecordType::Ns,
-                3600,
-                RData::Ns(n("ns1.example.com")),
-            ),
-        ];
-        answer.additionals = vec![
-            a_record("ns2.example.com", 1800, 54),
-            record(
-                "ns2.example.com",
-                RecordType::Aaaa,
-                1800,
-                RData::Aaaa("2001:db8::54".parse().unwrap()),
-            ),
-            a_record("ns1.example.com", 1800, 53),
-        ];
-        let mut edns = Edns::new(1232);
-        edns.set_dnssec_ok(true);
-        answer.set_edns(Some(edns));
+    #[test]
+    fn golden_mixed_sections_keep_their_section_and_record_order() {
+        crate::test_runtime::run(async {
+            let mut answer = query_for_response("example.com");
+            answer.header.recursion_available = true;
+            answer.answers = vec![
+                a_record("example.com", 300, 2),
+                a_record("example.com", 300, 1),
+            ];
+            answer.authorities = vec![
+                record(
+                    "example.com",
+                    RecordType::Ns,
+                    3600,
+                    RData::Ns(n("ns2.example.com")),
+                ),
+                record(
+                    "example.com",
+                    RecordType::Ns,
+                    3600,
+                    RData::Ns(n("ns1.example.com")),
+                ),
+            ];
+            answer.additionals = vec![
+                a_record("ns2.example.com", 1800, 54),
+                record(
+                    "ns2.example.com",
+                    RecordType::Aaaa,
+                    1800,
+                    RData::Aaaa("2001:db8::54".parse().unwrap()),
+                ),
+                a_record("ns1.example.com", 1800, 53),
+            ];
+            let mut edns = Edns::new(1232);
+            edns.set_dnssec_ok(true);
+            answer.set_edns(Some(edns));
 
-        let hit = assert_cache_hit_is_golden(answer).await;
-        assert!(is_opt(hit.additionals.last().unwrap()), "OPT stays last");
+            let hit = assert_cache_hit_is_golden(answer).await;
+            assert!(is_opt(hit.additionals.last().unwrap()), "OPT stays last");
+        });
     }
 
-    #[tokio::test]
-    async fn golden_multi_record_rrsets_keep_their_order() {
-        let mut answer = query_for_response("example.com");
-        answer.questions[0].qtype = RecordType::Txt;
-        answer.answers = vec![
-            record(
-                "example.com",
-                RecordType::Txt,
-                900,
-                RData::Txt(vec![b"z-last-alphabetically".to_vec()]),
-            ),
-            record(
-                "example.com",
-                RecordType::Txt,
-                900,
-                RData::Txt(vec![b"a-first".to_vec(), b"second-string".to_vec()]),
-            ),
-            record(
-                "example.com",
-                RecordType::Txt,
-                900,
-                RData::Txt(vec![b"m-middle".to_vec()]),
-            ),
-        ];
-        let query_type = RecordType::Txt;
-        let (resolver, calls, clock) = cache_resolver(answer.clone());
-        let query = query_for_type("example.com", query_type, Class::In, 1);
-        assert_eq!(resolver.resolve(&query).await.unwrap(), answer);
-        clock.advance(Duration::from_secs(7));
-        let hit = resolver.resolve(&query).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(without_id_and_ttls(&hit), without_id_and_ttls(&answer));
-        assert_eq!(
-            without_id_and_ttls(&hit).encode().unwrap(),
-            without_id_and_ttls(&answer).encode().unwrap()
-        );
-        assert_eq!(ttls(&hit), [893, 893, 893]);
+    #[test]
+    fn golden_multi_record_rrsets_keep_their_order() {
+        crate::test_runtime::run(async {
+            let mut answer = query_for_response("example.com");
+            answer.questions[0].qtype = RecordType::Txt;
+            answer.answers = vec![
+                record(
+                    "example.com",
+                    RecordType::Txt,
+                    900,
+                    RData::Txt(vec![b"z-last-alphabetically".to_vec()]),
+                ),
+                record(
+                    "example.com",
+                    RecordType::Txt,
+                    900,
+                    RData::Txt(vec![b"a-first".to_vec(), b"second-string".to_vec()]),
+                ),
+                record(
+                    "example.com",
+                    RecordType::Txt,
+                    900,
+                    RData::Txt(vec![b"m-middle".to_vec()]),
+                ),
+            ];
+            let query_type = RecordType::Txt;
+            let (resolver, calls, clock) = cache_resolver(answer.clone());
+            let query = query_for_type("example.com", query_type, Class::In, 1);
+            assert_eq!(resolver.resolve(&query).await.unwrap(), answer);
+            clock.advance(Duration::from_secs(7));
+            let hit = resolver.resolve(&query).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(without_id_and_ttls(&hit), without_id_and_ttls(&answer));
+            assert_eq!(
+                without_id_and_ttls(&hit).encode().unwrap(),
+                without_id_and_ttls(&answer).encode().unwrap()
+            );
+            assert_eq!(ttls(&hit), [893, 893, 893]);
 
-        let mut a_rrset = query_for_response("example.com");
-        a_rrset.answers = (1..=8)
-            .rev()
-            .map(|octet| a_record("example.com", 120, octet))
-            .collect();
-        assert_cache_hit_is_golden(a_rrset).await;
+            let mut a_rrset = query_for_response("example.com");
+            a_rrset.answers = (1..=8)
+                .rev()
+                .map(|octet| a_record("example.com", 120, octet))
+                .collect();
+            assert_cache_hit_is_golden(a_rrset).await;
+        });
     }
 
     // --- EDNS(0): DO in the cache key, OPT never cached, alignment on every
@@ -4756,162 +4784,176 @@ mod tests {
         edns
     }
 
-    #[tokio::test]
-    async fn cache_hit_for_an_edns_query_gets_a_fresh_opt_with_the_do_bit_echoed() {
-        let mut answer = a_answer("example.com", 300);
-        answer.set_edns(Some(upstream_edns(true)));
-        let (resolver, calls, clock) = cache_resolver(answer);
-        let query = edns_query_for("example.com", 4096, true);
+    #[test]
+    fn cache_hit_for_an_edns_query_gets_a_fresh_opt_with_the_do_bit_echoed() {
+        crate::test_runtime::run(async {
+            let mut answer = a_answer("example.com", 300);
+            answer.set_edns(Some(upstream_edns(true)));
+            let (resolver, calls, clock) = cache_resolver(answer);
+            let query = edns_query_for("example.com", 4096, true);
 
-        let first = resolver.resolve(&query).await.unwrap();
-        assert_eq!(
-            first.edns().unwrap(),
-            Some(upstream_edns(true)),
-            "the fresh answer keeps the upstream OPT"
-        );
-        assert!(cache_holds_no_opt(&resolver));
+            let first = resolver.resolve(&query).await.unwrap();
+            assert_eq!(
+                first.edns().unwrap(),
+                Some(upstream_edns(true)),
+                "the fresh answer keeps the upstream OPT"
+            );
+            assert!(cache_holds_no_opt(&resolver));
 
-        clock.advance(Duration::from_secs(5));
-        let hit = resolver.resolve(&query).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "served from the cache");
-        let mut expected = Edns::new(1232);
-        expected.set_dnssec_ok(true);
-        assert_eq!(hit.edns().unwrap(), Some(expected), "no upstream cookie");
-        assert_eq!(
-            hit.additionals
-                .iter()
-                .filter(|record| is_opt(record))
-                .count(),
-            1
-        );
+            clock.advance(Duration::from_secs(5));
+            let hit = resolver.resolve(&query).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "served from the cache");
+            let mut expected = Edns::new(1232);
+            expected.set_dnssec_ok(true);
+            assert_eq!(hit.edns().unwrap(), Some(expected), "no upstream cookie");
+            assert_eq!(
+                hit.additionals
+                    .iter()
+                    .filter(|record| is_opt(record))
+                    .count(),
+                1
+            );
+        });
     }
 
-    #[tokio::test]
-    async fn non_edns_hit_on_an_entry_stored_from_an_edns_query_has_no_opt() {
-        let mut answer = a_answer("example.com", 300);
-        answer.set_edns(Some(upstream_edns(false)));
-        let (resolver, calls, _clock) = cache_resolver(answer);
+    #[test]
+    fn non_edns_hit_on_an_entry_stored_from_an_edns_query_has_no_opt() {
+        crate::test_runtime::run(async {
+            let mut answer = a_answer("example.com", 300);
+            answer.set_edns(Some(upstream_edns(false)));
+            let (resolver, calls, _clock) = cache_resolver(answer);
 
-        resolver
-            .resolve(&edns_query_for("example.com", 1232, false))
-            .await
-            .unwrap();
-        let hit = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "DO=0 shares the entry");
-        assert_eq!(hit.edns().unwrap(), None);
-        assert!(hit.additionals.is_empty());
+            resolver
+                .resolve(&edns_query_for("example.com", 1232, false))
+                .await
+                .unwrap();
+            let hit = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "DO=0 shares the entry");
+            assert_eq!(hit.edns().unwrap(), None);
+            assert!(hit.additionals.is_empty());
+        });
     }
 
-    #[tokio::test]
-    async fn do_bit_splits_the_cache() {
-        let (resolver, calls, _clock) = cache_resolver(a_answer("example.com", 300));
-        let do_clear = edns_query_for("example.com", 1232, false);
-        let do_set = edns_query_for("example.com", 1232, true);
+    #[test]
+    fn do_bit_splits_the_cache() {
+        crate::test_runtime::run(async {
+            let (resolver, calls, _clock) = cache_resolver(a_answer("example.com", 300));
+            let do_clear = edns_query_for("example.com", 1232, false);
+            let do_set = edns_query_for("example.com", 1232, true);
 
-        resolver.resolve(&do_clear).await.unwrap();
-        resolver.resolve(&do_set).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "DO=0 and DO=1 are apart");
-        let hit_clear = resolver.resolve(&do_clear).await.unwrap();
-        let hit_set = resolver.resolve(&do_set).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "both are cached");
-        assert!(!hit_clear.edns().unwrap().unwrap().dnssec_ok());
-        assert!(hit_set.edns().unwrap().unwrap().dnssec_ok());
-        assert_eq!(cache_len(&resolver), 2);
+            resolver.resolve(&do_clear).await.unwrap();
+            resolver.resolve(&do_set).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "DO=0 and DO=1 are apart");
+            let hit_clear = resolver.resolve(&do_clear).await.unwrap();
+            let hit_set = resolver.resolve(&do_set).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "both are cached");
+            assert!(!hit_clear.edns().unwrap().unwrap().dnssec_ok());
+            assert!(hit_set.edns().unwrap().unwrap().dnssec_ok());
+            assert_eq!(cache_len(&resolver), 2);
+        });
     }
 
-    #[tokio::test]
-    async fn extended_rcode_answer_to_an_edns_query_keeps_its_opt_and_is_not_cached() {
-        let mut edns = Edns::new(4096);
-        edns.set_extended_rcode(1);
-        let mut answer = query_for_response("example.com");
-        answer.set_edns(Some(edns.clone()));
-        let (resolver, calls, _clock) = cache_resolver(answer);
-        let query = edns_query_for("example.com", 1232, false);
+    #[test]
+    fn extended_rcode_answer_to_an_edns_query_keeps_its_opt_and_is_not_cached() {
+        crate::test_runtime::run(async {
+            let mut edns = Edns::new(4096);
+            edns.set_extended_rcode(1);
+            let mut answer = query_for_response("example.com");
+            answer.set_edns(Some(edns.clone()));
+            let (resolver, calls, _clock) = cache_resolver(answer);
+            let query = edns_query_for("example.com", 1232, false);
 
-        let first = resolver.resolve(&query).await.unwrap();
-        assert_eq!(first.edns().unwrap(), Some(edns));
-        resolver.resolve(&query).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert_eq!(cache_len(&resolver), 0);
+            let first = resolver.resolve(&query).await.unwrap();
+            assert_eq!(first.edns().unwrap(), Some(edns));
+            resolver.resolve(&query).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(cache_len(&resolver), 0);
+        });
     }
 
-    #[tokio::test]
-    async fn fresh_answer_opt_is_removed_for_a_non_edns_query_and_replaced_when_malformed() {
-        let mut answer = a_answer("example.com", 300);
-        answer.set_edns(Some(upstream_edns(true)));
-        let (resolver, _calls, _clock) = cache_resolver(answer);
-        let fresh = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(fresh.edns().unwrap(), None, "a stray OPT is removed");
-        assert!(fresh.additionals.is_empty());
+    #[test]
+    fn fresh_answer_opt_is_removed_for_a_non_edns_query_and_replaced_when_malformed() {
+        crate::test_runtime::run(async {
+            let mut answer = a_answer("example.com", 300);
+            answer.set_edns(Some(upstream_edns(true)));
+            let (resolver, _calls, _clock) = cache_resolver(answer);
+            let fresh = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(fresh.edns().unwrap(), None, "a stray OPT is removed");
+            assert!(fresh.additionals.is_empty());
 
-        // A malformed upstream OPT (two OPT records) is replaced by a fresh
-        // one for an EDNS query.
-        let mut answer = a_answer("example.com", 300);
-        answer.set_edns(Some(upstream_edns(false)));
-        let opt = answer.additionals[0].clone();
-        answer.additionals.push(opt);
-        assert!(answer.edns().is_err());
-        let (resolver, _calls, _clock) = cache_resolver(answer);
-        let fresh = resolver
-            .resolve(&edns_query_for("example.com", 1232, true))
-            .await
-            .unwrap();
-        let mut expected = Edns::new(1232);
-        expected.set_dnssec_ok(true);
-        assert_eq!(fresh.edns().unwrap(), Some(expected));
+            // A malformed upstream OPT (two OPT records) is replaced by a fresh
+            // one for an EDNS query.
+            let mut answer = a_answer("example.com", 300);
+            answer.set_edns(Some(upstream_edns(false)));
+            let opt = answer.additionals[0].clone();
+            answer.additionals.push(opt);
+            assert!(answer.edns().is_err());
+            let (resolver, _calls, _clock) = cache_resolver(answer);
+            let fresh = resolver
+                .resolve(&edns_query_for("example.com", 1232, true))
+                .await
+                .unwrap();
+            let mut expected = Edns::new(1232);
+            expected.set_dnssec_ok(true);
+            assert_eq!(fresh.edns().unwrap(), Some(expected));
+        });
     }
 
-    #[tokio::test]
-    async fn malformed_query_opt_leaves_the_answer_untouched() {
-        let mut answer = a_answer("example.com", 300);
-        answer.set_edns(Some(upstream_edns(true)));
-        let (resolver, _calls, _clock) = cache_resolver(answer.clone());
-        let mut query = edns_query_for("example.com", 1232, true);
-        let opt = query.additionals[0].clone();
-        query.additionals.push(opt);
-        assert!(query.edns().is_err());
+    #[test]
+    fn malformed_query_opt_leaves_the_answer_untouched() {
+        crate::test_runtime::run(async {
+            let mut answer = a_answer("example.com", 300);
+            answer.set_edns(Some(upstream_edns(true)));
+            let (resolver, _calls, _clock) = cache_resolver(answer.clone());
+            let mut query = edns_query_for("example.com", 1232, true);
+            let opt = query.additionals[0].clone();
+            query.additionals.push(opt);
+            assert!(query.edns().is_err());
 
-        let fresh = resolver.resolve(&query).await.unwrap();
-        assert_eq!(fresh, answer, "passed through as in 1.1");
+            let fresh = resolver.resolve(&query).await.unwrap();
+            assert_eq!(fresh, answer, "passed through as in 1.1");
+        });
     }
 
-    #[tokio::test]
-    async fn fake_ip_answer_has_an_opt_exactly_when_the_query_has_one() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .backend(
-            UpstreamGroupId::new("g"),
-            CountingBackend {
-                answer: a_answer("example.test", 300),
-                calls: calls.clone(),
-            },
-        )
-        .fake_ip(
-            fake_ip_pool(PoolClock::new()),
-            fake_ip_policy("example.test"),
-        )
-        .build();
+    #[test]
+    fn fake_ip_answer_has_an_opt_exactly_when_the_query_has_one() {
+        crate::test_runtime::run(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
+            )
+            .backend(
+                UpstreamGroupId::new("g"),
+                CountingBackend {
+                    answer: a_answer("example.test", 300),
+                    calls: calls.clone(),
+                },
+            )
+            .fake_ip(
+                fake_ip_pool(PoolClock::new()),
+                fake_ip_policy("example.test"),
+            )
+            .build();
 
-        let plain = resolver
-            .resolve(&query_for("www.example.test"))
-            .await
-            .unwrap();
-        assert_eq!(plain.answers.len(), 1);
-        assert_eq!(plain.edns().unwrap(), None);
+            let plain = resolver
+                .resolve(&query_for("www.example.test"))
+                .await
+                .unwrap();
+            assert_eq!(plain.answers.len(), 1);
+            assert_eq!(plain.edns().unwrap(), None);
 
-        let with_opt = resolver
-            .resolve(&edns_query_for("www.example.test", 4096, true))
-            .await
-            .unwrap();
-        assert_eq!(with_opt.answers.len(), 1);
-        let mut expected = Edns::new(1232);
-        expected.set_dnssec_ok(true);
-        assert_eq!(with_opt.edns().unwrap(), Some(expected));
-        assert_eq!(calls.load(Ordering::SeqCst), 0, "answered locally");
+            let with_opt = resolver
+                .resolve(&edns_query_for("www.example.test", 4096, true))
+                .await
+                .unwrap();
+            assert_eq!(with_opt.answers.len(), 1);
+            let mut expected = Edns::new(1232);
+            expected.set_dnssec_ok(true);
+            assert_eq!(with_opt.edns().unwrap(), Some(expected));
+            assert_eq!(calls.load(Ordering::SeqCst), 0, "answered locally");
+        });
     }
 
     // --- Bounded store: CacheConfig, byte bound, clamps, concurrency. -------
@@ -4942,184 +4984,204 @@ mod tests {
         (resolver, calls, clock)
     }
 
-    #[tokio::test]
-    async fn a_disabled_cache_keeps_nothing_and_every_query_goes_upstream() {
-        for config in [CacheConfig::disabled(), CacheConfig::new().max_bytes(0)] {
-            let (resolver, calls, _clock) =
-                configured_resolver(config, a_answer("example.com", 300));
-            for _ in 0..3 {
-                let answer = resolver.resolve(&query_for("example.com")).await.unwrap();
-                assert_eq!(answer.answers.len(), 1);
+    #[test]
+    fn a_disabled_cache_keeps_nothing_and_every_query_goes_upstream() {
+        crate::test_runtime::run(async {
+            for config in [CacheConfig::disabled(), CacheConfig::new().max_bytes(0)] {
+                let (resolver, calls, _clock) =
+                    configured_resolver(config, a_answer("example.com", 300));
+                for _ in 0..3 {
+                    let answer = resolver.resolve(&query_for("example.com")).await.unwrap();
+                    assert_eq!(answer.answers.len(), 1);
+                }
+                assert_eq!(calls.load(Ordering::SeqCst), 3);
+                assert!(resolver.inner.cache.is_none());
             }
-            assert_eq!(calls.load(Ordering::SeqCst), 3);
-            assert!(resolver.inner.cache.is_none());
-        }
+        });
     }
 
-    #[tokio::test]
-    async fn the_default_cache_is_enabled() {
-        let (resolver, calls, _clock) =
-            configured_resolver(CacheConfig::default(), a_answer("example.com", 300));
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(cache_len(&resolver), 1);
+    #[test]
+    fn the_default_cache_is_enabled() {
+        crate::test_runtime::run(async {
+            let (resolver, calls, _clock) =
+                configured_resolver(CacheConfig::default(), a_answer("example.com", 300));
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(cache_len(&resolver), 1);
+        });
     }
 
-    #[tokio::test]
-    async fn the_store_stays_within_its_byte_bound_while_names_flood_in() {
-        let bound = 64 * 1024;
-        let (resolver, calls, _clock) = configured_resolver(
-            CacheConfig::new().max_bytes(bound).shards(1),
-            a_answer("example.com", 300),
-        );
-        let store = resolver.inner.cache.as_ref().expect("enabled");
-        let total = 500;
-        for i in 0..total {
-            resolver
-                .resolve(&query_for(&format!("host{i}.example.com")))
-                .await
-                .unwrap();
-            assert!(store.bytes() <= bound, "after {i}: {}", store.bytes());
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), total);
-        assert!(store.len() < total, "older entries were evicted");
-        assert!(store.len() > 10, "the budget is actually used");
+    #[test]
+    fn the_store_stays_within_its_byte_bound_while_names_flood_in() {
+        crate::test_runtime::run(async {
+            let bound = 64 * 1024;
+            let (resolver, calls, _clock) = configured_resolver(
+                CacheConfig::new().max_bytes(bound).shards(1),
+                a_answer("example.com", 300),
+            );
+            let store = resolver.inner.cache.as_ref().expect("enabled");
+            let total = 500;
+            for i in 0..total {
+                resolver
+                    .resolve(&query_for(&format!("host{i}.example.com")))
+                    .await
+                    .unwrap();
+                assert!(store.bytes() <= bound, "after {i}: {}", store.bytes());
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), total);
+            assert!(store.len() < total, "older entries were evicted");
+            assert!(store.len() > 10, "the budget is actually used");
+        });
     }
 
-    #[tokio::test]
-    async fn an_answer_too_large_for_its_shard_is_returned_but_not_stored() {
-        let mut answer = a_answer("example.com", 300);
-        answer.answers[0].rtype = RecordType::Txt;
-        answer.answers[0].rdata = RData::Txt(vec![vec![b'x'; 255]; 80]);
-        let (resolver, calls, _clock) = configured_resolver(
-            CacheConfig::new().max_bytes(64 * 1024).shards(1),
-            answer.clone(),
-        );
-        let first = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(first.answers, answer.answers);
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "never cached");
-        assert_eq!(cache_len(&resolver), 0);
+    #[test]
+    fn an_answer_too_large_for_its_shard_is_returned_but_not_stored() {
+        crate::test_runtime::run(async {
+            let mut answer = a_answer("example.com", 300);
+            answer.answers[0].rtype = RecordType::Txt;
+            answer.answers[0].rdata = RData::Txt(vec![vec![b'x'; 255]; 80]);
+            let (resolver, calls, _clock) = configured_resolver(
+                CacheConfig::new().max_bytes(64 * 1024).shards(1),
+                answer.clone(),
+            );
+            let first = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(first.answers, answer.answers);
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "never cached");
+            assert_eq!(cache_len(&resolver), 0);
+        });
     }
 
-    #[tokio::test]
-    async fn the_positive_ttl_bounds_are_configurable() {
-        let config =
-            CacheConfig::new().positive_ttl(Duration::from_secs(10), Duration::from_secs(60));
-        // The maximum clamp.
-        let (resolver, calls, clock) =
-            configured_resolver(config.clone(), a_answer("example.com", 300));
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        clock.advance(Duration::from_secs(59));
-        let hit = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(ttls(&hit), vec![1]);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        clock.advance(Duration::from_secs(1));
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "gone at the clamped TTL");
+    #[test]
+    fn the_positive_ttl_bounds_are_configurable() {
+        crate::test_runtime::run(async {
+            let config =
+                CacheConfig::new().positive_ttl(Duration::from_secs(10), Duration::from_secs(60));
+            // The maximum clamp.
+            let (resolver, calls, clock) =
+                configured_resolver(config.clone(), a_answer("example.com", 300));
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            clock.advance(Duration::from_secs(59));
+            let hit = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(ttls(&hit), vec![1]);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            clock.advance(Duration::from_secs(1));
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "gone at the clamped TTL");
 
-        // The minimum clamp raises a short TTL.
-        let (resolver, calls, clock) = configured_resolver(config, a_answer("example.com", 1));
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        clock.advance(Duration::from_secs(9));
-        let hit = resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(ttls(&hit), vec![1]);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        clock.advance(Duration::from_secs(1));
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+            // The minimum clamp raises a short TTL.
+            let (resolver, calls, clock) = configured_resolver(config, a_answer("example.com", 1));
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            clock.advance(Duration::from_secs(9));
+            let hit = resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(ttls(&hit), vec![1]);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            clock.advance(Duration::from_secs(1));
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        });
     }
 
-    #[tokio::test]
-    async fn the_negative_ttl_bounds_are_configurable() {
-        let config = CacheConfig::new().negative_ttl(Duration::ZERO, Duration::from_secs(30));
-        let (resolver, calls, clock) =
-            configured_resolver(config, nxdomain_answer("missing.example.com", Some(1_000)));
-        let query = query_for("missing.example.com");
-        resolver.resolve(&query).await.unwrap();
-        clock.advance(Duration::from_secs(29));
-        resolver.resolve(&query).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        clock.advance(Duration::from_secs(1));
-        resolver.resolve(&query).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "clamped to 30 s");
+    #[test]
+    fn the_negative_ttl_bounds_are_configurable() {
+        crate::test_runtime::run(async {
+            let config = CacheConfig::new().negative_ttl(Duration::ZERO, Duration::from_secs(30));
+            let (resolver, calls, clock) =
+                configured_resolver(config, nxdomain_answer("missing.example.com", Some(1_000)));
+            let query = query_for("missing.example.com");
+            resolver.resolve(&query).await.unwrap();
+            clock.advance(Duration::from_secs(29));
+            resolver.resolve(&query).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            clock.advance(Duration::from_secs(1));
+            resolver.resolve(&query).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2, "clamped to 30 s");
+        });
     }
 
-    #[tokio::test]
-    async fn the_lifetime_of_a_negative_answer_without_soa_is_configurable() {
-        let answer = nxdomain_answer("missing.example.com", None);
-        let query = query_for("missing.example.com");
+    #[test]
+    fn the_lifetime_of_a_negative_answer_without_soa_is_configurable() {
+        crate::test_runtime::run(async {
+            let answer = nxdomain_answer("missing.example.com", None);
+            let query = query_for("missing.example.com");
 
-        let (resolver, calls, clock) = configured_resolver(
-            CacheConfig::new().negative_ttl_without_soa(Some(Duration::from_secs(5))),
-            answer.clone(),
-        );
-        resolver.resolve(&query).await.unwrap();
-        clock.advance(Duration::from_secs(4));
-        resolver.resolve(&query).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        clock.advance(Duration::from_secs(1));
-        resolver.resolve(&query).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+            let (resolver, calls, clock) = configured_resolver(
+                CacheConfig::new().negative_ttl_without_soa(Some(Duration::from_secs(5))),
+                answer.clone(),
+            );
+            resolver.resolve(&query).await.unwrap();
+            clock.advance(Duration::from_secs(4));
+            resolver.resolve(&query).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            clock.advance(Duration::from_secs(1));
+            resolver.resolve(&query).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-        // `None` is strict RFC 2308: such an answer is not stored.
-        let (resolver, calls, _clock) = configured_resolver(
-            CacheConfig::new().negative_ttl_without_soa(None),
-            answer.clone(),
-        );
-        resolver.resolve(&query).await.unwrap();
-        resolver.resolve(&query).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert_eq!(cache_len(&resolver), 0);
+            // `None` is strict RFC 2308: such an answer is not stored.
+            let (resolver, calls, _clock) = configured_resolver(
+                CacheConfig::new().negative_ttl_without_soa(None),
+                answer.clone(),
+            );
+            resolver.resolve(&query).await.unwrap();
+            resolver.resolve(&query).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(cache_len(&resolver), 0);
 
-        // A negative answer that has an SOA is unaffected by the setting.
-        let (resolver, calls, _clock) = configured_resolver(
-            CacheConfig::new().negative_ttl_without_soa(None),
-            nxdomain_answer("missing.example.com", Some(300)),
-        );
-        resolver.resolve(&query).await.unwrap();
-        resolver.resolve(&query).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+            // A negative answer that has an SOA is unaffected by the setting.
+            let (resolver, calls, _clock) = configured_resolver(
+                CacheConfig::new().negative_ttl_without_soa(None),
+                nxdomain_answer("missing.example.com", Some(300)),
+            );
+            resolver.resolve(&query).await.unwrap();
+            resolver.resolve(&query).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        });
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn concurrent_hits_are_served_from_one_upstream_call() {
+    #[test]
+    fn concurrent_hits_are_served_from_one_upstream_call() {
         let (resolver, calls, _clock) =
             configured_resolver(CacheConfig::new().shards(4), a_answer("example.com", 300));
-        let resolver = Arc::new(resolver);
-        resolver.resolve(&query_for("example.com")).await.unwrap();
+        crate::test_runtime::run(resolver.resolve(&query_for("example.com"))).unwrap();
 
-        let tasks: Vec<_> = (0..8_u16)
-            .map(|task| {
-                let resolver = Arc::clone(&resolver);
-                tokio::spawn(async move {
-                    for round in 0..100_u16 {
-                        let mut query = query_for("example.com");
-                        query.header.id = task * 1_000 + round;
-                        let answer = resolver.resolve(&query).await.unwrap();
-                        assert_eq!(answer.header.id, query.header.id);
-                        assert_eq!(answer.answers.len(), 1);
-                    }
-                })
-            })
-            .collect();
-        for task in tasks {
-            task.await.unwrap();
-        }
+        // Separate native runtimes preserve contention on the shared store.
+        const WORKERS: u16 = 4;
+        let start = std::sync::Barrier::new(usize::from(WORKERS));
+        std::thread::scope(|scope| {
+            for worker in 0..WORKERS {
+                let (resolver, start) = (&resolver, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    crate::test_runtime::run(async {
+                        for task in (worker..8_u16).step_by(usize::from(WORKERS)) {
+                            for round in 0..100_u16 {
+                                let mut query = query_for("example.com");
+                                query.header.id = task * 1_000 + round;
+                                let answer = resolver.resolve(&query).await.unwrap();
+                                assert_eq!(answer.header.id, query.header.id);
+                                assert_eq!(answer.answers.len(), 1);
+                            }
+                        }
+                    });
+                });
+            }
+        });
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(resolver.inner.cache.as_ref().unwrap().all_unlocked());
     }
 
-    #[tokio::test]
-    async fn names_that_differ_only_in_case_share_one_entry() {
-        let (resolver, calls, _clock) =
-            configured_resolver(CacheConfig::default(), a_answer("example.com", 300));
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        resolver.resolve(&query_for("EXAMPLE.com")).await.unwrap();
-        resolver.resolve(&query_for("Example.COM.")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(cache_len(&resolver), 1);
+    #[test]
+    fn names_that_differ_only_in_case_share_one_entry() {
+        crate::test_runtime::run(async {
+            let (resolver, calls, _clock) =
+                configured_resolver(CacheConfig::default(), a_answer("example.com", 300));
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            resolver.resolve(&query_for("EXAMPLE.com")).await.unwrap();
+            resolver.resolve(&query_for("Example.COM.")).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(cache_len(&resolver), 1);
+        });
     }
 
     // --- In-flight coalescing. ----------------------------------------------
