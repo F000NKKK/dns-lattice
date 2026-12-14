@@ -944,7 +944,10 @@ providers, and DNSSEC validation. On unreleased `main`,
 `--no-default-features --features dot,tls-ring` selects ring without AWS-LC.
 The default provider feature is `tls-aws-lc`; with defaults disabled, the
 legacy TLS transports require an explicit provider feature. Native DoT
-accepts a caller-supplied TLS Lattice handshake engine and certificate policy. Within the `1.x` line, breaking API changes
+accepts a caller-supplied TLS Lattice handshake engine and certificate policy.
+A transport closure during setup reports a transport error; an untrusted
+certificate remains a TLS error.
+Within the `1.x` line, breaking API changes
 require a major release.
 
 See [ROADMAP.md](ROADMAP.md) and [ARCHITECTURE.md](ARCHITECTURE.md) for the

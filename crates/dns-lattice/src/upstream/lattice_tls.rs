@@ -1,6 +1,7 @@
 //! DNS-over-TLS using a caller-selected TLS engine and transport connector.
 
 use std::{
+    io,
     num::NonZeroUsize,
     sync::Arc,
     time::{Duration, Instant},
@@ -257,12 +258,26 @@ where
         handshake
             .connect(reader, writer)
             .await
-            .map_err(|error| Error::Tls(error.to_string()))
+            .map_err(map_handshake_error)
     })
     .await
     {
         TimeoutResult::Value(result) => result,
         TimeoutResult::Elapsed => Err(Error::Timeout),
+    }
+}
+
+// A peer disappearing on the underlying stream is not a TLS policy failure.
+// Keep protocol and authentication errors from the TLS provider as TLS errors.
+fn map_handshake_error(error: io::Error) -> Error {
+    let details = error.to_string();
+    match error.kind() {
+        io::ErrorKind::UnexpectedEof
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::BrokenPipe
+        | io::ErrorKind::NotConnected => Error::Transport(details),
+        _ => Error::Tls(details),
     }
 }
 

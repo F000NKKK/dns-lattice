@@ -26,6 +26,15 @@ are present, whereas the AWS-LC-only profile supplies AWS-LC explicitly to
 both Rustls endpoints. The profiles cover connection reuse for DoT, but not
 multiple requests on one DoH/2 connection.
 
+Upstream DoT verifies the 1.2 distinction between a transport closure
+before authentication and an untrusted certificate. The native sequential
+backend and pipelined opener both return a transport error for the first
+case and a TLS error for the second. The loopback peer reads the client's
+first handshake write before closing; the certificate fixture uses the
+correct hostname and an independent trust root. This covers the legacy
+`dot_backend_returns_transport_when_peer_closes_before_tls` and
+`dot_backend_returns_tls_error_on_untrusted_certificate` assertions.
+
 The no-default-features pool suite runs connect ownership on Async Lattice:
 cancelling the first waiter releases its permit but not the pool's connect;
 a second waiter receives and reuses that same connection. This fixture uses

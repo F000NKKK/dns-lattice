@@ -1113,3 +1113,5 @@ fn native_doh_http2_preface_timeout_releases_its_connection_slot() {
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);
 }
+
+mod handshake;
