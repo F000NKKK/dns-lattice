@@ -13,11 +13,11 @@ use async_lattice::runtime::{
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::Message;
-use tls_lattice::platform::ClientHandshake;
+use tls_lattice::platform::{ClientHandshake, DuplexTlsSession};
 use transport_lattice::platform::{TcpConnection, TcpConnector};
 
 use super::{
-    IdCheck, TcpBackendConfig, UpstreamBackend,
+    IdCheck, OpenedStream, SplitStreamProvider, TcpBackendConfig, UpstreamBackend,
     byte_stream::pool::{Connection, IdlePool},
     decode_upstream_response,
     framing::{Frames, write_frame},
@@ -89,23 +89,14 @@ where
     }
 
     async fn connect(&self, deadline: Instant) -> Result<H::Session> {
-        match timeout_at(self.clock.as_ref(), deadline, async {
-            let connection = self
-                .provider
-                .connect(self.config.server)
-                .await
-                .map_err(|error| Error::Transport(error.to_string()))?;
-            let (reader, writer) = connection.split();
-            self.handshake
-                .connect(reader, writer)
-                .await
-                .map_err(|error| Error::Tls(error.to_string()))
-        })
+        connect_tls(
+            &self.provider,
+            &self.handshake,
+            self.clock.as_ref(),
+            self.config.server,
+            deadline,
+        )
         .await
-        {
-            TimeoutResult::Value(result) => result,
-            TimeoutResult::Elapsed => Err(Error::Timeout),
-        }
     }
 }
 
@@ -178,6 +169,100 @@ where
             self.pool.put_at(connection, self.clock.now());
         }
         result
+    }
+}
+
+/// Opens explicitly driven TLS sessions for the common pipelined DNS pool.
+/// The injected clock bounds TCP connection and authentication together.
+/// The pool owns the returned driver task; no detached worker is created.
+pub struct TransportPipelinedTlsProvider<P, H, C> {
+    config: TcpBackendConfig,
+    provider: P,
+    handshake: H,
+    clock: Arc<C>,
+}
+
+impl<P, H, C> TransportPipelinedTlsProvider<P, H, C>
+where
+    P: TcpConnector,
+    H: ClientHandshake<Reader<P>, Writer<P>>,
+    H::Session: DuplexTlsSession,
+    C: Clock,
+{
+    /// Creates a provider without opening sockets or starting tasks.
+    pub fn new(config: TcpBackendConfig, provider: P, handshake: H, clock: Arc<C>) -> Self {
+        Self {
+            config,
+            provider,
+            handshake,
+            clock,
+        }
+    }
+}
+
+impl<P, H, C> SplitStreamProvider for TransportPipelinedTlsProvider<P, H, C>
+where
+    P: TcpConnector + 'static,
+    H: ClientHandshake<Reader<P>, Writer<P>> + 'static,
+    H::Session: DuplexTlsSession,
+    C: Clock + 'static,
+{
+    type Reader = <H::Session as DuplexTlsSession>::Reader;
+    type Writer = <H::Session as DuplexTlsSession>::Writer;
+    type Driver = <H::Session as DuplexTlsSession>::Driver;
+
+    async fn open(&self) -> Result<OpenedStream<Self::Reader, Self::Writer, Self::Driver>> {
+        let deadline = self
+            .clock
+            .now()
+            .checked_add(self.config.connect_timeout)
+            .ok_or_else(|| Error::Transport("TLS connect deadline exceeds clock range".into()))?;
+        let session = connect_tls(
+            &self.provider,
+            &self.handshake,
+            self.clock.as_ref(),
+            self.config.server,
+            deadline,
+        )
+        .await?;
+        let (reader, writer, driver) = session
+            .into_duplex()
+            .map_err(|error| Error::Tls(error.to_string()))?;
+        Ok(OpenedStream {
+            reader,
+            writer,
+            driver: Some(driver),
+        })
+    }
+}
+
+async fn connect_tls<P, H, C>(
+    provider: &P,
+    handshake: &H,
+    clock: &C,
+    server: std::net::SocketAddr,
+    deadline: Instant,
+) -> Result<H::Session>
+where
+    P: TcpConnector,
+    H: ClientHandshake<Reader<P>, Writer<P>>,
+    C: Clock,
+{
+    match timeout_at(clock, deadline, async {
+        let connection = provider
+            .connect(server)
+            .await
+            .map_err(|error| Error::Transport(error.to_string()))?;
+        let (reader, writer) = connection.split();
+        handshake
+            .connect(reader, writer)
+            .await
+            .map_err(|error| Error::Tls(error.to_string()))
+    })
+    .await
+    {
+        TimeoutResult::Value(result) => result,
+        TimeoutResult::Elapsed => Err(Error::Timeout),
     }
 }
 

@@ -7,7 +7,7 @@ use dns_lattice_core::Result;
 use futures_lite::io::{self as futures_io, AsyncRead as FuturesRead, AsyncWriteExt};
 
 use super::{ClientStream, TlsStreamProvider};
-use crate::upstream::SplitStreamProvider;
+use crate::upstream::{DirectStreamDriver, OpenedStream, SplitStreamProvider};
 
 /// DNS-over-TLS provider for the runtime-neutral pipelined backend.
 ///
@@ -73,9 +73,11 @@ impl SplitStreamProvider for PipelinedTlsProvider {
     type Reader = TlsReadHalf;
     type Writer = TlsWriteHalf;
 
-    async fn open(&self) -> Result<(Self::Reader, Self::Writer)> {
+    type Driver = DirectStreamDriver;
+
+    async fn open(&self) -> Result<OpenedStream<Self::Reader, Self::Writer, Self::Driver>> {
         let tls = self.tls.open_tls(self.server, self.connect_timeout).await?;
         let (reader, writer) = futures_io::split(tls);
-        Ok((TlsReadHalf(reader), TlsWriteHalf(writer)))
+        Ok(OpenedStream::direct(TlsReadHalf(reader), TlsWriteHalf(writer)))
     }
 }

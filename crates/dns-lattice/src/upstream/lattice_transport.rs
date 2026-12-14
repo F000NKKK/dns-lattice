@@ -6,7 +6,7 @@ use async_lattice::runtime::timer::{Clock, TimeoutResult, timeout_at};
 use dns_lattice_core::{Error, Result};
 use transport_lattice::platform::{TcpConnection, TcpConnector};
 
-use super::{SplitStreamProvider, TcpBackendConfig};
+use super::{DirectStreamDriver, OpenedStream, SplitStreamProvider, TcpBackendConfig};
 
 mod datagram;
 pub use datagram::TransportDatagramProvider;
@@ -37,7 +37,9 @@ impl<P: TcpConnector + 'static, C: Clock + 'static> SplitStreamProvider
     type Reader = <P::Connection as TcpConnection>::Reader;
     type Writer = <P::Connection as TcpConnection>::Writer;
 
-    async fn open(&self) -> Result<(Self::Reader, Self::Writer)> {
+    type Driver = DirectStreamDriver;
+
+    async fn open(&self) -> Result<OpenedStream<Self::Reader, Self::Writer, Self::Driver>> {
         let deadline = self
             .clock
             .now()
@@ -57,7 +59,8 @@ impl<P: TcpConnector + 'static, C: Clock + 'static> SplitStreamProvider
             }
             TimeoutResult::Elapsed => return Err(Error::Timeout),
         };
-        Ok(connection.split())
+        let (reader, writer) = connection.split();
+        Ok(OpenedStream::direct(reader, writer))
     }
 }
 

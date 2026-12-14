@@ -10,7 +10,7 @@ use async_lattice::io::{AsyncRead, AsyncWrite};
 use dns_lattice_core::Result;
 
 use super::bounded;
-use crate::upstream::{SplitStreamProvider, TcpBackendConfig};
+use crate::upstream::{DirectStreamDriver, OpenedStream, SplitStreamProvider, TcpBackendConfig};
 
 /// Opens TCP streams on the async-io reactor without choosing a scheduler.
 ///
@@ -68,14 +68,19 @@ impl SplitStreamProvider for AsyncIoTcpProvider {
     type Reader = TcpReadHalf;
     type Writer = TcpWriteHalf;
 
-    async fn open(&self) -> Result<(Self::Reader, Self::Writer)> {
+    type Driver = DirectStreamDriver;
+
+    async fn open(&self) -> Result<OpenedStream<Self::Reader, Self::Writer, Self::Driver>> {
         let socket = bounded(
             self.config.connect_timeout,
             async_io::Async::<TcpStream>::connect(self.config.server),
         )
         .await?;
         let socket = Arc::new(socket);
-        Ok((TcpReadHalf(Arc::clone(&socket)), TcpWriteHalf(socket)))
+        Ok(OpenedStream::direct(
+            TcpReadHalf(Arc::clone(&socket)),
+            TcpWriteHalf(socket),
+        ))
     }
 }
 

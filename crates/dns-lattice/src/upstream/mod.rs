@@ -144,13 +144,15 @@ pub use lattice_transport::{TransportDatagramProvider, TransportTcpProvider};
 #[cfg(feature = "lattice-tls")]
 mod lattice_tls;
 #[cfg(feature = "lattice-tls")]
-pub use lattice_tls::TransportTlsBackend;
+pub use lattice_tls::{TransportPipelinedTlsProvider, TransportTlsBackend};
 
 mod multiplex;
 mod pooled_stream;
 #[cfg(all(test, feature = "async-io"))]
 mod test_runtime;
-pub use pooled_stream::{PipelinedStreamBackend, SplitStreamProvider, StreamRuntime};
+pub use pooled_stream::{
+    DirectStreamDriver, OpenedStream, PipelinedStreamBackend, SplitStreamProvider, StreamRuntime,
+};
 #[cfg(feature = "tokio-runtime")]
 mod stream;
 #[cfg(feature = "tokio-runtime")]

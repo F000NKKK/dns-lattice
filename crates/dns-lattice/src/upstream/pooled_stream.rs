@@ -1,7 +1,8 @@
 //! Executor-independent pipelined stream upstream.
 
 use std::{
-    future::Future,
+    future::{Future, Ready},
+    io,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -28,6 +29,31 @@ pub trait StreamRuntime: Clock + TaskSpawner<Handle: Sync + 'static> + 'static {
 
 impl<R: Clock + TaskSpawner<Handle: Sync + 'static> + 'static> StreamRuntime for R {}
 
+/// No protocol driver is needed for directly usable stream halves.
+pub type DirectStreamDriver = Ready<io::Result<()>>;
+
+/// An opened stream with an optional explicitly owned protocol driver.
+/// The pool schedules the driver concurrently with the two I/O halves.
+pub struct OpenedStream<R, W, D> {
+    /// Concrete reader.
+    pub reader: R,
+    /// Concrete writer.
+    pub writer: W,
+    /// Optional protocol driver, transferred to the connection owner.
+    pub driver: Option<D>,
+}
+
+impl<R, W> OpenedStream<R, W, DirectStreamDriver> {
+    /// Constructs a stream that requires no additional task.
+    pub fn direct(reader: R, writer: W) -> Self {
+        Self {
+            reader,
+            writer,
+            driver: None,
+        }
+    }
+}
+
 /// Opens independently usable read and write halves of a byte stream.
 ///
 /// Implementations must bound connection establishment, including any TLS
@@ -38,8 +64,13 @@ pub trait SplitStreamProvider: Send + Sync + 'static {
     /// Write half of an established connection.
     type Writer: AsyncWrite + 'static;
 
-    /// Opens a new connection and transfers ownership of both halves.
-    fn open(&self) -> impl Future<Output = Result<(Self::Reader, Self::Writer)>> + Send;
+    /// Optional protocol driver future, e.g. for full-duplex TLS.
+    type Driver: Future<Output = io::Result<()>> + Send + 'static;
+
+    /// Opens a connection and transfers ownership of its I/O and driver.
+    fn open(
+        &self,
+    ) -> impl Future<Output = Result<OpenedStream<Self::Reader, Self::Writer, Self::Driver>>> + Send;
 }
 
 struct SharedClock<R>(Arc<R>);
@@ -58,6 +89,7 @@ struct StreamConn<R: StreamRuntime> {
     core: Connection,
     reader: TaskGuard<R::Handle>,
     writer: TaskGuard<R::Handle>,
+    driver: Option<TaskGuard<R::Handle>>,
 }
 
 impl<R: StreamRuntime> StreamConn<R> {
@@ -65,6 +97,9 @@ impl<R: StreamRuntime> StreamConn<R> {
         self.core.shutdown();
         self.reader.cancel();
         self.writer.cancel();
+        if let Some(driver) = &self.driver {
+            driver.cancel();
+        }
     }
 }
 
@@ -79,8 +114,22 @@ impl<O: SplitStreamProvider, R: StreamRuntime> Connector for StreamConnector<O, 
     type Conn = StreamConn<R>;
 
     async fn connect(&self, hooks: PoolHooks) -> Result<Self::Conn> {
-        let (reader, writer) = self.opener.open().await?;
+        let OpenedStream {
+            reader,
+            writer,
+            driver,
+        } = self.opener.open().await?;
         let (core, queue) = Connection::new(self.max_in_flight, self.read_timeout);
+        let driver = driver.map(|driver| {
+            let shared = Arc::clone(&core.shared);
+            self.runtime.spawn_guarded(async move {
+                let reason = match driver.await {
+                    Ok(()) => "protocol driver ended".to_string(),
+                    Err(error) => format!("protocol driver failed: {error}"),
+                };
+                shared.fail(&Failure::closed(reason));
+            })
+        });
         let reader =
             self.runtime
                 .spawn_guarded(run_reader(reader, Arc::clone(&core.shared), move || {
@@ -97,11 +146,15 @@ impl<O: SplitStreamProvider, R: StreamRuntime> Connector for StreamConnector<O, 
             core,
             reader,
             writer,
+            driver,
         })
     }
 
     fn is_alive(&self, conn: &Self::Conn) -> bool {
-        !conn.core.shared.is_dead() && !conn.reader.is_finished() && !conn.writer.is_finished()
+        !conn.core.shared.is_dead()
+            && !conn.reader.is_finished()
+            && !conn.writer.is_finished()
+            && conn.driver.as_ref().is_none_or(|driver| !driver.is_finished())
     }
 
     fn close(&self, conn: &Self::Conn) {

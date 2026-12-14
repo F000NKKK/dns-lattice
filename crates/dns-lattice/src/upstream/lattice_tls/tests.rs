@@ -214,3 +214,79 @@ fn native_dot_listener_reuses_session_and_survives_failed_handshake() {
         })
         .unwrap();
 }
+
+#[test]
+fn native_dot_pipeline_delivers_reordered_responses_on_one_session() {
+    use async_lattice::runtime::oneshot;
+
+    use crate::upstream::{PipelinedStreamBackend, PoolConfig};
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(runtime.handle());
+    let (server_config, client_config) = configs();
+    let timeout = Duration::from_secs(5);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let opener = TransportPipelinedTlsProvider::new(
+                TcpBackendConfig {
+                    server: address,
+                    connect_timeout: timeout,
+                    read_timeout: timeout,
+                },
+                provider,
+                RustlsClient::new(client_config, "localhost".try_into().unwrap()),
+                Arc::clone(&clock),
+            );
+            let backend = PipelinedStreamBackend::new(
+                PoolConfig::new().max_connections(1).max_in_flight(2),
+                opener,
+                timeout,
+                timeout,
+                "dot",
+                &address.to_string(),
+                Arc::clone(&clock),
+            )
+            .unwrap();
+            let (done, wait) = oneshot::channel();
+            let server = async {
+                let (reader, writer) = listener.accept().await.unwrap().split();
+                let mut session = RustlsServer::new(server_config)
+                    .accept(reader, writer)
+                    .await
+                    .unwrap();
+                let mut frames = Frames::default();
+                let mut first = Message::decode(frames.next(&mut session).await.unwrap()).unwrap();
+                let mut second = Message::decode(frames.next(&mut session).await.unwrap()).unwrap();
+                first.header.qr = true;
+                second.header.qr = true;
+                write_frame(&mut session, &second.encode().unwrap())
+                    .await
+                    .unwrap();
+                write_frame(&mut session, &first.encode().unwrap())
+                    .await
+                    .unwrap();
+                wait.await.unwrap();
+            };
+            let client = async {
+                let first = query();
+                let mut second = query();
+                second.header.id = 42;
+                second.questions[0].name = Name::from_ascii("other.example").unwrap();
+                let (a, b) = async_lattice::join!(backend.resolve(&first), backend.resolve(&second));
+                validate_response(&first, &a.unwrap(), IdCheck::Match).unwrap();
+                validate_response(&second, &b.unwrap(), IdCheck::Match).unwrap();
+                assert_eq!(backend.stats().connections_opened(), 1);
+                drop(backend);
+                done.send(()).unwrap();
+            };
+            async_lattice::join!(server, client);
+        })
+        .unwrap();
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}
