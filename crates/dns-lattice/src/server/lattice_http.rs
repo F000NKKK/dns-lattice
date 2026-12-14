@@ -1,0 +1,249 @@
+//! Native HTTP/1.1 DNS-over-HTTPS listener.
+use std::{future::Future, io, num::NonZeroUsize};
+
+use async_lattice::{
+    io::{AsyncRead, AsyncWrite},
+    runtime::timer::{Clock, TimeoutResult, timeout_at},
+};
+use dns_lattice_core::{Error, Result};
+use dns_lattice_model::Message;
+use futures_util::future::select;
+use http_lattice::{
+    http1::{RequestReader, write_response_until},
+    model::{Headers, Request, RequestTarget, Response, StatusCode, Version, semantics::trim_ows},
+};
+use tls_lattice::platform::{DuplexTlsSession, ServerHandshake, TlsSession};
+use transport_lattice::platform::{TcpConnection, TcpListener};
+
+use super::{
+    RequestHandler, TlsListenerTimeouts,
+    transport_stream::{deadline, outcome, serve_connections_until, yield_connection},
+};
+use crate::upstream::MAX_DNS_MESSAGE;
+
+const DNS_MEDIA: &[u8] = b"application/dns-message";
+
+/// Settings for the native HTTP/1.1 DoH listener.
+pub struct DohHttp1Config {
+    /// Origin path, without a query string (typically /dns-query).
+    pub path: String,
+    /// Maximum number of accepted connections, including handshakes.
+    pub max_connections: NonZeroUsize,
+    /// Time budgets for the handshake, each HTTP request and its response.
+    /// Resolution and response writing share the response budget.
+    pub timeouts: TlsListenerTimeouts,
+}
+
+fn io_error(error: io::Error) -> Error {
+    if error.kind() == io::ErrorKind::TimedOut {
+        Error::Timeout
+    } else {
+        Error::Transport(error.to_string())
+    }
+}
+
+impl RequestHandler {
+    /// Serves DNS-over-HTTPS over HTTP/1.1 with the selected TLS engine.
+    /// Only HTTP/1.1 or an absent ALPN is accepted. No plaintext fallback
+    /// occurs. A failed connection does not terminate the listener, and
+    /// shutdown cancels all in-progress connections and handshakes.
+    pub async fn serve_transport_doh_http1_until<L, H>(
+        &self,
+        listener: &L,
+        handshake: &H,
+        clock: &impl Clock,
+        config: &DohHttp1Config,
+        shutdown: impl Future<Output = ()> + Send,
+    ) -> Result<()>
+    where
+        L: TcpListener,
+        H: ServerHandshake<
+                <L::Connection as TcpConnection>::Reader,
+                <L::Connection as TcpConnection>::Writer,
+            >,
+        H::Session: DuplexTlsSession,
+    {
+        if config.path.contains('?') || RequestTarget::new(config.path.as_str()).is_err() {
+            return Err(Error::Transport("invalid DoH listener path".into()));
+        }
+        serve_connections_until(
+            listener,
+            config.max_connections,
+            shutdown,
+            |connection| async move {
+                let Ok(end) = deadline(clock, config.timeouts.handshake) else {
+                    return;
+                };
+                let (rx, tx) = connection.split();
+                let TimeoutResult::Value(Ok(session)) =
+                    timeout_at(clock, end, handshake.accept(rx, tx)).await
+                else {
+                    return;
+                };
+                if session.alpn().is_some_and(|alpn| alpn != b"http/1.1") {
+                    return;
+                }
+                if let Ok((rx, tx, driver)) = session.into_duplex() {
+                    let http = std::pin::pin!(self.serve_doh_http1_session(rx, tx, clock, config));
+                    let driver = std::pin::pin!(driver);
+                    // Neither job is detached. Ending either drops the other.
+                    let _ = select(http, driver).await;
+                }
+            },
+        )
+        .await
+    }
+
+    async fn serve_doh_http1_session(
+        &self,
+        reader: impl AsyncRead,
+        mut writer: impl AsyncWrite,
+        clock: &impl Clock,
+        config: &DohHttp1Config,
+    ) -> Result<()> {
+        let mut reader = RequestReader::new(reader);
+        loop {
+            let end = deadline(clock, config.timeouts.io)?;
+            let Some(request) = reader
+                .read_until(clock, end, MAX_DNS_MESSAGE)
+                .await
+                .map_err(io_error)?
+            else {
+                return Ok(());
+            };
+            let end = deadline(clock, config.timeouts.io)?;
+            let response = outcome(
+                timeout_at(clock, end, async {
+                    let (code, body) = match extract_query(&request.request, &config.path) {
+                        Err(status) => (status, Vec::new()),
+                        Ok(query) => match self.answer_message(&query).await.encode() {
+                            Ok(body) if body.len() <= MAX_DNS_MESSAGE => (200, body),
+                            _ => (500, Vec::new()),
+                        },
+                    };
+                    let mut headers = Headers::default();
+                    if code == 200 {
+                        headers
+                            .insert("content-type", DNS_MEDIA)
+                            .map_err(io_error)?;
+                        headers
+                            .insert("cache-control", b"no-store".as_slice())
+                            .map_err(io_error)?;
+                    }
+                    Ok(Response {
+                        version: Version::Http11,
+                        status: StatusCode::new(code).map_err(io_error)?,
+                        headers,
+                        trailers: Headers::default(),
+                        body,
+                    })
+                })
+                .await,
+            )?;
+            write_response_until(&mut writer, clock, end, &request, &response, false)
+                .await
+                .map_err(io_error)?;
+            if request.close_requested {
+                return Ok(());
+            }
+            yield_connection().await;
+        }
+    }
+}
+
+fn extract_query(request: &Request, path: &str) -> std::result::Result<Message, u16> {
+    let target = request.target.as_str();
+    let (actual_path, query_string) = target.split_once('?').unwrap_or((target, ""));
+    if actual_path != path {
+        return Err(404);
+    }
+    let decoded;
+    let bytes = match request.method.as_str() {
+        "GET" if request.body.is_empty() => {
+            let mut values = query_string.split('&').filter_map(|pair| {
+                let (name, value) = pair.split_once('=')?;
+                (name == "dns").then_some(value)
+            });
+            let value = values.next().ok_or(400u16)?;
+            if values.next().is_some() {
+                return Err(400);
+            }
+            decoded = decode_query_parameter(value).ok_or(400u16)?;
+            decoded.as_slice()
+        }
+        "POST" => {
+            let mut media = request.headers.values("content-type");
+            if !media
+                .next()
+                .is_some_and(|value| trim_ows(value).eq_ignore_ascii_case(DNS_MEDIA))
+                || media.next().is_some()
+                || request
+                    .headers
+                    .values("content-encoding")
+                    .any(|value| !trim_ows(value).eq_ignore_ascii_case(b"identity"))
+            {
+                return Err(415);
+            }
+            request.body.as_slice()
+        }
+        _ => return Err(400),
+    };
+    if !(12..=MAX_DNS_MESSAGE).contains(&bytes.len()) {
+        return Err(400);
+    }
+    Message::decode(bytes)
+        .ok()
+        .filter(|query| !query.header.qr)
+        .ok_or(400)
+}
+
+fn decode_query_parameter(encoded: &str) -> Option<Vec<u8>> {
+    let len = encoded.len();
+    let size = len.checked_mul(3)? / 4;
+    if size > MAX_DNS_MESSAGE || len % 4 == 1 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(size);
+    let mut acc = 0u16;
+    let mut bits = 0;
+    for byte in encoded.bytes() {
+        let sextet = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        acc = (acc << 6) | u16::from(sextet);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    // Require canonical unpadded base64url, including unused tail bits.
+    (acc == 0).then_some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_canonical_unpadded_base64url() {
+        for (input, bytes) in [
+            ("", &[][..]),
+            ("Zg", b"f"),
+            ("Zm8", b"fo"),
+            ("Zm9v", b"foo"),
+            ("-_8", &[251, 255]),
+        ] {
+            assert_eq!(decode_query_parameter(input).as_deref(), Some(bytes));
+        }
+        for input in ["A", "Zg=", "Zh", "Zm9", "+/8", "%2F"] {
+            assert_eq!(decode_query_parameter(input), None);
+        }
+    }
+}

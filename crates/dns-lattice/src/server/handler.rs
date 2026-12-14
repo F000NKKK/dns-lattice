@@ -48,10 +48,11 @@ impl RequestHandler {
     /// Malformed or unencodable messages return `None`.
     pub async fn handle_stream_message(&self, payload: &[u8]) -> Option<Vec<u8>> {
         let query = Message::decode(payload).ok()?;
-        answer(&query, &self.resolver, self.edns_max)
-            .await
-            .encode()
-            .ok()
+        self.answer_message(&query).await.encode().ok()
+    }
+
+    pub(super) async fn answer_message(&self, query: &Message) -> Message {
+        answer(query, &self.resolver, self.edns_max).await
     }
 }
 

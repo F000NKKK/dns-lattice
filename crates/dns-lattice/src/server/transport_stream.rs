@@ -19,7 +19,7 @@ use transport_lattice::platform::{TcpConnection, TcpListener};
 use super::RequestHandler;
 use crate::upstream::framing::{Frames, write_frame};
 
-fn deadline(clock: &impl Clock, timeout: Duration) -> Result<Instant> {
+pub(super) fn deadline(clock: &impl Clock, timeout: Duration) -> Result<Instant> {
     clock
         .now()
         .checked_add(timeout)
@@ -30,7 +30,7 @@ fn transport(error: std::io::Error) -> Error {
     Error::Transport(error.to_string())
 }
 
-fn outcome<T>(result: TimeoutResult<Result<T>>) -> Result<T> {
+pub(super) fn outcome<T>(result: TimeoutResult<Result<T>>) -> Result<T> {
     match result {
         TimeoutResult::Value(result) => result,
         TimeoutResult::Elapsed => Err(Error::Timeout),
@@ -94,17 +94,7 @@ impl RequestHandler {
             outcome(timeout_at(clock, end, write_frame(&mut session, &response)).await)?;
             // A stream with continuously ready frames must yield to other
             // connections and shutdown, even if its handler is synchronous.
-            let mut yielded = false;
-            poll_fn(|cx| {
-                if yielded {
-                    Poll::Ready(())
-                } else {
-                    yielded = true;
-                    cx.waker().wake_by_ref();
-                    Poll::Pending
-                }
-            })
-            .await;
+            yield_connection().await;
         }
     }
 
@@ -186,7 +176,21 @@ pub struct TlsListenerTimeouts {
     pub io: Duration,
 }
 
-async fn serve_connections_until<L, H, F>(
+pub(super) async fn yield_connection() {
+    let mut yielded = false;
+    poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
+pub(super) async fn serve_connections_until<L, H, F>(
     listener: &L,
     max_connections: NonZeroUsize,
     shutdown: impl Future<Output = ()> + Send,
