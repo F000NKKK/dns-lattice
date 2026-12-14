@@ -86,12 +86,12 @@ use policy::PoolObserver;
 pub(crate) use policy::PoolObserver;
 pub use policy::{PoolConfig, PoolStats};
 
+#[cfg(test)]
+mod native_tests;
 #[cfg(all(test, feature = "tokio-runtime"))]
 pub(crate) mod recorder;
 #[cfg(all(test, feature = "tokio-runtime"))]
 mod tests;
-#[cfg(test)]
-mod native_tests;
 
 /// Consecutive deadline expiries on one connection, without a success in
 /// between, after which the connection is considered half-open and dropped.
