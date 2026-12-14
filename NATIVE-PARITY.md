@@ -68,6 +68,13 @@ covers `a_draining_connection_is_hard_closed_after_the_grace_period` and
 request remains in flight after rotation. The peer holds both halves open
 and observes pool-initiated EOF before an I/O deadline or a new acquisition.
 The sole released admission slot is used by a follow-up on a fresh socket.
+The native TCP test
+`native_tcp_closes_an_unused_scale_up_socket_while_another_is_busy`
+covers the earlier-idle-deadline behavior of
+`a_new_idle_connection_is_closed_on_time_while_the_janitor_sleeps_on_a_long_lifetime`.
+Two unanswered requests stay on the original connection; the proactively
+opened spare never receives a lease and still closes at the idle deadline.
+There is no new query or lease release to wake maintenance after it opens.
 Legacy virtual-time tests remain for their exact clock and pool assertions,
 including activity reset.
 

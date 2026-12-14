@@ -984,3 +984,97 @@ fn native_tcp_closes_an_unanswered_request_after_the_capped_drain_grace() {
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);
 }
+
+#[test]
+fn native_tcp_closes_an_unused_scale_up_socket_while_another_is_busy() {
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(runtime.handle());
+    let timeout = Duration::from_secs(8);
+    let idle = Duration::from_secs(1);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let backend = PipelinedStreamBackend::new(
+                PoolConfig::new()
+                    .max_connections(2)
+                    .max_in_flight(4)
+                    .idle_timeout(idle)
+                    .max_lifetime(Some(Duration::from_secs(30))),
+                TransportTcpProvider::new(
+                    provider,
+                    Arc::clone(&clock),
+                    TcpBackendConfig {
+                        server: address,
+                        connect_timeout: timeout,
+                        read_timeout: timeout,
+                    },
+                ),
+                timeout,
+                timeout,
+                "tcp",
+                &address.to_string(),
+                Arc::clone(&clock),
+            )
+            .unwrap();
+            let first = query(17, "busy.example");
+            let second = query(21, "scale-up.example");
+            let (start_scale_up, scale_up) = oneshot::channel();
+
+            let server = async {
+                let (mut busy_reader, mut busy_writer) = listener.accept().await.unwrap().split();
+                let mut buffer = Vec::with_capacity(8192);
+                let mut busy = read_message(&mut busy_reader, &mut buffer).await;
+                assert_eq!(busy.questions, first.questions);
+
+                clock
+                    .reactor()
+                    .sleep_until(Instant::now() + idle + Duration::from_millis(100))
+                    .await;
+                assert_eq!(backend.stats().connections_open(), 1);
+                start_scale_up.send(()).unwrap();
+                // This lease goes to the first socket and also starts an
+                // unused second connection. Neither lease is released yet.
+                let mut trigger = read_message(&mut busy_reader, &mut buffer).await;
+                assert_eq!(trigger.questions, second.questions);
+                let (mut spare, _peer_writer) = listener.accept().await.unwrap().split();
+                let accepted = Instant::now();
+                assert_eq!(spare.read_append(&mut buffer).await.unwrap(), 0);
+                assert!(accepted.elapsed() >= idle - Duration::from_millis(250));
+                let stats = backend.stats();
+                assert_eq!(stats.connections_open(), 1);
+                assert_eq!(stats.in_flight(), 2);
+                assert_eq!(stats.closed_idle(), 1);
+                assert_eq!(stats.closed_lifetime(), 0);
+
+                for reply in [&mut busy, &mut trigger] {
+                    reply.header.qr = true;
+                    write_all(&mut busy_writer, &encode_frame(reply).unwrap())
+                        .await
+                        .unwrap();
+                }
+            };
+            let first_query = async {
+                let reply = backend.query(&first).await.unwrap();
+                assert_eq!(reply.header.id, first.header.id);
+                assert_eq!(reply.questions, first.questions);
+            };
+            let second_query = async {
+                scale_up.await.unwrap();
+                let reply = backend.query(&second).await.unwrap();
+                assert_eq!(reply.header.id, second.header.id);
+                assert_eq!(reply.questions, second.questions);
+            };
+            let client = async { async_lattice::join!(first_query, second_query) };
+            async_lattice::join!(server, client);
+            assert_eq!(backend.stats().connections_opened(), 2);
+            assert_eq!(backend.stats().retries(), 0);
+            assert_eq!(backend.stats().in_flight(), 0);
+        })
+        .unwrap();
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}
