@@ -874,7 +874,6 @@ fn native_doh_http2_refuses_tls_without_h2_before_sending_a_request() {
     use crate::upstream::{HttpBackend, LatticeDohTransport};
     use async_lattice::io::AsyncRead;
     use http_lattice::{http1::TlsProvider, platform::HttpAlpn};
-    use std::io::ErrorKind;
 
     let mut runtime = Runtime::new().unwrap();
     let clock = runtime.handle();
@@ -888,10 +887,11 @@ fn native_doh_http2_refuses_tls_without_h2_before_sending_a_request() {
             let (rx, tx) = listener.accept().await.unwrap().split();
             let mut session = RustlsServer::new(server_config).accept(rx, tx).await.unwrap();
             let mut data = Vec::with_capacity(256);
-            match session.read_append(&mut data).await {
-                Ok(count) => assert_eq!(count, 0),
-                Err(error) => assert!(matches!(error.kind(), ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset)),
-            }
+            assert_eq!(
+                session.read_append(&mut data).await.unwrap(),
+                0,
+                "peer sends an authenticated close, not an HTTP request",
+            );
             assert!(data.is_empty());
         };
         let requester = async {
@@ -1023,6 +1023,87 @@ fn native_doh_http2_listener_serves_both_methods_through_tls() {
                 done.send(()).unwrap();
             };
             let (result, ()) = async_lattice::join!(serve, requester);
+            result.unwrap();
+        })
+        .unwrap();
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}
+
+#[cfg(feature = "lattice-http2")]
+#[test]
+fn native_doh_http2_preface_timeout_releases_its_connection_slot() {
+    use async_lattice::runtime::oneshot;
+    use dns_lattice_model::SplitDnsPolicy;
+    use http_lattice::http1::TlsProvider;
+
+    use crate::{
+        engine::Resolver,
+        server::{NativeDohListenerSettings, RequestHandler, TlsListenerTimeouts},
+        upstream::{HttpBackend, LatticeDohTransport},
+    };
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = runtime.handle();
+    let (mut server_config, mut client_config) = configs();
+    Arc::get_mut(&mut server_config).unwrap().alpn_protocols = vec![b"h2".to_vec()];
+    Arc::get_mut(&mut client_config).unwrap().alpn_protocols = vec![b"h2".to_vec()];
+    let deadline = Instant::now() + Duration::from_secs(8);
+    runtime
+        .block_on_until(deadline, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let handshake = RustlsServer::new(server_config);
+            let handler = RequestHandler::new(Arc::new(
+                Resolver::builder(SplitDnsPolicy::builder().build()).build(),
+            ));
+            let config = NativeDohListenerSettings {
+                path: "/dns-query".into(),
+                max_connections: NonZeroUsize::new(1).unwrap(),
+                timeouts: TlsListenerTimeouts {
+                    handshake: Duration::from_secs(2),
+                    io: Duration::from_millis(400),
+                },
+            };
+            let (done, stop) = oneshot::channel();
+            let serve = handler.serve_transport_doh_http2_until(
+                &listener,
+                &handshake,
+                &clock,
+                &config,
+                async {
+                    stop.await.unwrap();
+                },
+            );
+            let client = async {
+                let client_handshake = || {
+                    RustlsClient::new(Arc::clone(&client_config), "localhost".try_into().unwrap())
+                };
+                let (rx, tx) = TcpConnector::connect(&provider, address)
+                    .await
+                    .unwrap()
+                    .split();
+                let stalled = client_handshake().connect(rx, tx).await.unwrap();
+                // The first authenticated TLS peer sends no HTTP/2 preface.
+                // With a single server slot, this request requires expiry of the first.
+                let tls = TlsProvider::new(provider, address, client_handshake());
+                let transport =
+                    LatticeDohTransport::new_http2(tls, clock.clone(), "localhost", "/dns-query")
+                        .unwrap();
+                let request = query();
+                let answer = HttpBackend::new(Arc::new(transport), Duration::from_secs(3))
+                    .resolve(&request)
+                    .await
+                    .unwrap();
+                validate_response(&request, &answer, IdCheck::Match).unwrap();
+                assert_eq!(answer.header.rcode, Rcode::ServFail);
+                drop(stalled);
+                done.send(()).unwrap();
+            };
+            let (result, ()) = async_lattice::join!(serve, client);
             result.unwrap();
         })
         .unwrap();

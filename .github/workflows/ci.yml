@@ -50,7 +50,7 @@ jobs:
           - name: lattice-tls-aws-lc
             cargo_args: --no-default-features --features native-transport,lattice-tls-aws-lc
           - name: lattice-http-ring
-            cargo_args: --no-default-features --features native-transport,lattice-tls-ring,lattice-http
+            cargo_args: --no-default-features --features native-transport,lattice-tls-ring,lattice-http2
           - name: dot
             cargo_args: --no-default-features --features dot,tls-aws-lc
           - name: doh
@@ -101,6 +101,16 @@ jobs:
           deps=$(cargo tree -p dns-lattice ${{ matrix.feature.cargo_args }} -e normal --prefix none --format '{p}')
           if printf '%s\n' "$deps" | grep -E '^(tokio|tokio-macros|async-io|async-executor|async-std|smol|futures-rustls) v'; then
             echo "Unexpected external async runtime in shared transport path"
+            exit 1
+          fi
+
+      - name: Verify native DoH does not pull the compatibility HTTP stacks
+        if: matrix.feature.name == 'lattice-http-ring'
+        shell: bash
+        run: |
+          deps=$(cargo tree -p dns-lattice ${{ matrix.feature.cargo_args }} -e normal,build --prefix none --format '{p}')
+          if printf '%s\n' "$deps" | grep -E '^(tokio|tokio-macros|async-io|hyper|hyper-rustls|hyper-util|h3|h3-quinn|quinn) v'; then
+            echo "Unexpected compatibility dependency in native DoH build"
             exit 1
           fi
 

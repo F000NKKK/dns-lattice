@@ -12,7 +12,7 @@ use http_lattice::{
     http1::{RequestReader, write_response_until},
     model::{Headers, Request, RequestTarget, Response, StatusCode, Version, semantics::trim_ows},
 };
-use tls_lattice::platform::{DuplexTlsSession, ServerHandshake, TlsSession};
+use tls_lattice::platform::{DuplexTlsSession, ServerHandshake};
 use transport_lattice::platform::{TcpConnection, TcpListener};
 
 use super::{
@@ -45,11 +45,11 @@ enum Protocol {
 }
 
 impl Protocol {
-    fn accepts(self, alpn: Option<&[u8]>) -> bool {
+    fn alpn(self) -> http_lattice::platform::HttpAlpn {
         match self {
-            Self::Http1 => alpn.is_none_or(|value| value == b"http/1.1"),
+            Self::Http1 => http_lattice::platform::HttpAlpn::Http1,
             #[cfg(feature = "lattice-http2")]
-            Self::Http2 => alpn == Some(b"h2".as_slice()),
+            Self::Http2 => http_lattice::platform::HttpAlpn::Http2,
         }
     }
 }
@@ -154,14 +154,14 @@ impl RequestHandler {
                     return;
                 };
                 let (rx, tx) = connection.split();
-                let TimeoutResult::Value(Ok(session)) =
-                    timeout_at(clock, end, handshake.accept(rx, tx)).await
+                let TimeoutResult::Value(Ok(session)) = timeout_at(clock, end, async {
+                    let session = handshake.accept(rx, tx).await?;
+                    protocol.alpn().validate_session(session).await
+                })
+                .await
                 else {
                     return;
                 };
-                if !protocol.accepts(session.alpn()) {
-                    return;
-                }
                 if let Ok((rx, tx, driver)) = session.into_duplex() {
                     let http = std::pin::pin!(async {
                         match protocol {
