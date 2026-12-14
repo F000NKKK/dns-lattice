@@ -298,3 +298,100 @@ fn truncated_reply_releases_connected_udp_handle_before_fallback() {
     assert!(answer.header.qr);
     assert!(!answer.header.truncated);
 }
+
+#[test]
+fn injected_clock_bounds_socket_setup_edns_retry_and_tcp_fallback() {
+    struct Driver {
+        start: Instant,
+        elapsed: Mutex<Duration>,
+        sends: AtomicUsize,
+        expire: bool,
+    }
+
+    #[async_trait]
+    impl DatagramProvider for Arc<Driver> {
+        fn now(&self) -> Instant {
+            self.start + *self.elapsed.lock().unwrap()
+        }
+
+        fn sleep(&self, _: Duration) -> BoxTask {
+            panic!("the exchange should arm the exact absolute deadline")
+        }
+
+        fn sleep_until(&self, deadline: Instant) -> BoxTask {
+            assert_eq!(deadline, self.start + Duration::from_secs(1));
+            Box::pin(std::future::pending())
+        }
+
+        async fn connect(
+            &self,
+            _: SocketAddr,
+            _: SocketAddr,
+            remaining: Duration,
+        ) -> Result<Box<dyn DatagramSocket>> {
+            assert_eq!(remaining, Duration::from_secs(1));
+            *self.elapsed.lock().unwrap() = Duration::from_millis(250);
+            Ok(Box::new(Arc::clone(self)))
+        }
+    }
+
+    #[async_trait]
+    impl DatagramSocket for Arc<Driver> {
+        async fn send(&self, packet: &[u8], remaining: Duration) -> Result<()> {
+            let first = self.sends.fetch_add(1, Ordering::SeqCst) == 0;
+            assert_eq!(Message::decode(packet)?.edns()?.is_some(), first);
+            assert_eq!(
+                remaining,
+                Duration::from_millis(if first { 750 } else { 500 })
+            );
+            Ok(())
+        }
+
+        async fn recv(&self, buffer: &mut [u8], deadline: Instant) -> Result<usize> {
+            assert_eq!(deadline, self.start + Duration::from_secs(1));
+            let first = self.sends.load(Ordering::SeqCst) == 1;
+            let mut answer = query();
+            answer.header.qr = true;
+            if first {
+                answer.header.rcode = Rcode::FormErr;
+                *self.elapsed.lock().unwrap() = Duration::from_millis(500);
+            } else {
+                answer.header.truncated = true;
+                *self.elapsed.lock().unwrap() =
+                    Duration::from_millis(if self.expire { 1_000 } else { 750 });
+            }
+            let wire = answer.encode()?;
+            buffer[..wire.len()].copy_from_slice(&wire);
+            Ok(wire.len())
+        }
+    }
+
+    for expire in [false, true] {
+        let driver = Arc::new(Driver {
+            start: Instant::now() + Duration::from_secs(600),
+            elapsed: Mutex::new(Duration::ZERO),
+            sends: AtomicUsize::new(0),
+            expire,
+        });
+        let fallback = Arc::new(Fallback(AtomicUsize::new(0)));
+        let backend = DatagramBackend::new(
+            UdpBackendConfig {
+                server: "127.0.0.1:53".parse().unwrap(),
+                timeout: Duration::from_secs(1),
+                bind_addr: None,
+            },
+            Arc::new(Arc::clone(&driver)),
+            fallback.clone(),
+        )
+        .with_edns_udp_payload_size(1232);
+        let result = crate::test_runtime::run(backend.resolve(&query()));
+        assert_eq!(driver.sends.load(Ordering::SeqCst), 2);
+        if expire {
+            assert!(matches!(result, Err(Error::Timeout)));
+            assert_eq!(fallback.0.load(Ordering::SeqCst), 0);
+        } else {
+            assert!(!result.unwrap().header.truncated);
+            assert_eq!(fallback.0.load(Ordering::SeqCst), 1);
+        }
+    }
+}

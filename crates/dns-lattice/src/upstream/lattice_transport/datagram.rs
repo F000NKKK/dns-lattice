@@ -19,8 +19,7 @@ use crate::upstream::{DatagramProvider, DatagramSocket};
 
 /// DNS datagram provider backed by the common connected UDP contract.
 ///
-/// The clock must use the system monotonic time domain because the DNS
-/// datagram exchange currently uses standard `Instant` deadlines.
+/// The injected clock supplies every deadline in the DNS exchange.
 pub struct TransportDatagramProvider<P, C> {
     provider: P,
     clock: Arc<C>,
@@ -60,16 +59,20 @@ where
     P::Socket: 'static,
     C: Clock + 'static,
 {
+    fn now(&self) -> Instant {
+        self.clock.now()
+    }
+
     fn sleep(&self, duration: Duration) -> BoxTask {
+        self.now().checked_add(duration).map_or_else(
+            || Box::pin(pending::<()>()) as BoxTask,
+            |end| self.sleep_until(end),
+        )
+    }
+
+    fn sleep_until(&self, deadline: Instant) -> BoxTask {
         let clock = Arc::clone(&self.clock);
-        let deadline = clock.now().checked_add(duration);
-        Box::pin(async move {
-            if let Some(deadline) = deadline {
-                clock.sleep_until(deadline).await;
-            } else {
-                pending::<()>().await;
-            }
-        })
+        Box::pin(async move { clock.sleep_until(deadline).await })
     }
 
     async fn connect(

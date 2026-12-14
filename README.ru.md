@@ -4,6 +4,10 @@
 
 # 🧭 DNS Lattice
 
+> В нативном UDP-транспорте `DatagramBackend::with_transport` открытие
+> сокета, повтор без EDNS и переход на TCP делят единый лимит времени.
+> Отсчёт идёт по часам переданного рантайма Async Lattice.
+
 ### Программируемый встраиваемый DNS-резолвер и сервер для Rust
 
 [![crates.io](https://img.shields.io/crates/v/dns-lattice.svg?cacheSeconds=86400)](https://crates.io/crates/dns-lattice)

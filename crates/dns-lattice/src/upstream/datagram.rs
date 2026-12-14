@@ -33,9 +33,19 @@ pub trait DatagramSocket: Send + Sync {
 /// Creates connected datagram sockets using the application's I/O driver.
 #[async_trait]
 pub trait DatagramProvider: Send + Sync {
+    /// Monotonic time in the same domain as the timers and socket deadlines.
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
     /// Creates a cancellation-safe timer that wakes the caller no earlier than `duration`.
     /// This timer bounds the entire DNS exchange, including the stream fallback.
     fn sleep(&self, duration: Duration) -> BoxTask;
+
+    /// Creates a timer for an absolute point in this provider's clock.
+    fn sleep_until(&self, deadline: Instant) -> BoxTask {
+        self.sleep(deadline.saturating_duration_since(self.now()))
+    }
 
     /// Binds locally and connects to `server`, respecting `timeout`.
     async fn connect(
@@ -88,7 +98,7 @@ impl DatagramBackend {
         deadline: Instant,
         buffer: &mut Vec<u8>,
     ) -> Result<Message> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let remaining = deadline.saturating_duration_since(self.provider.now());
         if remaining.is_zero() {
             return Err(Error::Timeout);
         }
@@ -97,7 +107,7 @@ impl DatagramBackend {
         // optional EDNS retry under the original request deadline.
         buffer.resize(UDP_RECV_BUFFER_LEN, 0);
         loop {
-            if Instant::now() >= deadline {
+            if self.provider.now() >= deadline {
                 return Err(Error::Timeout);
             }
             let len = socket.recv(buffer, deadline).await?;
@@ -113,17 +123,17 @@ impl DatagramBackend {
         }
     }
     async fn resolve_until(&self, query: &Message, deadline: Instant) -> Result<Message> {
+        let remaining = deadline.saturating_duration_since(self.provider.now());
+        if remaining.is_zero() {
+            return Err(Error::Timeout);
+        }
         let local = self
             .config
             .bind_addr
             .unwrap_or_else(|| unspecified_like(self.config.server));
         let socket = self
             .provider
-            .connect(
-                local,
-                self.config.server,
-                deadline.saturating_duration_since(Instant::now()),
-            )
+            .connect(local, self.config.server, remaining)
             .await?;
         let with_opt = match (self.edns_udp_payload_size, query.edns()) {
             (Some(size), Ok(None)) => {
@@ -166,7 +176,7 @@ impl DatagramBackend {
         drop(socket);
         drop(with_opt);
         if response.header.truncated {
-            if Instant::now() >= deadline {
+            if self.provider.now() >= deadline {
                 return Err(Error::Timeout);
             }
             let answer = self.fallback.resolve(query).await?;
@@ -184,16 +194,16 @@ impl UpstreamBackend for DatagramBackend {
     }
 
     async fn resolve(&self, query: &Message) -> Result<Message> {
-        let deadline = Instant::now()
+        let started = self.provider.now();
+        let deadline = started
             .checked_add(self.config.timeout)
             .ok_or_else(|| Error::Transport("datagram timeout exceeds clock range".into()))?;
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
+        if self.provider.now() >= deadline {
             return Err(Error::Timeout);
         }
-        let timer = self.provider.sleep(remaining);
+        let timer = self.provider.sleep_until(deadline);
         match timeout_with_timer(timer, self.resolve_until(query, deadline)).await {
-            TimeoutResult::Value(result) if Instant::now() < deadline => result,
+            TimeoutResult::Value(result) if self.provider.now() < deadline => result,
             TimeoutResult::Value(_) | TimeoutResult::Elapsed => Err(Error::Timeout),
         }
     }

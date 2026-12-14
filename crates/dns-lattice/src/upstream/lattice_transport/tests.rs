@@ -137,7 +137,7 @@ fn expired_connect_budget_does_not_open_a_socket() {
 }
 
 #[test]
-fn native_udp_falls_back_to_native_tcp_under_one_runtime() {
+fn native_udp_retries_without_edns_then_falls_back_to_native_tcp() {
     use transport_lattice::platform::{UdpBind, UdpSocket};
 
     let mut runtime = Runtime::new().unwrap();
@@ -146,11 +146,22 @@ fn native_udp_falls_back_to_native_tcp_under_one_runtime() {
     runtime
         .block_on_until(Instant::now() + timeout, async {
             let provider = NativeProvider::new(clock.reactor().clone());
-            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
-                .await
-                .unwrap();
-            let address = listener.local_addr().unwrap();
-            let udp = UdpBind::bind(&provider, address).await.unwrap();
+            let mut pair = None;
+            for _ in 0..8 {
+                let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                    .await
+                    .unwrap();
+                let address = listener.local_addr().unwrap();
+                match UdpBind::bind(&provider, address).await {
+                    Ok(udp) => {
+                        pair = Some((listener, address, udp));
+                        break;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {}
+                    Err(error) => panic!("bind paired DNS sockets: {error}"),
+                }
+            }
+            let (listener, address, udp) = pair.expect("a port available for both DNS transports");
             let backend = DatagramBackend::with_transport(
                 UdpBackendConfig {
                     server: address,
@@ -161,12 +172,24 @@ fn native_udp_falls_back_to_native_tcp_under_one_runtime() {
                 provider,
                 Arc::clone(&clock),
             )
-            .unwrap();
+            .unwrap()
+            .with_edns_udp_payload_size(1232);
             let (done, wait) = oneshot::channel();
             let server = async {
                 let mut buffer = [0; 512];
+                let first = udp.recv_from(&mut buffer).await.unwrap();
+                let mut rejected = Message::decode(&buffer[..first.len]).unwrap();
+                assert!(rejected.edns().unwrap().is_some());
+                rejected.header.qr = true;
+                rejected.header.rcode = Rcode::FormErr;
+                rejected.set_edns(None);
+                udp.send_to(&rejected.encode().unwrap(), first.peer)
+                    .await
+                    .unwrap();
                 let packet = udp.recv_from(&mut buffer).await.unwrap();
+                assert_eq!(packet.peer, first.peer);
                 let mut answer = Message::decode(&buffer[..packet.len]).unwrap();
+                assert!(answer.edns().unwrap().is_none());
                 answer.header.qr = true;
                 answer.header.truncated = true;
                 udp.send_to(&answer.encode().unwrap(), packet.peer)
@@ -174,6 +197,7 @@ fn native_udp_falls_back_to_native_tcp_under_one_runtime() {
                     .unwrap();
                 let (mut reader, mut writer) = listener.accept().await.unwrap().split();
                 let mut answer = read_message(&mut reader, &mut Vec::new()).await;
+                assert!(answer.edns().unwrap().is_none());
                 answer.header.qr = true;
                 write_all(&mut writer, &encode_frame(&answer).unwrap())
                     .await

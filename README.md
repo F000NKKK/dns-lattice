@@ -7,7 +7,9 @@
 > Development baseline: defaults are empty; native UDP/TCP is available with
 > `lattice-transport` and `linux`, `windows` or `macos`. The new
 > `DatagramBackend::with_transport` constructor composes the UDP provider
-> and bounded TCP fallback without Tokio or async-io. Older examples using
+> and bounded TCP fallback without Tokio or async-io. Socket setup, EDNS
+> retry and TCP fallback share one deadline from the injected runtime clock.
+> Older examples using
 > the legacy UdpBackend/ServerBuilder require explicit `tokio-runtime`.
 
 ### A Programmable, Embeddable DNS Resolver and Server Engine for Rust
