@@ -57,7 +57,11 @@ socket, and observes EOF only after a fresh idle interval following the final
 reply. It covers the busy-to-idle behavior of
 `without_a_lifetime_a_connection_that_turns_idle_after_a_busy_wakeup_is_closed`
 without assuming a maintenance wake while the only connection is busy.
-Legacy virtual-time activity-reset, lifetime and drain-grace cases remain.
+The native TCP lifetime fixture maps
+`an_old_connection_drains_and_a_new_one_takes_over` to two real sockets:
+the new query uses a replacement while the old query still gets its answer;
+the old socket closes once its last lease ends, without replay or idle expiry.
+The legacy activity-reset and forced end-of-grace boundaries remain.
 
 Remove Tokio/async-io, Hyper and Quinn from the resulting production DNS
 profiles once their behavior has a passing native replacement, not before.

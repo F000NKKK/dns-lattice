@@ -786,3 +786,102 @@ fn native_tcp_busy_connection_survives_idle_window_and_starts_a_fresh_one() {
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);
 }
+
+#[test]
+fn native_tcp_lifetime_rotates_the_connection_without_interrupting_a_live_query() {
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(runtime.handle());
+    let timeout = Duration::from_secs(8);
+    let lifetime = Duration::from_secs(2);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let backend = PipelinedStreamBackend::new(
+                PoolConfig::new()
+                    .max_connections(1)
+                    .max_in_flight(2)
+                    .idle_timeout(timeout)
+                    .max_lifetime(Some(lifetime)),
+                TransportTcpProvider::new(
+                    provider,
+                    Arc::clone(&clock),
+                    TcpBackendConfig {
+                        server: address,
+                        connect_timeout: timeout,
+                        read_timeout: timeout,
+                    },
+                ),
+                timeout,
+                timeout,
+                "tcp",
+                &address.to_string(),
+                Arc::clone(&clock),
+            )
+            .unwrap();
+            let old = query(17, "old.example");
+            let new = query(21, "replacement.example");
+            let (ready, start_replacement) = oneshot::channel();
+
+            let server = async {
+                let (mut old_reader, mut old_writer) = listener.accept().await.unwrap().split();
+                let mut buffer = Vec::with_capacity(8192);
+                let mut old_request = read_message(&mut old_reader, &mut buffer).await;
+                assert_eq!(old_request.questions, old.questions);
+
+                clock
+                    .reactor()
+                    .sleep_until(Instant::now() + lifetime + Duration::from_millis(100))
+                    .await;
+                ready.send(()).unwrap();
+                // Require a second physical TCP connection. The first is
+                // still held open for its old lease, not for new requests.
+                let (mut new_reader, mut new_writer) = listener.accept().await.unwrap().split();
+                let mut new_request = read_message(&mut new_reader, &mut buffer).await;
+                assert_eq!(new_request.questions, new.questions);
+                let stats = backend.stats();
+                assert_eq!(stats.connections_open(), 2);
+                assert_eq!(stats.closed_lifetime(), 0);
+
+                new_request.header.qr = true;
+                write_all(&mut new_writer, &encode_frame(&new_request).unwrap())
+                    .await
+                    .unwrap();
+                old_request.header.qr = true;
+                write_all(&mut old_writer, &encode_frame(&old_request).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(old_reader.read_append(&mut buffer).await.unwrap(), 0);
+                assert_eq!(backend.stats().connections_open(), 1);
+            };
+
+            let live = async {
+                let reply = backend.query(&old).await.unwrap();
+                assert_eq!(reply.header.id, old.header.id);
+                assert_eq!(reply.questions, old.questions);
+                assert_eq!(backend.stats().closed_lifetime(), 1);
+            };
+            let replacement = async {
+                start_replacement.await.unwrap();
+                let reply = backend.query(&new).await.unwrap();
+                assert_eq!(reply.header.id, new.header.id);
+                assert_eq!(reply.questions, new.questions);
+            };
+            let client = async {
+                async_lattice::join!(live, replacement);
+            };
+            async_lattice::join!(server, client);
+            let stats = backend.stats();
+            assert_eq!(stats.in_flight(), 0);
+            assert_eq!(stats.connections_opened(), 2);
+            assert_eq!(stats.closed_lifetime(), 1);
+            assert_eq!(stats.closed_idle(), 0);
+            assert_eq!(stats.retries(), 0);
+        })
+        .unwrap();
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}
