@@ -5125,7 +5125,55 @@ mod tests {
     // --- In-flight coalescing. ----------------------------------------------
 
     use crate::observability::CacheEvent;
+    use async_lattice::runtime::semaphore::{OwnedPermit, Semaphore as NativeSemaphore};
+    use std::{
+        future::{Future, poll_fn},
+        pin::Pin,
+        task::Poll,
+    };
     use tokio::sync::Semaphore;
+
+    // Hold all unavailable permits, and keep consumed ones until a test
+    // releases them. This models one-shot backend completions on Async Lattice.
+    struct ResponseGate {
+        permits: Arc<NativeSemaphore>,
+        held: Mutex<Vec<OwnedPermit>>,
+    }
+
+    impl ResponseGate {
+        fn new(available: usize) -> Self {
+            const CAPACITY: usize = 8;
+            assert!(available <= CAPACITY);
+            let permits = NativeSemaphore::new(CAPACITY);
+            let held = (available..CAPACITY)
+                .map(|_| permits.try_acquire_owned().unwrap())
+                .collect();
+            Self {
+                permits,
+                held: Mutex::new(held),
+            }
+        }
+
+        async fn consume(&self) {
+            let permit = self
+                .permits
+                .acquire_owned()
+                .await
+                .expect("test gate stays open");
+            self.held.lock().unwrap().push(permit);
+        }
+
+        fn add_permits(&self, count: usize) {
+            for _ in 0..count {
+                let permit = self.held.lock().unwrap().pop().expect("a held test permit");
+                drop(permit); // The next task is woken outside the test mutex.
+            }
+        }
+    }
+
+    async fn poll_once<F: Future>(mut future: Pin<&mut F>) -> Poll<F::Output> {
+        poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await
+    }
 
     /// A fake backend that counts calls and holds each one until the test
     /// releases a permit, so a test controls exactly when the upstream query
@@ -5134,7 +5182,7 @@ mod tests {
     struct GatedBackend {
         result: Result<Message>,
         calls: Arc<AtomicUsize>,
-        gate: Arc<Semaphore>,
+        gate: Arc<ResponseGate>,
         hang_first: bool,
     }
 
@@ -5145,11 +5193,7 @@ mod tests {
             if self.hang_first && call == 0 {
                 std::future::pending::<()>().await;
             }
-            self.gate
-                .acquire()
-                .await
-                .expect("gate is never closed")
-                .forget();
+            self.gate.consume().await;
             self.result.clone().map(|mut answer| {
                 answer.header.id = query.header.id;
                 answer
@@ -5177,7 +5221,7 @@ mod tests {
     struct Gated {
         resolver: Resolver,
         calls: Arc<AtomicUsize>,
-        gate: Arc<Semaphore>,
+        gate: Arc<ResponseGate>,
         log: Arc<EventLog>,
     }
 
@@ -5188,7 +5232,7 @@ mod tests {
         permits: usize,
     ) -> Gated {
         let calls = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(Semaphore::new(permits));
+        let gate = Arc::new(ResponseGate::new(permits));
         let log = Arc::new(EventLog::default());
         let resolver = Resolver::builder(
             SplitDnsPolicy::builder()
@@ -5239,10 +5283,8 @@ mod tests {
         // is the leader, the rest are followers (or, when bypassing, parked
         // in their own upstream call).
         for (future, result) in futures.iter_mut().zip(results.iter_mut()) {
-            tokio::select! {
-                biased;
-                done = future.as_mut() => *result = Some(done),
-                () = tokio::task::yield_now() => {}
+            if let Poll::Ready(done) = poll_once(future.as_mut()).await {
+                *result = Some(done);
             }
         }
         gated.gate.add_permits(permits);
@@ -5254,291 +5296,310 @@ mod tests {
         results.into_iter().map(|r| r.expect("resolved")).collect()
     }
 
-    #[tokio::test]
-    async fn concurrent_misses_share_one_upstream_call() {
-        let gated = gated_resolver(
-            CacheConfig::new(),
-            Ok(a_answer("example.com", 300)),
-            false,
-            0,
-        );
-        let queries: Vec<_> = (10..18)
-            .map(|id| query_with_id("example.com", id))
-            .collect();
-        let results = resolve_together(&gated, &queries, 1).await;
-
-        assert_eq!(gated.calls.load(Ordering::SeqCst), 1, "one upstream call");
-        for (query, result) in queries.iter().zip(results) {
-            let answer = result.unwrap();
-            assert_eq!(answer.header.id, query.header.id, "own message id");
-            assert_eq!(answer.questions, query.questions);
-            assert_eq!(answer.answers.len(), 1);
-            assert!(!answer.header.authoritative);
-        }
-        assert_eq!(cache_len(&gated.resolver), 1, "the answer was stored");
-        assert_eq!(gated.resolver.inner.flights.as_ref().unwrap().len(), 0);
-        // A later arrival hits the cache: the leader stored before unregistering.
-        gated
-            .resolver
-            .resolve(&query_for("example.com"))
-            .await
-            .unwrap();
-        assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn different_questions_do_not_coalesce() {
-        let gated = gated_resolver(
-            CacheConfig::new(),
-            Ok(a_answer("example.com", 300)),
-            false,
-            0,
-        );
-        let queries = [query_for("a.example.com"), query_for("b.example.com")];
-        let results = resolve_together(&gated, &queries, 2).await;
-        assert!(results.iter().all(Result::is_ok));
-        assert_eq!(gated.calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[tokio::test]
-    async fn coalescing_works_without_a_store_and_can_be_turned_off() {
-        let queries: Vec<_> = (0..4).map(|id| query_with_id("example.com", id)).collect();
-
-        let gated = gated_resolver(
-            CacheConfig::disabled(),
-            Ok(a_answer("example.com", 300)),
-            false,
-            0,
-        );
-        let results = resolve_together(&gated, &queries, 1).await;
-        assert!(results.iter().all(Result::is_ok));
-        assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(cache_len(&gated.resolver), 0);
-
-        let gated = gated_resolver(
-            CacheConfig::new().coalesce(false),
-            Ok(a_answer("example.com", 300)),
-            false,
-            0,
-        );
-        let results = resolve_together(&gated, &queries, 4).await;
-        assert!(results.iter().all(Result::is_ok));
-        assert_eq!(
-            gated.calls.load(Ordering::SeqCst),
-            4,
-            "every miss goes upstream"
-        );
-        assert!(gated.log.cache.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn an_upstream_error_reaches_every_waiter_and_is_not_cached() {
-        let gated = gated_resolver(
-            CacheConfig::new(),
-            Err(Error::Transport("boom".to_owned())),
-            false,
-            0,
-        );
-        let queries: Vec<_> = (0..5).map(|id| query_with_id("example.com", id)).collect();
-        let results = resolve_together(&gated, &queries, 1).await;
-        assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
-        for result in results {
-            assert!(matches!(result, Err(Error::Transport(text)) if text == "boom"));
-        }
-        assert_eq!(cache_len(&gated.resolver), 0);
-        assert_eq!(gated.resolver.inner.flights.as_ref().unwrap().len(), 0);
-    }
-
-    #[tokio::test]
-    async fn an_answer_that_is_not_cacheable_still_fans_out() {
-        let mut servfail = a_answer("example.com", 300);
-        servfail.header.rcode = Rcode::ServFail;
-        servfail.header.authoritative = true;
-        let gated = gated_resolver(CacheConfig::new(), Ok(servfail), false, 0);
-        let queries: Vec<_> = (0..3).map(|id| query_with_id("example.com", id)).collect();
-        let results = resolve_together(&gated, &queries, 1).await;
-        assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
-        for (query, result) in queries.iter().zip(results) {
-            let answer = result.unwrap();
-            assert_eq!(answer.header.rcode, Rcode::ServFail);
-            assert_eq!(answer.header.id, query.header.id);
-            assert_eq!(ttls(&answer), vec![300], "TTL kept as received");
-        }
-        assert_eq!(cache_len(&gated.resolver), 0);
-    }
-
-    #[tokio::test]
-    async fn a_cancelled_leader_hands_over_to_a_waiting_query() {
-        let gated = gated_resolver(
-            CacheConfig::new(),
-            Ok(a_answer("example.com", 300)),
-            true,
-            1,
-        );
-        let leader_query = query_with_id("example.com", 1);
-        let waiter_query = query_with_id("example.com", 2);
-        let mut leader = Box::pin(gated.resolver.resolve(&leader_query));
-        let mut waiter = Box::pin(gated.resolver.resolve(&waiter_query));
-        // The leader parks in its (hanging) upstream call, the waiter behind it.
-        tokio::select! {
-            biased;
-            _ = leader.as_mut() => panic!("the first upstream call never completes"),
-            _ = waiter.as_mut() => panic!("the waiter must wait for the leader"),
-            () = tokio::task::yield_now() => {}
-        }
-        assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(gated.resolver.inner.flights.as_ref().unwrap().len(), 1);
-
-        drop(leader);
-        assert_eq!(gated.resolver.inner.flights.as_ref().unwrap().len(), 0);
-        let answer = waiter.await.unwrap();
-        assert_eq!(answer.header.id, 2);
-        assert_eq!(answer.answers.len(), 1);
-        assert_eq!(gated.calls.load(Ordering::SeqCst), 2, "the waiter led");
-        assert_eq!(cache_len(&gated.resolver), 1);
-        assert_eq!(gated.resolver.inner.flights.as_ref().unwrap().len(), 0);
-    }
-
-    #[tokio::test]
-    async fn a_new_leader_re_checks_the_cache_before_going_upstream() {
-        let (resolver, calls, clock) =
-            configured_resolver(CacheConfig::new(), a_answer("example.com", 300));
-        let query = query_for("example.com");
-        // Hold the flight as if a first leader were working on it.
-        let key = KeyBuf::new(0, RecordType::A, Class::In, true, false, &n("example.com")).unwrap();
-        let flights = resolver.inner.flights.as_ref().unwrap();
-        let hash = flights.hash(key.as_bytes());
-        let Join::Lead(first_leader) = flights.join_or_lead(hash, key.as_bytes()) else {
-            panic!("the flight is free");
-        };
-
-        let mut waiter = Box::pin(resolver.resolve(&query));
-        tokio::select! {
-            biased;
-            _ = waiter.as_mut() => panic!("the waiter must wait for the registered leader"),
-            () = tokio::task::yield_now() => {}
-        }
-        // The first leader's answer lands in the store, then the leader is
-        // cancelled without publishing.
-        let store = resolver.inner.cache.as_ref().unwrap();
-        let now = clock.now();
-        let entry = cacheable_answer(
-            &a_answer("example.com", 300),
-            now,
-            &resolver.inner.ttl_policy,
-        )
-        .expect("cacheable");
-        assert!(store.insert(
-            store.hash(key.as_bytes()),
-            key.as_bytes(),
-            Arc::new(entry),
-            now
-        ));
-        drop(first_leader);
-
-        let answer = waiter.await.unwrap();
-        assert_eq!(answer.answers.len(), 1);
-        assert_eq!(calls.load(Ordering::SeqCst), 0, "answered from the cache");
-    }
-
-    #[tokio::test]
-    async fn a_purge_epoch_change_stops_a_stale_insert_but_not_the_answer() {
-        let gated = gated_resolver(
-            CacheConfig::new(),
-            Ok(a_answer("example.com", 300)),
-            false,
-            0,
-        );
-        let queries = [
-            query_with_id("example.com", 1),
-            query_with_id("example.com", 2),
-        ];
-        let mut futures: Vec<_> = queries
-            .iter()
-            .map(|query| Box::pin(gated.resolver.resolve(query)))
-            .collect();
-        for future in &mut futures {
-            tokio::select! {
-                biased;
-                _ = future.as_mut() => panic!("blocked on the gate"),
-                () = tokio::task::yield_now() => {}
-            }
-        }
-        // A purge lands while the upstream query is in flight.
-        gated
-            .resolver
-            .inner
-            .cache_epoch
-            .fetch_add(1, Ordering::SeqCst);
-        gated.gate.add_permits(1);
-        for future in futures {
-            assert_eq!(
-                future.await.unwrap().answers.len(),
-                1,
-                "waiters still answered"
+    #[test]
+    fn concurrent_misses_share_one_upstream_call() {
+        crate::test_runtime::run(async {
+            let gated = gated_resolver(
+                CacheConfig::new(),
+                Ok(a_answer("example.com", 300)),
+                false,
+                0,
             );
-        }
-        assert_eq!(
-            cache_len(&gated.resolver),
-            0,
-            "the stale answer was not stored"
-        );
+            let queries: Vec<_> = (10..18)
+                .map(|id| query_with_id("example.com", id))
+                .collect();
+            let results = resolve_together(&gated, &queries, 1).await;
 
-        // After the purge, a fresh answer is stored again.
-        gated.gate.add_permits(1);
-        gated
-            .resolver
-            .resolve(&query_for("example.com"))
-            .await
-            .unwrap();
-        assert_eq!(cache_len(&gated.resolver), 1);
-        assert_eq!(gated.calls.load(Ordering::SeqCst), 2);
+            assert_eq!(gated.calls.load(Ordering::SeqCst), 1, "one upstream call");
+            for (query, result) in queries.iter().zip(results) {
+                let answer = result.unwrap();
+                assert_eq!(answer.header.id, query.header.id, "own message id");
+                assert_eq!(answer.questions, query.questions);
+                assert_eq!(answer.answers.len(), 1);
+                assert!(!answer.header.authoritative);
+            }
+            assert_eq!(cache_len(&gated.resolver), 1, "the answer was stored");
+            assert_eq!(gated.resolver.inner.flights.as_ref().unwrap().len(), 0);
+            // A later arrival hits the cache: the leader stored before unregistering.
+            gated
+                .resolver
+                .resolve(&query_for("example.com"))
+                .await
+                .unwrap();
+            assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
+        });
     }
 
-    #[tokio::test]
-    async fn a_follower_emits_no_upstream_events_and_one_coalesced_event() {
-        let gated = gated_resolver(
-            CacheConfig::new(),
-            Ok(a_answer("example.com", 300)),
-            false,
-            0,
-        );
-        let queries = [
-            query_with_id("example.com", 1),
-            query_with_id("example.com", 2),
-        ];
-        resolve_together(&gated, &queries, 1).await;
+    #[test]
+    fn different_questions_do_not_coalesce() {
+        crate::test_runtime::run(async {
+            let gated = gated_resolver(
+                CacheConfig::new(),
+                Ok(a_answer("example.com", 300)),
+                false,
+                0,
+            );
+            let queries = [query_for("a.example.com"), query_for("b.example.com")];
+            let results = resolve_together(&gated, &queries, 2).await;
+            assert!(results.iter().all(Result::is_ok));
+            assert_eq!(gated.calls.load(Ordering::SeqCst), 2);
+        });
+    }
 
-        let observed = gated.log.observed.lock().unwrap().clone();
-        let group = UpstreamGroupId::new("g");
-        let of = |id: u64| -> Vec<ObserveEvent> {
-            observed
+    #[test]
+    fn coalescing_works_without_a_store_and_can_be_turned_off() {
+        crate::test_runtime::run(async {
+            let queries: Vec<_> = (0..4).map(|id| query_with_id("example.com", id)).collect();
+
+            let gated = gated_resolver(
+                CacheConfig::disabled(),
+                Ok(a_answer("example.com", 300)),
+                false,
+                0,
+            );
+            let results = resolve_together(&gated, &queries, 1).await;
+            assert!(results.iter().all(Result::is_ok));
+            assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(cache_len(&gated.resolver), 0);
+
+            let gated = gated_resolver(
+                CacheConfig::new().coalesce(false),
+                Ok(a_answer("example.com", 300)),
+                false,
+                0,
+            );
+            let results = resolve_together(&gated, &queries, 4).await;
+            assert!(results.iter().all(Result::is_ok));
+            assert_eq!(
+                gated.calls.load(Ordering::SeqCst),
+                4,
+                "every miss goes upstream"
+            );
+            assert!(gated.log.cache.lock().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn an_upstream_error_reaches_every_waiter_and_is_not_cached() {
+        crate::test_runtime::run(async {
+            let gated = gated_resolver(
+                CacheConfig::new(),
+                Err(Error::Transport("boom".to_owned())),
+                false,
+                0,
+            );
+            let queries: Vec<_> = (0..5).map(|id| query_with_id("example.com", id)).collect();
+            let results = resolve_together(&gated, &queries, 1).await;
+            assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
+            for result in results {
+                assert!(matches!(result, Err(Error::Transport(text)) if text == "boom"));
+            }
+            assert_eq!(cache_len(&gated.resolver), 0);
+            assert_eq!(gated.resolver.inner.flights.as_ref().unwrap().len(), 0);
+        });
+    }
+
+    #[test]
+    fn an_answer_that_is_not_cacheable_still_fans_out() {
+        crate::test_runtime::run(async {
+            let mut servfail = a_answer("example.com", 300);
+            servfail.header.rcode = Rcode::ServFail;
+            servfail.header.authoritative = true;
+            let gated = gated_resolver(CacheConfig::new(), Ok(servfail), false, 0);
+            let queries: Vec<_> = (0..3).map(|id| query_with_id("example.com", id)).collect();
+            let results = resolve_together(&gated, &queries, 1).await;
+            assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
+            for (query, result) in queries.iter().zip(results) {
+                let answer = result.unwrap();
+                assert_eq!(answer.header.rcode, Rcode::ServFail);
+                assert_eq!(answer.header.id, query.header.id);
+                assert_eq!(ttls(&answer), vec![300], "TTL kept as received");
+            }
+            assert_eq!(cache_len(&gated.resolver), 0);
+        });
+    }
+
+    #[test]
+    fn a_cancelled_leader_hands_over_to_a_waiting_query() {
+        crate::test_runtime::run(async {
+            let gated = gated_resolver(
+                CacheConfig::new(),
+                Ok(a_answer("example.com", 300)),
+                true,
+                1,
+            );
+            let leader_query = query_with_id("example.com", 1);
+            let waiter_query = query_with_id("example.com", 2);
+            let mut leader = Box::pin(gated.resolver.resolve(&leader_query));
+            let mut waiter = Box::pin(gated.resolver.resolve(&waiter_query));
+            // The leader parks in its (hanging) upstream call, the waiter behind it.
+            assert!(
+                poll_once(leader.as_mut()).await.is_pending(),
+                "the first upstream call never completes"
+            );
+            assert!(
+                poll_once(waiter.as_mut()).await.is_pending(),
+                "the waiter must wait for the leader"
+            );
+            assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(gated.resolver.inner.flights.as_ref().unwrap().len(), 1);
+
+            drop(leader);
+            assert_eq!(gated.resolver.inner.flights.as_ref().unwrap().len(), 0);
+            let answer = waiter.await.unwrap();
+            assert_eq!(answer.header.id, 2);
+            assert_eq!(answer.answers.len(), 1);
+            assert_eq!(gated.calls.load(Ordering::SeqCst), 2, "the waiter led");
+            assert_eq!(cache_len(&gated.resolver), 1);
+            assert_eq!(gated.resolver.inner.flights.as_ref().unwrap().len(), 0);
+        });
+    }
+
+    #[test]
+    fn a_new_leader_re_checks_the_cache_before_going_upstream() {
+        crate::test_runtime::run(async {
+            let (resolver, calls, clock) =
+                configured_resolver(CacheConfig::new(), a_answer("example.com", 300));
+            let query = query_for("example.com");
+            // Hold the flight as if a first leader were working on it.
+            let key =
+                KeyBuf::new(0, RecordType::A, Class::In, true, false, &n("example.com")).unwrap();
+            let flights = resolver.inner.flights.as_ref().unwrap();
+            let hash = flights.hash(key.as_bytes());
+            let Join::Lead(first_leader) = flights.join_or_lead(hash, key.as_bytes()) else {
+                panic!("the flight is free");
+            };
+
+            let mut waiter = Box::pin(resolver.resolve(&query));
+            assert!(
+                poll_once(waiter.as_mut()).await.is_pending(),
+                "the waiter must wait for the registered leader"
+            );
+            // The first leader's answer lands in the store, then the leader is
+            // cancelled without publishing.
+            let store = resolver.inner.cache.as_ref().unwrap();
+            let now = clock.now();
+            let entry = cacheable_answer(
+                &a_answer("example.com", 300),
+                now,
+                &resolver.inner.ttl_policy,
+            )
+            .expect("cacheable");
+            assert!(store.insert(
+                store.hash(key.as_bytes()),
+                key.as_bytes(),
+                Arc::new(entry),
+                now
+            ));
+            drop(first_leader);
+
+            let answer = waiter.await.unwrap();
+            assert_eq!(answer.answers.len(), 1);
+            assert_eq!(calls.load(Ordering::SeqCst), 0, "answered from the cache");
+        });
+    }
+
+    #[test]
+    fn a_purge_epoch_change_stops_a_stale_insert_but_not_the_answer() {
+        crate::test_runtime::run(async {
+            let gated = gated_resolver(
+                CacheConfig::new(),
+                Ok(a_answer("example.com", 300)),
+                false,
+                0,
+            );
+            let queries = [
+                query_with_id("example.com", 1),
+                query_with_id("example.com", 2),
+            ];
+            let mut futures: Vec<_> = queries
                 .iter()
-                .filter(|event| event_id(event) == id)
-                .cloned()
-                .collect()
-        };
-        let leader = of(1);
-        assert!(matches!(leader[0], ObserveEvent::QueryReceived { .. }));
-        assert!(matches!(leader[1], ObserveEvent::StaticRoute { .. }));
-        assert!(matches!(leader[2], ObserveEvent::CacheMiss { .. }));
-        assert!(matches!(leader[3], ObserveEvent::UpstreamAttempt { .. }));
-        assert!(matches!(leader[4], ObserveEvent::UpstreamOutcome { .. }));
-        assert!(matches!(leader[5], ObserveEvent::Completed { .. }));
+                .map(|query| Box::pin(gated.resolver.resolve(query)))
+                .collect();
+            for future in &mut futures {
+                assert!(
+                    poll_once(future.as_mut()).await.is_pending(),
+                    "blocked on the gate"
+                );
+            }
+            // A purge lands while the upstream query is in flight.
+            gated
+                .resolver
+                .inner
+                .cache_epoch
+                .fetch_add(1, Ordering::SeqCst);
+            gated.gate.add_permits(1);
+            for future in futures {
+                assert_eq!(
+                    future.await.unwrap().answers.len(),
+                    1,
+                    "waiters still answered"
+                );
+            }
+            assert_eq!(
+                cache_len(&gated.resolver),
+                0,
+                "the stale answer was not stored"
+            );
 
-        let follower = of(2);
-        assert_eq!(follower.len(), 4, "{follower:?}");
-        assert!(matches!(follower[0], ObserveEvent::QueryReceived { .. }));
-        assert!(matches!(follower[1], ObserveEvent::StaticRoute { .. }));
-        assert!(matches!(follower[2], ObserveEvent::CacheMiss { .. }));
-        assert!(matches!(follower[3], ObserveEvent::Completed { .. }));
-        assert_eq!(
-            *gated.log.cache.lock().unwrap(),
-            vec![CacheEvent::Coalesced {
-                correlation_id: 2,
-                group,
-            }]
-        );
+            // After the purge, a fresh answer is stored again.
+            gated.gate.add_permits(1);
+            gated
+                .resolver
+                .resolve(&query_for("example.com"))
+                .await
+                .unwrap();
+            assert_eq!(cache_len(&gated.resolver), 1);
+            assert_eq!(gated.calls.load(Ordering::SeqCst), 2);
+        });
+    }
+
+    #[test]
+    fn a_follower_emits_no_upstream_events_and_one_coalesced_event() {
+        crate::test_runtime::run(async {
+            let gated = gated_resolver(
+                CacheConfig::new(),
+                Ok(a_answer("example.com", 300)),
+                false,
+                0,
+            );
+            let queries = [
+                query_with_id("example.com", 1),
+                query_with_id("example.com", 2),
+            ];
+            resolve_together(&gated, &queries, 1).await;
+
+            let observed = gated.log.observed.lock().unwrap().clone();
+            let group = UpstreamGroupId::new("g");
+            let of = |id: u64| -> Vec<ObserveEvent> {
+                observed
+                    .iter()
+                    .filter(|event| event_id(event) == id)
+                    .cloned()
+                    .collect()
+            };
+            let leader = of(1);
+            assert!(matches!(leader[0], ObserveEvent::QueryReceived { .. }));
+            assert!(matches!(leader[1], ObserveEvent::StaticRoute { .. }));
+            assert!(matches!(leader[2], ObserveEvent::CacheMiss { .. }));
+            assert!(matches!(leader[3], ObserveEvent::UpstreamAttempt { .. }));
+            assert!(matches!(leader[4], ObserveEvent::UpstreamOutcome { .. }));
+            assert!(matches!(leader[5], ObserveEvent::Completed { .. }));
+
+            let follower = of(2);
+            assert_eq!(follower.len(), 4, "{follower:?}");
+            assert!(matches!(follower[0], ObserveEvent::QueryReceived { .. }));
+            assert!(matches!(follower[1], ObserveEvent::StaticRoute { .. }));
+            assert!(matches!(follower[2], ObserveEvent::CacheMiss { .. }));
+            assert!(matches!(follower[3], ObserveEvent::Completed { .. }));
+            assert_eq!(
+                *gated.log.cache.lock().unwrap(),
+                vec![CacheEvent::Coalesced {
+                    correlation_id: 2,
+                    group,
+                }]
+            );
+        });
     }
 
     fn event_id(event: &ObserveEvent) -> u64 {
@@ -5557,57 +5618,61 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_follower_of_a_failed_leader_emits_failed() {
-        let gated = gated_resolver(CacheConfig::new(), Err(Error::Timeout), false, 0);
-        let queries = [
-            query_with_id("example.com", 1),
-            query_with_id("example.com", 2),
-        ];
-        resolve_together(&gated, &queries, 1).await;
-        let observed = gated.log.observed.lock().unwrap().clone();
-        let follower: Vec<_> = observed.iter().filter(|e| event_id(e) == 2).collect();
-        assert!(matches!(
-            follower.last(),
-            Some(ObserveEvent::Failed {
-                failure: ObserveFailure::Timeout,
-                ..
-            })
-        ));
-        assert!(
-            !follower
-                .iter()
-                .any(|e| matches!(e, ObserveEvent::UpstreamAttempt { .. }))
-        );
+    #[test]
+    fn a_follower_of_a_failed_leader_emits_failed() {
+        crate::test_runtime::run(async {
+            let gated = gated_resolver(CacheConfig::new(), Err(Error::Timeout), false, 0);
+            let queries = [
+                query_with_id("example.com", 1),
+                query_with_id("example.com", 2),
+            ];
+            resolve_together(&gated, &queries, 1).await;
+            let observed = gated.log.observed.lock().unwrap().clone();
+            let follower: Vec<_> = observed.iter().filter(|e| event_id(e) == 2).collect();
+            assert!(matches!(
+                follower.last(),
+                Some(ObserveEvent::Failed {
+                    failure: ObserveFailure::Timeout,
+                    ..
+                })
+            ));
+            assert!(
+                !follower
+                    .iter()
+                    .any(|e| matches!(e, ObserveEvent::UpstreamAttempt { .. }))
+            );
+        });
     }
 
-    #[tokio::test]
-    async fn a_panicking_sink_does_not_break_coalescing() {
-        struct PanicsOnCache;
-        impl ObservabilitySink for PanicsOnCache {
-            fn record(&self, _: &ObserveEvent) {}
-            fn record_cache(&self, _: &CacheEvent) {
-                panic!("cache observer failure must be isolated");
+    #[test]
+    fn a_panicking_sink_does_not_break_coalescing() {
+        crate::test_runtime::run(async {
+            struct PanicsOnCache;
+            impl ObservabilitySink for PanicsOnCache {
+                fn record(&self, _: &ObserveEvent) {}
+                fn record_cache(&self, _: &CacheEvent) {
+                    panic!("cache observer failure must be isolated");
+                }
             }
-        }
-        let gated = gated_resolver(
-            CacheConfig::new(),
-            Ok(a_answer("example.com", 300)),
-            false,
-            0,
-        );
-        let mut resolver = gated.resolver;
-        Arc::get_mut(&mut resolver.inner)
-            .expect("the resolver is not shared")
-            .observability_sink = Some(Arc::new(PanicsOnCache));
-        let gated = Gated { resolver, ..gated };
-        let queries = [
-            query_with_id("example.com", 1),
-            query_with_id("example.com", 2),
-        ];
-        let results = resolve_together(&gated, &queries, 1).await;
-        assert!(results.iter().all(Result::is_ok));
-        assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
+            let gated = gated_resolver(
+                CacheConfig::new(),
+                Ok(a_answer("example.com", 300)),
+                false,
+                0,
+            );
+            let mut resolver = gated.resolver;
+            Arc::get_mut(&mut resolver.inner)
+                .expect("the resolver is not shared")
+                .observability_sink = Some(Arc::new(PanicsOnCache));
+            let gated = Gated { resolver, ..gated };
+            let queries = [
+                query_with_id("example.com", 1),
+                query_with_id("example.com", 2),
+            ];
+            let results = resolve_together(&gated, &queries, 1).await;
+            assert!(results.iter().all(Result::is_ok));
+            assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
+        });
     }
 
     fn query_with_option(name: &str, id: u16, code: u16) -> Message {
@@ -5618,61 +5683,65 @@ mod tests {
         query
     }
 
-    #[tokio::test]
-    async fn ecs_and_unknown_option_queries_bypass_the_cache_and_coalescing() {
-        for code in [8_u16, 65_001] {
-            let gated = gated_resolver(
-                CacheConfig::new(),
-                Ok(a_answer("example.com", 300)),
-                false,
-                0,
-            );
-            let queries: Vec<_> = (0..3)
-                .map(|id| query_with_option("example.com", id, code))
-                .collect();
-            let results = resolve_together(&gated, &queries, 3).await;
-            assert!(results.iter().all(Result::is_ok), "option {code}");
-            assert_eq!(
-                gated.calls.load(Ordering::SeqCst),
-                3,
-                "option {code}: no coalescing"
-            );
-            assert_eq!(cache_len(&gated.resolver), 0, "option {code}: not stored");
-            assert!(gated.log.cache.lock().unwrap().is_empty());
+    #[test]
+    fn ecs_and_unknown_option_queries_bypass_the_cache_and_coalescing() {
+        crate::test_runtime::run(async {
+            for code in [8_u16, 65_001] {
+                let gated = gated_resolver(
+                    CacheConfig::new(),
+                    Ok(a_answer("example.com", 300)),
+                    false,
+                    0,
+                );
+                let queries: Vec<_> = (0..3)
+                    .map(|id| query_with_option("example.com", id, code))
+                    .collect();
+                let results = resolve_together(&gated, &queries, 3).await;
+                assert!(results.iter().all(Result::is_ok), "option {code}");
+                assert_eq!(
+                    gated.calls.load(Ordering::SeqCst),
+                    3,
+                    "option {code}: no coalescing"
+                );
+                assert_eq!(cache_len(&gated.resolver), 0, "option {code}: not stored");
+                assert!(gated.log.cache.lock().unwrap().is_empty());
 
-            // Nor is an earlier cached answer served to such a query.
-            gated.gate.add_permits(2);
-            gated
-                .resolver
-                .resolve(&query_for("example.com"))
-                .await
-                .unwrap();
-            gated
-                .resolver
-                .resolve(&query_with_option("example.com", 9, code))
-                .await
-                .unwrap();
-            assert_eq!(gated.calls.load(Ordering::SeqCst), 5, "option {code}");
-        }
+                // Nor is an earlier cached answer served to such a query.
+                gated.gate.add_permits(2);
+                gated
+                    .resolver
+                    .resolve(&query_for("example.com"))
+                    .await
+                    .unwrap();
+                gated
+                    .resolver
+                    .resolve(&query_with_option("example.com", 9, code))
+                    .await
+                    .unwrap();
+                assert_eq!(gated.calls.load(Ordering::SeqCst), 5, "option {code}");
+            }
+        });
     }
 
-    #[tokio::test]
-    async fn nsid_cookie_keepalive_and_padding_options_stay_cacheable() {
-        for code in [3_u16, 10, 11, 12] {
-            let gated = gated_resolver(
-                CacheConfig::new(),
-                Ok(a_answer("example.com", 300)),
-                false,
-                0,
-            );
-            let queries: Vec<_> = (0..3)
-                .map(|id| query_with_option("example.com", id, code))
-                .collect();
-            let results = resolve_together(&gated, &queries, 1).await;
-            assert!(results.iter().all(Result::is_ok), "option {code}");
-            assert_eq!(gated.calls.load(Ordering::SeqCst), 1, "option {code}");
-            assert_eq!(cache_len(&gated.resolver), 1, "option {code}");
-        }
+    #[test]
+    fn nsid_cookie_keepalive_and_padding_options_stay_cacheable() {
+        crate::test_runtime::run(async {
+            for code in [3_u16, 10, 11, 12] {
+                let gated = gated_resolver(
+                    CacheConfig::new(),
+                    Ok(a_answer("example.com", 300)),
+                    false,
+                    0,
+                );
+                let queries: Vec<_> = (0..3)
+                    .map(|id| query_with_option("example.com", id, code))
+                    .collect();
+                let results = resolve_together(&gated, &queries, 1).await;
+                assert!(results.iter().all(Result::is_ok), "option {code}");
+                assert_eq!(gated.calls.load(Ordering::SeqCst), 1, "option {code}");
+                assert_eq!(cache_len(&gated.resolver), 1, "option {code}");
+            }
+        });
     }
 
     #[test]
@@ -5779,28 +5848,30 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn dnssec_header_requests_do_not_coalesce() {
-        for (ad, cd) in [(true, false), (false, true), (true, true)] {
-            let gated = gated_resolver(
-                CacheConfig::new(),
-                Ok(a_answer("example.com", 300)),
-                false,
-                0,
-            );
-            let queries: Vec<_> = (0..3)
-                .map(|id| {
-                    let mut query = query_with_id("example.com", id);
-                    query.header.authenticated_data = ad;
-                    query.header.checking_disabled = cd;
-                    query
-                })
-                .collect();
-            let results = resolve_together(&gated, &queries, 3).await;
-            assert!(results.iter().all(Result::is_ok));
-            assert_eq!(gated.calls.load(Ordering::SeqCst), 3);
-            assert_eq!(cache_len(&gated.resolver), 0);
-        }
+    #[test]
+    fn dnssec_header_requests_do_not_coalesce() {
+        crate::test_runtime::run(async {
+            for (ad, cd) in [(true, false), (false, true), (true, true)] {
+                let gated = gated_resolver(
+                    CacheConfig::new(),
+                    Ok(a_answer("example.com", 300)),
+                    false,
+                    0,
+                );
+                let queries: Vec<_> = (0..3)
+                    .map(|id| {
+                        let mut query = query_with_id("example.com", id);
+                        query.header.authenticated_data = ad;
+                        query.header.checking_disabled = cd;
+                        query
+                    })
+                    .collect();
+                let results = resolve_together(&gated, &queries, 3).await;
+                assert!(results.iter().all(Result::is_ok));
+                assert_eq!(gated.calls.load(Ordering::SeqCst), 3);
+                assert_eq!(cache_len(&gated.resolver), 0);
+            }
+        });
     }
 
     #[test]
@@ -5985,48 +6056,49 @@ mod tests {
         assert_eq!(cache_len(&resolver), 0);
     }
 
-    #[tokio::test]
-    async fn a_flush_stops_in_flight_queries_from_storing_but_they_are_answered() {
-        for flush in 0..3 {
-            let gated = gated_resolver(
-                CacheConfig::new(),
-                Ok(a_answer("example.com", 300)),
-                false,
-                0,
-            );
-            let queries = [
-                query_with_id("example.com", 1),
-                query_with_id("example.com", 2),
-            ];
-            let mut futures: Vec<_> = queries
-                .iter()
-                .map(|query| Box::pin(gated.resolver.resolve(query)))
-                .collect();
-            for future in &mut futures {
-                tokio::select! {
-                    biased;
-                    _ = future.as_mut() => panic!("blocked on the gate"),
-                    () = tokio::task::yield_now() => {}
+    #[test]
+    fn a_flush_stops_in_flight_queries_from_storing_but_they_are_answered() {
+        crate::test_runtime::run(async {
+            for flush in 0..3 {
+                let gated = gated_resolver(
+                    CacheConfig::new(),
+                    Ok(a_answer("example.com", 300)),
+                    false,
+                    0,
+                );
+                let queries = [
+                    query_with_id("example.com", 1),
+                    query_with_id("example.com", 2),
+                ];
+                let mut futures: Vec<_> = queries
+                    .iter()
+                    .map(|query| Box::pin(gated.resolver.resolve(query)))
+                    .collect();
+                for future in &mut futures {
+                    assert!(
+                        poll_once(future.as_mut()).await.is_pending(),
+                        "blocked on the gate"
+                    );
                 }
+                match flush {
+                    0 => {
+                        gated.resolver.clear_cache();
+                    }
+                    1 => {
+                        gated.resolver.purge(&n("example.com"), None);
+                    }
+                    _ => {
+                        gated.resolver.purge_subtree(&n("com"));
+                    }
+                }
+                gated.gate.add_permits(1);
+                for future in futures {
+                    assert_eq!(future.await.unwrap().answers.len(), 1);
+                }
+                assert_eq!(cache_len(&gated.resolver), 0, "flush {flush}");
+                assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
             }
-            match flush {
-                0 => {
-                    gated.resolver.clear_cache();
-                }
-                1 => {
-                    gated.resolver.purge(&n("example.com"), None);
-                }
-                _ => {
-                    gated.resolver.purge_subtree(&n("com"));
-                }
-            }
-            gated.gate.add_permits(1);
-            for future in futures {
-                assert_eq!(future.await.unwrap().answers.len(), 1);
-            }
-            assert_eq!(cache_len(&gated.resolver), 0, "flush {flush}");
-            assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
-        }
+        });
     }
 
     #[tokio::test]
@@ -6102,20 +6174,22 @@ mod tests {
         assert_eq!((stats.entries(), stats.inserts()), (0, 0));
     }
 
-    #[tokio::test]
-    async fn cache_stats_count_coalesced_followers() {
-        let gated = gated_resolver(
-            CacheConfig::new(),
-            Ok(a_answer("example.com", 300)),
-            false,
-            0,
-        );
-        let queries: Vec<_> = (0..4).map(|id| query_with_id("example.com", id)).collect();
-        resolve_together(&gated, &queries, 1).await;
-        let stats = gated.resolver.cache_stats();
-        assert_eq!(stats.coalesced(), 3);
-        assert_eq!(stats.misses(), 4);
-        assert_eq!((stats.hits(), stats.inserts()), (0, 1));
+    #[test]
+    fn cache_stats_count_coalesced_followers() {
+        crate::test_runtime::run(async {
+            let gated = gated_resolver(
+                CacheConfig::new(),
+                Ok(a_answer("example.com", 300)),
+                false,
+                0,
+            );
+            let queries: Vec<_> = (0..4).map(|id| query_with_id("example.com", id)).collect();
+            resolve_together(&gated, &queries, 1).await;
+            let stats = gated.resolver.cache_stats();
+            assert_eq!(stats.coalesced(), 3);
+            assert_eq!(stats.misses(), 4);
+            assert_eq!((stats.hits(), stats.inserts()), (0, 1));
+        });
     }
 
     #[tokio::test]
