@@ -162,8 +162,8 @@ EDNS retry и fallback; по истечении времени незаверш�
 Общие контракты executor, таймеры, владение задачами и семафоры
 предоставляет `async-lattice`; DNS Lattice реэкспортирует те же типы.
 Завершение cache flight, подключения и закрытия потока также использует
-общий `Completion<T>`; строгая проверка дедлайна адаптера async-io выполняется
-в общей библиотеке. Допуск в пулы TCP, DoT, DoQ, DoH и DoH3 и
+общий `Completion<T>`. Дедлайны адаптеров Transport Lattice проверяются
+общей библиотекой Async Lattice. Допуск в пулы TCP, DoT, DoQ, DoH и DoH3 и
 блокировка первого подключения DoH используют общий FIFO-семафор;
 согласование HTTP/1.1 публикуется через однократное уведомление.
 Обслуживание пула использует `ChangeSignal`: подписка предшествует проверке
@@ -184,15 +184,14 @@ Backend'ы TCP, DoT, DoH (HTTP/1.1 и HTTP/2), DoH3 и DoQ по умолчани
 сообщают события жизненного цикла соединений и повторов как `PoolEvent` через
 `ObservabilitySink::record_upstream_pool`; резолвер по-прежнему показывает
 такой пул как один backend.
-Необязательная feature `async-io` предоставляет `AsyncIoProvider` для обоих
-интерфейсов; его reactor не привязан к executor, который выполняет futures.
-Прежние Tokio backends и сервер изолированы default feature `tokio-runtime`.
-Новый транспортный путь без default features не содержит Tokio в обычных
-зависимостях; старые пути ещё требуется перенести.
-Feature `tls-stream` добавляет `futures-rustls` поверх переданного futures-I/O
-потока; `TlsStreamProvider` используется со `StreamBackend` для DNS-over-TLS.
-Проверка сертификатов и криптопровайдер задаются конфигурацией rustls;
-собственного TLS-фрейминга в проекте нет.
+`lattice-transport` принимает типизированные провайдеры UDP и TCP, а
+`native-transport` предоставляет реализацию на Async Lattice. `lattice-tls`
+принимает драйвер TLS Lattice и политику проверки сертификатов приложения.
+`TransportTlsBackend` поддерживает последовательный DoT с ограниченным пулом;
+`TransportPipelinedTlsProvider` обслуживает конвейерные запросы. Входящий DoT
+использует тот же драйвер через `serve_transport_tls_until`.
+Старые адаптеры и сервер Tokio пока требуют явной фичи `tokio-runtime`;
+нативный путь не зависит от стороннего рантайма.
 События резолвера показывают пул как один backend; кеш ограничен группой.
 DNS Lattice не выполняет молчаливый fallback к другой static group после
 ошибки hook или некорректного выбора.

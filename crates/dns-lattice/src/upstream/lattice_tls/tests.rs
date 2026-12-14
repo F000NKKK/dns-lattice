@@ -384,6 +384,19 @@ fn native_doh_post_over_http_lattice() {
 
 #[test]
 fn native_dot_serves_another_client_while_a_handshake_is_pending_and_cancels_on_shutdown() {
+    check_handshake_admission(2, Duration::from_secs(30), false);
+}
+
+#[test]
+fn native_dot_handshake_timeout_releases_its_connection_slot() {
+    check_handshake_admission(1, Duration::from_millis(500), true);
+}
+
+fn check_handshake_admission(
+    slots: usize,
+    handshake_timeout: Duration,
+    expires_before_shutdown: bool,
+) {
     use std::{io, sync::Mutex};
 
     use async_lattice::{
@@ -439,9 +452,9 @@ fn native_dot_serves_another_client_while_a_handshake_is_pending_and_cancels_on_
                 &listener,
                 &handshake,
                 &clock,
-                NonZeroUsize::new(2).unwrap(),
+                NonZeroUsize::new(slots).unwrap(),
                 TlsListenerTimeouts {
-                    handshake: Duration::from_secs(30),
+                    handshake: handshake_timeout,
                     io: root_budget,
                 },
                 async {
@@ -472,11 +485,16 @@ fn native_dot_serves_another_client_while_a_handshake_is_pending_and_cancels_on_
                 validate_response(&request, &answer, IdCheck::Match).unwrap();
                 assert_eq!(answer.header.rcode, Rcode::ServFail);
 
-                // Shutdown runs before the first client's much longer TLS
-                // deadline, closing the actual transport it still owns.
-                done.send(()).unwrap();
                 let mut bytes = Vec::with_capacity(256);
-                assert_eq!(stalled_reader.read_append(&mut bytes).await.unwrap(), 0);
+                if expires_before_shutdown {
+                    // With only one slot the second authentication above can
+                    // succeed only once the incomplete handshake has expired.
+                    assert_eq!(stalled_reader.read_append(&mut bytes).await.unwrap(), 0);
+                    done.send(()).unwrap();
+                } else {
+                    done.send(()).unwrap();
+                    assert_eq!(stalled_reader.read_append(&mut bytes).await.unwrap(), 0);
+                }
                 assert!(bytes.is_empty());
             };
             let (serving, ()) = async_lattice::join!(server, clients);

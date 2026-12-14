@@ -5,7 +5,7 @@
 //! task goes through the application-owned `BackgroundExecutor`. The public
 //! contracts in this module — `BackgroundExecutor`, `BackgroundTask`,
 //! `BoxTask` and `timeout` — mention no runtime crate, so an application
-//! may supply a Tokio, `async-io`, `futures::executor` or custom scheduler
+//! may supply an Async Lattice runtime or a custom scheduler
 //! without the resolver knowing which one is in use.
 //!
 //! # Cancellation

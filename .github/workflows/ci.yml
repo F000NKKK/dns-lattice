@@ -45,18 +45,12 @@ jobs:
             cargo_args: --no-default-features --features lattice-transport
           - name: native-transport
             cargo_args: --no-default-features --features native-transport
-          - name: async-io
-            cargo_args: --no-default-features --features async-io
           - name: lattice-tls-ring
             cargo_args: --no-default-features --features native-transport,lattice-tls-ring
           - name: lattice-tls-aws-lc
             cargo_args: --no-default-features --features native-transport,lattice-tls-aws-lc
           - name: lattice-http-ring
             cargo_args: --no-default-features --features native-transport,lattice-tls-ring,lattice-http
-          - name: tls-stream-ring
-            cargo_args: --no-default-features --features tls-stream,tls-ring
-          - name: tls-stream-aws-lc
-            cargo_args: --no-default-features --features tls-stream,tls-aws-lc
           - name: dot
             cargo_args: --no-default-features --features dot,tls-aws-lc
           - name: doh
@@ -83,21 +77,20 @@ jobs:
         run: cargo check -p dns-lattice ${{ matrix.feature.cargo_args }}
 
       - name: Verify runtime-neutral ring dependency tree
-        if: matrix.feature.name == 'tls-stream-ring'
+        if: matrix.feature.name == 'lattice-tls-ring'
         shell: bash
         run: |
-          if cargo tree -p dns-lattice --no-default-features --features tls-stream,tls-ring -e normal --prefix none --format '{p}' | grep -E '^(tokio|tokio-macros|aws-lc-rs|aws-lc-sys) v'; then
+          if cargo tree -p dns-lattice --no-default-features --features native-transport,lattice-tls-ring -e normal --prefix none --format '{p}' | grep -E '^(tokio|tokio-macros|aws-lc-rs|aws-lc-sys) v'; then
             echo "Unexpected Tokio or AWS-LC dependency in runtime-neutral ring build"
             exit 1
           fi
 
-      - name: Keep the default DNS test graph free of async-io
-        if: matrix.feature.name == 'no-default-features'
+      - name: Keep every DNS feature profile free of the retired socket and TLS adapters
         shell: bash
         run: |
-          deps=$(cargo tree -p dns-lattice --no-default-features -e normal,build,dev --prefix none --format '{p}')
-          if printf '%s\n' "$deps" | grep -E '^async-io v'; then
-            echo "async-io must only be pulled in by its explicit compatibility feature"
+          deps=$(cargo tree -p dns-lattice ${{ matrix.feature.cargo_args }} -e normal,build,dev --prefix none --format '{p}')
+          if printf '%s\n' "$deps" | grep -E '^(async-io|futures-rustls) v'; then
+            echo "Unexpected retired async-io or futures-rustls adapter"
             exit 1
           fi
 

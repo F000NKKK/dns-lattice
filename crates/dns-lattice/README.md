@@ -51,8 +51,8 @@ modules; flat root aliases are intentionally not exposed:
   built-in UDP, TCP, DoT, DoH, DoH3, and DoQ backends. `HttpBackend` also accepts
   a caller-provided `DohTransport` without a Tokio dependency;
 - `server`: `RequestHandler` for runtime-independent handling of UDP and stream messages;
-  `DatagramListener` / `StreamListener` and optional `async-io` listeners supply UDP and TCP I/O;
-  `RawStreamListener` / `TlsAcceptor` add DNS-over-TLS with `tls-stream`;
+  `TransportDatagramListener` and `serve_transport_streams_until` provide typed UDP/TCP I/O;
+  `serve_transport_tls_until` adds DNS-over-TLS using TLS Lattice;
   `serve_datagrams_until` and `serve_streams_until` poll bounded concurrent
   requests and connections without spawning;
   the application controls scheduling and shutdown. `Server` / `ServerBuilder` provide the existing Tokio-based inbound listeners over a shared
@@ -235,8 +235,8 @@ caller's id).
 - **TCP** (default): `TcpBackend` / `tcp_addr`, RFC 1035 framing.
   Shared executor contracts, timers and semaphores are provided by
   `async-lattice`, re-exported under the existing DNS Lattice paths.
-  Cache and transport completion use shared `Completion<T>`; the async-io
-  adapter uses the shared strict deadline race. Upstream pool admission
+  Cache and transport completion use shared `Completion<T>` and the
+  Transport Lattice adapters use the shared deadline race. Upstream pool admission
   and the DoH cold-start gate also use the common FIFO semaphore.
   Pool maintenance uses shared change notifications without Tokio Notify.
 - **Executor-neutral TCP** (unreleased): `StreamBackend` uses a supplied
@@ -245,17 +245,17 @@ caller's id).
   The provider supplies a cancellation-safe `sleep` timer. Connect, frame
   exchange and a stale-connection retry share one call budget, with separate
   phase caps. Expired connections are discarded.
-- **Executor-neutral socket driver** (unreleased, `async-io`):
-  `AsyncIoProvider` supplies UDP and TCP I/O and deadlines for either backend
-  and can be polled by different executors.
-- **Executor-neutral TLS** (unreleased, `tls-stream`): `TlsStreamProvider`
-  wraps a futures-I/O stream and a caller-supplied rustls configuration; pair
-  it with `StreamBackend` for DNS-over-TLS. Select `tls-ring` or `tls-aws-lc`
-  for the corresponding built-in cryptographic provider.
+- **Native UDP/TCP** (unreleased, `native-transport`):
+  use `DatagramBackend::with_transport` for UDP with TCP fallback and
+  `TransportTcpProvider` with `PipelinedStreamBackend` for TCP.
+- **Native DoT** (unreleased, `lattice-tls`): use `TransportTlsBackend` for
+  sequential exchanges or `TransportPipelinedTlsProvider` for pipelining.
+  Choose `lattice-tls-ring` or `lattice-tls-aws-lc` for the TLS Lattice
+  crypto backend, then supply the client or server certificate policy.
 
 In unreleased `main`, the existing Tokio-based UDP/TCP backends and server
 require `tokio-runtime` (explicit opt-in; also enabled by `dot`, `doh`,
-and `doq`). With defaults disabled, `async-io,tls-stream,tls-ring` uses the
+and `doq`). With defaults disabled, `native-transport,lattice-tls-ring` uses the
 new backends without Tokio or AWS-LC in normal dependencies.
 - **DoT** (`dot`): `DotBackend` / `dot_addr`, over `rustls`/`tokio-rustls`.
 - **DoH** HTTP/1.1 + HTTP/2 (`doh`): `DohBackend` / `doh_addr`, over `hyper`/`hyper-rustls`.
@@ -276,8 +276,8 @@ and [server](https://github.com/F000NKKK/dns-lattice/blob/main/ARCHITECTURE.md#i
 ## 💻 Platforms
 
 Linux, Windows, and macOS. CI on each runs the workspace format, lint, check, test, and doc
-gates, plus strict per-feature check, test, and rustdoc for `--no-default-features`, `async-io`,
-`tls-stream` with ring and aws-lc, `dot`,
+gates, plus strict per-feature check, test, and rustdoc for `--no-default-features`,
+`native-transport`, TLS Lattice with ring and aws-lc, `dot`,
 `doh`, `doq`, and `--all-features`. Tests use local loopback servers; CI does not contact
 public resolvers. CI also lists package contents and runs a hermetic release-automation
 regression; validation does not publish crates. The `tokio-runtime` backends and listeners

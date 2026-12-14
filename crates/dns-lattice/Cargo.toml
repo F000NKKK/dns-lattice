@@ -27,7 +27,6 @@ dnssec-ring = ["dns-lattice-model/dnssec-ring"]
 # and `dnssec-ring`. It does not by itself change resolver behavior; resolver
 # validation, discovery and cache integration build on this foundation.
 dnssec-validation = ["dns-lattice-model/dnssec-validation"]
-async-io = ["dep:async-io"]
 # The shared transport contract is platform-independent; native is opt-in.
 lattice-transport = ["dep:transport-lattice"]
 native-transport = ["lattice-transport", "transport-lattice/native", "async-lattice/native"]
@@ -35,7 +34,6 @@ lattice-tls = ["lattice-transport", "dep:tls-lattice"]
 lattice-tls-ring = ["lattice-tls", "tls-lattice/rustls-ring"]
 lattice-tls-aws-lc = ["lattice-tls", "tls-lattice/rustls-aws-lc"]
 lattice-http = ["lattice-tls", "dep:http-lattice", "http-lattice/tls"]
-tls-stream = ["async-io", "dep:futures-rustls", "dep:futures-lite", "dep:rustls", "dep:rustls-pki-types"]
 tls-aws-lc = ["rustls?/aws-lc-rs", "hyper-rustls?/aws-lc-rs", "quinn?/rustls-aws-lc-rs"]
 # Enables rustls's ring provider for caller-supplied TLS configurations.
 tls-ring = ["rustls?/ring", "hyper-rustls?/ring", "quinn?/rustls-ring"]
@@ -76,9 +74,6 @@ dns-lattice-core = { workspace = true }
 dns-lattice-model = { workspace = true }
 async-trait = { workspace = true }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-async-io = { version = "2.6", optional = true }
-futures-lite = { version = "2.6", optional = true }
-futures-rustls = { version = "0.26", default-features = false, features = ["tls12"], optional = true }
 tokio = { workspace = true, optional = true }
 
 rustls = { workspace = true, optional = true }

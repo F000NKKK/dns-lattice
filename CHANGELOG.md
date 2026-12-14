@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Remove the unreleased `async-io` and `tls-stream` adapters and their features.
+  Use `native-transport` with `lattice-tls-ring` or `lattice-tls-aws-lc`
+  for UDP, TCP and DoT. Tests keep listener capacity, shutdown cancellation
+  and TLS handshake expiry covered on the native Async Lattice path.
+
 - Opt-in DNS-over-HTTPS POST via HTTP Lattice's own HTTP/1.1 codec and TLS Lattice, with bounded response and shared deadline. No additional HTTP engine in DNS.
 
 - Pipelined DoT over the explicit TLS Lattice duplex driver. Split stream providers now return typed `OpenedStream` values with optional protocol drivers, owned and cancelled by the common connection pool. Direct TCP providers require no extra task.

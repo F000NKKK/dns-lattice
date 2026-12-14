@@ -125,18 +125,6 @@ pub use datagram::{DatagramBackend, DatagramProvider, DatagramSocket};
 mod byte_stream;
 pub(crate) mod framing;
 pub use byte_stream::{ByteStream, StreamBackend, StreamProvider};
-#[cfg(feature = "async-io")]
-pub(crate) mod async_io_provider;
-#[cfg(feature = "async-io")]
-pub use async_io_provider::{AsyncIoProvider, AsyncIoTcpProvider, TcpReadHalf, TcpWriteHalf};
-#[cfg(feature = "tls-stream")]
-pub(crate) mod tls_stream;
-#[cfg(feature = "tls-stream")]
-pub use tls_stream::{
-    AsyncByteStream, PipelinedTlsProvider, RawStreamProvider, TlsReadHalf, TlsStreamProvider,
-    TlsWriteHalf,
-};
-
 #[cfg(feature = "lattice-transport")]
 mod lattice_transport;
 #[cfg(feature = "lattice-transport")]
@@ -153,8 +141,6 @@ pub(crate) use dns_lattice_async::wire::encode_frame;
 #[cfg(feature = "tokio-runtime")]
 use dns_lattice_async::wire::encode_frame_with_id;
 mod pooled_stream;
-#[cfg(all(test, feature = "async-io"))]
-mod test_runtime;
 pub use pooled_stream::{
     DirectStreamDriver, OpenedStream, PipelinedStreamBackend, SplitStreamProvider, StreamRuntime,
 };

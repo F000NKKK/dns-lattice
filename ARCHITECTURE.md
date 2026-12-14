@@ -219,8 +219,8 @@ retry and the fallback; expiry drops the outstanding operation.
 Shared executor contracts, timers, task ownership and semaphores come from
 `async-lattice`; DNS Lattice re-exports the same types.
 Cache flight completion, connection establishment and stream closure also
-use shared `Completion<T>`; the async-io adapter delegates strict deadline
-racing to the common library. Upstream pool admission (TCP, DoT, DoQ,
+use shared `Completion<T>`; the Transport Lattice adapters delegate strict
+deadline racing to the common Async Lattice library. Upstream pool admission (TCP, DoT, DoQ,
 DoH and DoH3) and the DoH cold-start gate use its FIFO semaphore; HTTP/1.1
 negotiation is a one-shot shared completion. Pool maintenance listens to
 `ChangeSignal` before inspecting connection state; state changes wake it
@@ -241,15 +241,14 @@ reports zeroed statistics. Pooled backends that were given an observability
 sink report connection lifecycle and retry signals as `PoolEvent` values
 through `ObservabilitySink::record_upstream_pool`; the pool is still
 reported as one backend, its events carrying the upstream's address.
-The optional `async-io` feature supplies `AsyncIoProvider` for both interfaces;
-its reactor is independent of the executor polling the backend futures.
-The previous Tokio-based backends and server are isolated by the default
-`tokio-runtime` feature. A no-default build using the new transport path has
-no Tokio in normal dependencies; the legacy paths still require migration.
-The `tls-stream` feature layers `futures-rustls` over an application-provided
-futures-I/O stream; `TlsStreamProvider` can be used by `StreamBackend` for
-DNS-over-TLS. Certificate validation and crypto policy come from the supplied
-rustls configuration; no TLS framing is implemented in the project.
+`lattice-transport` accepts typed UDP and TCP providers, and
+`native-transport` supplies the Async Lattice-backed implementation.
+`lattice-tls` accepts a caller-supplied TLS Lattice handshake engine.
+`TransportTlsBackend` supports sequential DoT and bounded session reuse;
+`TransportPipelinedTlsProvider` provides pipelined DoT for the shared pool.
+The same engine handles inbound TLS via `serve_transport_tls_until`.
+The previous Tokio-based backends and server remain behind the explicit
+`tokio-runtime` feature. No external runtime is needed in the native path.
 
 ## DNS model and matching
 
