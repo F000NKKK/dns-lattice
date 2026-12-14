@@ -15,10 +15,10 @@ keywords = ["cross-platform","rust","networking","dns","systems"]
 
 [workspace.dependencies]
 # Temporary exact revision until the shared runtime API is published.
-async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "2f34e00f7d6f71b65dc39f36cfaba5f54efcbcf5", version = "0.1.0" }
-transport-lattice = { git = "https://github.com/F000NKKK/transport-lattice", rev = "7d5e0bf2363b8ab7d42b2c05aa441e71e90754b8", version = "0.1.0", default-features = false }
-tls-lattice = { git = "https://github.com/F000NKKK/tls-lattice", rev = "79b28209b95ddbe87e08cd95fd24ee18529bc339", version = "0.1.0", default-features = false }
-http-lattice = { git = "https://github.com/F000NKKK/http-lattice", rev = "8f51812a5faf1ce4a6a11a1e881b8c3a58d4c0a6", version = "0.1.0", default-features = false }
+async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "026dd0ff34c9454ed79ed13929077bf907820528", version = "0.1.0" }
+transport-lattice = { git = "https://github.com/F000NKKK/transport-lattice", rev = "67ad7dce573b13a30f4b50007ed6904633ba5655", version = "0.1.0", default-features = false }
+tls-lattice = { git = "https://github.com/F000NKKK/tls-lattice", rev = "d9150616070d9153f33a65c927a3e8505853e2c3", version = "0.1.0", default-features = false }
+http-lattice = { git = "https://github.com/F000NKKK/http-lattice", rev = "0bdc9b8fcbe5d2675359d7b47b324e4bd7143bef", version = "0.1.0", default-features = false }
 dns-lattice-async = { path = "crates/dns-lattice-async", version = "1.2.0" }
 dns-lattice-core = { path = "crates/dns-lattice-core", version = "1.2.0" }
 
