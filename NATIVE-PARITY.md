@@ -51,8 +51,13 @@ The native TCP idle test waits for EOF at the real loopback peer *before*
 the caller starts another query. It checks the idle close reason and
 reconnects for a subsequent request with no retry. This covers the autonomous
 close and reopen behavior of the legacy scripted idle test
-`an_idle_connection_is_closed_at_the_idle_timeout`. The legacy virtual-time
-suite still covers other timing boundaries and lifecycle policies.
+`an_idle_connection_is_closed_at_the_idle_timeout`. A separate native TCP
+fixture holds a request beyond an idle interval, admits a second on the same
+socket, and observes EOF only after a fresh idle interval following the final
+reply. It covers the busy-to-idle behavior of
+`without_a_lifetime_a_connection_that_turns_idle_after_a_busy_wakeup_is_closed`
+without assuming a maintenance wake while the only connection is busy.
+Legacy virtual-time activity-reset, lifetime and drain-grace cases remain.
 
 Remove Tokio/async-io, Hyper and Quinn from the resulting production DNS
 profiles once their behavior has a passing native replacement, not before.

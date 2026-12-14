@@ -682,3 +682,107 @@ fn native_tcp_idle_reaper_closes_the_socket_without_another_query() {
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);
 }
+
+#[test]
+fn native_tcp_busy_connection_survives_idle_window_and_starts_a_fresh_one() {
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(runtime.handle());
+    let timeout = Duration::from_secs(8);
+    let idle = Duration::from_secs(1);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let backend = PipelinedStreamBackend::new(
+                PoolConfig::new()
+                    .max_connections(1)
+                    .max_in_flight(2)
+                    .idle_timeout(idle)
+                    .max_lifetime(None),
+                TransportTcpProvider::new(
+                    provider,
+                    Arc::clone(&clock),
+                    TcpBackendConfig {
+                        server: address,
+                        connect_timeout: timeout,
+                        read_timeout: timeout,
+                    },
+                ),
+                timeout,
+                timeout,
+                "tcp",
+                &address.to_string(),
+                Arc::clone(&clock),
+            )
+            .unwrap();
+            let first = query(17, "slow.example");
+            let second = query(21, "next.example");
+            let (ready, start_second) = oneshot::channel();
+
+            let server = async {
+                let (mut reader, mut writer) = listener.accept().await.unwrap().split();
+                let mut buffer = Vec::with_capacity(8192);
+                let mut first_request = read_message(&mut reader, &mut buffer).await;
+                assert_eq!(first_request.questions, first.questions);
+
+                // Keep the first request in flight past a full idle interval.
+                // The next acquire sweeps again even if the janitor has no
+                // idle timer set for this busy entry.
+                clock
+                    .reactor()
+                    .sleep_until(Instant::now() + idle + Duration::from_millis(100))
+                    .await;
+                ready.send(()).unwrap();
+                let mut second_request = read_message(&mut reader, &mut buffer).await;
+                assert_eq!(second_request.questions, second.questions);
+                assert_ne!(first_request.header.id, second_request.header.id);
+
+                second_request.header.qr = true;
+                write_all(&mut writer, &encode_frame(&second_request).unwrap())
+                    .await
+                    .unwrap();
+                first_request.header.qr = true;
+                let final_reply = Instant::now();
+                write_all(&mut writer, &encode_frame(&first_request).unwrap())
+                    .await
+                    .unwrap();
+
+                // The fresh idle interval begins when the last lease drops,
+                // not when the connection was opened or the request sent.
+                assert_eq!(reader.read_append(&mut buffer).await.unwrap(), 0);
+                assert!(final_reply.elapsed() >= idle);
+            };
+
+            let slow = async {
+                let reply = backend.query(&first).await.unwrap();
+                assert_eq!(reply.header.id, first.header.id);
+                assert_eq!(reply.questions, first.questions);
+            };
+            let next = async {
+                start_second.await.unwrap();
+                let stats = backend.stats();
+                assert_eq!(stats.in_flight(), 1);
+                assert_eq!(stats.connections_open(), 1);
+                assert_eq!(stats.closed_idle(), 0);
+                let reply = backend.query(&second).await.unwrap();
+                assert_eq!(reply.header.id, second.header.id);
+                assert_eq!(reply.questions, second.questions);
+            };
+            let client = async {
+                async_lattice::join!(slow, next);
+            };
+            async_lattice::join!(server, client);
+            let stats = backend.stats();
+            assert_eq!(stats.in_flight(), 0);
+            assert_eq!(stats.connections_open(), 0);
+            assert_eq!(stats.connections_opened(), 1);
+            assert_eq!(stats.closed_idle(), 1);
+            assert_eq!(stats.retries(), 0);
+        })
+        .unwrap();
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}
