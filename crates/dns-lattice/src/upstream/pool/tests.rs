@@ -1,47 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-#[test]
-fn connect_signal_wakes_followers_without_a_tokio_runtime() {
-    use std::future::Future;
-    use std::task::{Context, Poll, Waker};
-
-    let signal = Arc::new(ConnectSignal::new());
-    let publisher = ConnectPublisher(Arc::clone(&signal));
-    let mut first = Box::pin(signal.wait());
-    let mut second = Box::pin(signal.wait());
-    let mut context = Context::from_waker(Waker::noop());
-    assert!(matches!(first.as_mut().poll(&mut context), Poll::Pending));
-    assert!(matches!(second.as_mut().poll(&mut context), Poll::Pending));
-    drop(first);
-    publisher.0.publish(Err(Error::NoRoute));
-    drop(publisher);
-    assert!(matches!(
-        crate::test_runtime::run(second),
-        Err(Error::NoRoute)
-    ));
-    assert!(matches!(
-        crate::test_runtime::run(signal.wait()),
-        Err(Error::NoRoute)
-    ));
-}
-
-#[test]
-fn dropping_connect_publisher_wakes_waiters_with_abandoned_error() {
-    use std::future::Future;
-    use std::task::{Context, Poll, Waker};
-
-    let signal = Arc::new(ConnectSignal::new());
-    let publisher = ConnectPublisher(Arc::clone(&signal));
-    let mut wait = Box::pin(signal.wait());
-    let mut context = Context::from_waker(Waker::noop());
-    assert!(matches!(wait.as_mut().poll(&mut context), Poll::Pending));
-    drop(publisher);
-    assert!(
-        matches!(crate::test_runtime::run(wait), Err(Error::Transport(message)) if message.contains("abandoned"))
-    );
-}
-
 // ---- fake connector ---------------------------------------------------
 
 /// What a test can observe about one fake connection.

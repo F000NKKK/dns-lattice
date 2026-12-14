@@ -26,6 +26,12 @@ are present, whereas the AWS-LC-only profile supplies AWS-LC explicitly to
 both Rustls endpoints. The profiles cover connection reuse for DoT, but not
 multiple requests on one DoH/2 connection.
 
+The no-default-features pool suite runs connect ownership on Async Lattice:
+cancelling the first waiter releases its permit but not the pool's connect;
+a second waiter receives and reuses that same connection. This fixture uses
+a controlled connector, not a TCP socket. Legacy virtual-time idle/lifetime
+tests remain separate.
+
 Remove Tokio/async-io, Hyper and Quinn from the resulting production DNS
 profiles once their behavior has a passing native replacement, not before.
 Check resolved normal, build and test dependencies for the native profiles.
