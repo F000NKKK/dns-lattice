@@ -1302,4 +1302,5 @@ fn native_tcp_closes_an_unused_scale_up_socket_while_another_is_busy() {
     assert_eq!(runtime.task_count(), 0);
 }
 
+mod retry;
 mod timeout;

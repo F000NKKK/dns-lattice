@@ -172,6 +172,13 @@ A controlled first attempt stalls on the native scheduler until the injected
 connect deadline. The test verifies cancellation by observing the attempt's
 drop, then checks that the only admission slot can complete a fresh DNS
 query over TCP loopback without replaying the timed-out query.
+The native TCP test
+`native_tcp_retries_on_a_fresh_socket_even_with_another_warm_socket`
+replaces `a_retry_never_lands_on_another_stale_connection`. It warms two
+separate sockets over loopback, closes the selected peer after it reads a
+query, and verifies that the one allowed retry reaches a third socket
+rather than the other still-open one. The caller gets its original message
+ID and the pool releases the final in-flight slot.
 Other legacy virtual-time tests remain for their exact clock and pool assertions.
 
 Resolver tests for routing observations, Fake IP, cache identity, TTL and

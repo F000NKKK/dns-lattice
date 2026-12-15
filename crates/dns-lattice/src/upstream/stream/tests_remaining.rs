@@ -147,30 +147,6 @@ async fn orphaned_queries_buy_credit_for_late_answers_that_were_evicted() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_retry_never_lands_on_another_stale_connection() {
-    // Every connection answers one query and hangs up on the second.
-    // Connection 2 and later answer normally.
-    let once = close_on_query(1);
-    let good = echo();
-    let h = harness(
-        PoolConfig::new().max_connections(2).max_in_flight(1),
-        script(move |i, s| if i < 2 { once(i, s) } else { good(i, s) }),
-    );
-    // Two concurrent queries open two connections, each answers once.
-    let (a, b) = tokio::join!(h.ask("a.example"), h.ask("b.example"));
-    a.unwrap();
-    b.unwrap();
-    assert_eq!(h.stats().connections_opened(), 2);
-    // The next query hits a connection that closes; the retry must go to
-    // a new connection rather than the other (equally stale) one.
-    let answer = h.ask("c.example").await.expect("the retry succeeds");
-    assert_eq!(answer.questions, query_for("c.example").questions);
-    let stats = h.stats();
-    assert_eq!(stats.retries(), 1);
-    assert_eq!(stats.connections_opened(), 3);
-}
-
-#[tokio::test(start_paused = true)]
 async fn more_than_sixteen_unsolicited_frames_in_a_row_close_the_connection() {
     let flood = script(|_, mut s| async move {
         if let Some(q) = read_query(&mut s).await {
