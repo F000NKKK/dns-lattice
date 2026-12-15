@@ -17,7 +17,10 @@ use dns_lattice_model::{
     Class, Header, Message, Name, Opcode, Question, RecordType, SplitDnsPolicy, UpstreamGroupId,
 };
 use futures_util::FutureExt;
-use quic_lattice::{model::StreamId, platform::Bidirectional};
+use quic_lattice::{
+    model::{ApplicationErrorCode, StreamId},
+    platform::Bidirectional,
+};
 
 use super::*;
 use crate::{engine::Resolver, upstream::UpstreamBackend};

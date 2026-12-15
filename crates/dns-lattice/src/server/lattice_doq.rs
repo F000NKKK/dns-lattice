@@ -10,32 +10,15 @@ use dns_lattice_async::wire::encode_frame_into_with_id;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::Rcode;
 use quic_lattice::{
-    model::{ApplicationErrorCode, Direction, EndpointRole},
+    model::{Direction, EndpointRole},
     platform::{Connection, ReceiveStream, SendStream},
 };
 
 use super::{RequestHandler, answer::local_response};
 use crate::doq::{
-    INTERNAL_ERROR, PROTOCOL_ERROR, REQUEST_CANCELLED, io_error, is_zone_transfer, receive_message,
-    reject_keepalive,
+    Active, INTERNAL_ERROR, PROTOCOL_ERROR, REQUEST_CANCELLED, io_error, is_zone_transfer,
+    receive_message, reject_keepalive,
 };
-
-struct Active<S: SendStream, R: ReceiveStream> {
-    send: Option<S>,
-    receive: Option<R>,
-    code: ApplicationErrorCode,
-}
-
-impl<S: SendStream, R: ReceiveStream> Drop for Active<S, R> {
-    fn drop(&mut self) {
-        if let Some(send) = self.send.take() {
-            let _ = send.reset(self.code);
-        }
-        if let Some(receive) = self.receive.take() {
-            let _ = receive.stop(self.code);
-        }
-    }
-}
 
 impl RequestHandler {
     /// Accepts and answers one client-initiated bidirectional DoQ stream.

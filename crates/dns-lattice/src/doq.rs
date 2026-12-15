@@ -4,7 +4,10 @@ use std::{future::poll_fn, io, task::Poll};
 
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, RecordType};
-use quic_lattice::{model::ApplicationErrorCode, platform::ReceiveStream};
+use quic_lattice::{
+    model::ApplicationErrorCode,
+    platform::{ReceiveStream, SendStream},
+};
 
 pub(crate) const NO_ERROR: ApplicationErrorCode = ApplicationErrorCode::new(0).unwrap();
 pub(crate) const INTERNAL_ERROR: ApplicationErrorCode = ApplicationErrorCode::new(1).unwrap();
@@ -16,6 +19,23 @@ const DNS_HEADER: usize = 12;
 const READS_PER_YIELD: usize = 64;
 
 pub(crate) const TCP_KEEPALIVE: u16 = 11;
+
+pub(crate) struct Active<S: SendStream, R: ReceiveStream> {
+    pub(crate) send: Option<S>,
+    pub(crate) receive: Option<R>,
+    pub(crate) code: ApplicationErrorCode,
+}
+
+impl<S: SendStream, R: ReceiveStream> Drop for Active<S, R> {
+    fn drop(&mut self) {
+        if let Some(send) = self.send.take() {
+            let _ = send.reset(self.code);
+        }
+        if let Some(receive) = self.receive.take() {
+            let _ = receive.stop(self.code);
+        }
+    }
+}
 
 pub(crate) fn is_zone_transfer(query: &Message) -> bool {
     query

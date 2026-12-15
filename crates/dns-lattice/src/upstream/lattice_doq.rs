@@ -1,6 +1,9 @@
 //! DNS-over-QUIC over the shared QUIC endpoint contract (RFC 9250).
 
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 
 use async_lattice::{
     io::write_all,
@@ -15,8 +18,8 @@ use quic_lattice::{
 };
 
 use crate::doq::{
-    INTERNAL_ERROR, NO_ERROR, PROTOCOL_ERROR, REQUEST_CANCELLED, io_error, is_zone_transfer,
-    receive_message, reject_keepalive,
+    Active, INTERNAL_ERROR, NO_ERROR, PROTOCOL_ERROR, REQUEST_CANCELLED, io_error,
+    is_zone_transfer, receive_message, reject_keepalive,
 };
 
 use super::{IdCheck, UpstreamBackend, validate_stream_response};
@@ -76,13 +79,7 @@ impl<E: ClientEndpoint, C: Clock> UpstreamBackend for LatticeDoqBackend<E, C> {
         if self.config.timeout.is_zero() {
             return Err(Error::Timeout);
         }
-        if is_zone_transfer(query) {
-            return Err(Error::Transport(
-                "DoQ backend does not support zone transfers".into(),
-            ));
-        }
-        reject_keepalive(query)?;
-        let mut frame = dns_lattice_async::wire::encode_frame_with_id(query, 0)?;
+        let frame = encode_query(query)?;
 
         let result = timeout_at(&self.clock, deadline, async {
             let connection = self
@@ -94,43 +91,16 @@ impl<E: ClientEndpoint, C: Clock> UpstreamBackend for LatticeDoqBackend<E, C> {
                 connection,
                 code: REQUEST_CANCELLED,
             };
-            let (mut send, mut receive) = active
-                .connection
-                .open_bi(deadline)
-                .await
-                .map_err(io_error)?;
-            let stream = send.id();
-            if stream != receive.id()
-                || stream.initiator() != EndpointRole::Client
-                || stream.direction() != Direction::Bidirectional
-            {
-                active.code = INTERNAL_ERROR;
-                return Err(Error::Transport(
-                    "DoQ endpoint returned invalid stream halves".into(),
-                ));
-            }
-
-            write_all(&mut send, &frame).await.map_err(io_error)?;
-            send.finish().await.map_err(io_error)?;
-            frame.clear();
-
-            let mut answer = match receive_message(&mut receive, &mut frame).await {
-                Ok(answer) => answer,
+            match exchange(&active.connection, &self.clock, deadline, query, frame).await {
+                Ok(answer) => {
+                    active.code = NO_ERROR;
+                    Ok(answer)
+                }
                 Err((code, error)) => {
                     active.code = code;
-                    return Err(error);
+                    Err(error)
                 }
-            };
-            if let Err(error) = validate_stream_response(query, &answer, IdCheck::Ignore) {
-                active.code = PROTOCOL_ERROR;
-                return Err(error);
             }
-            if self.clock.now() >= deadline {
-                return Err(Error::Timeout);
-            }
-            answer.header.id = query.header.id;
-            active.code = NO_ERROR;
-            Ok(answer)
         })
         .await;
 
@@ -139,6 +109,111 @@ impl<E: ClientEndpoint, C: Clock> UpstreamBackend for LatticeDoqBackend<E, C> {
             TimeoutResult::Elapsed => Err(Error::Timeout),
         }
     }
+}
+
+/// Resolves one query on an already authenticated DoQ connection.
+///
+/// The caller owns a client-side TLS 1.3 connection negotiated with ALPN
+/// `doq`, without early data. The timeout covers one independently opened
+/// bidirectional stream. Success, a stream I/O failure, cancellation or a
+/// timeout do not close the connection; a DoQ protocol failure closes it.
+/// No connection pool, automatic retry or detached task is created.
+pub async fn resolve_lattice_doq_on_connection(
+    connection: &impl Connection,
+    clock: &impl Clock,
+    timeout: Duration,
+    query: &Message,
+) -> Result<Message> {
+    let deadline = clock.now().checked_add(timeout).ok_or(Error::Timeout)?;
+    if timeout.is_zero() {
+        return Err(Error::Timeout);
+    }
+    let frame = encode_query(query)?;
+    match timeout_at(
+        clock,
+        deadline,
+        exchange(connection, clock, deadline, query, frame),
+    )
+    .await
+    {
+        TimeoutResult::Elapsed => Err(Error::Timeout),
+        TimeoutResult::Value(Ok(answer)) => Ok(answer),
+        TimeoutResult::Value(Err((code, error))) => {
+            if code == PROTOCOL_ERROR || code == INTERNAL_ERROR {
+                let _ = connection.close(code);
+            }
+            Err(error)
+        }
+    }
+}
+
+fn encode_query(query: &Message) -> Result<Vec<u8>> {
+    if is_zone_transfer(query) {
+        return Err(Error::Transport(
+            "DoQ backend does not support zone transfers".into(),
+        ));
+    }
+    reject_keepalive(query)?;
+    dns_lattice_async::wire::encode_frame_with_id(query, 0)
+}
+
+async fn exchange(
+    connection: &impl Connection,
+    clock: &impl Clock,
+    deadline: Instant,
+    query: &Message,
+    mut frame: Vec<u8>,
+) -> std::result::Result<Message, (ApplicationErrorCode, Error)> {
+    let local_io = |error| (REQUEST_CANCELLED, io_error(error));
+    let (send, receive) = connection.open_bi(deadline).await.map_err(local_io)?;
+    let id = send.id();
+    let valid = id == receive.id()
+        && id.initiator() == EndpointRole::Client
+        && id.direction() == Direction::Bidirectional;
+    let mut active = Active {
+        send: Some(send),
+        receive: Some(receive),
+        code: REQUEST_CANCELLED,
+    };
+    if !valid {
+        active.code = INTERNAL_ERROR;
+        return Err((
+            INTERNAL_ERROR,
+            Error::Transport("DoQ endpoint returned invalid stream halves".into()),
+        ));
+    }
+    if clock.now() >= deadline {
+        return Err((REQUEST_CANCELLED, Error::Timeout));
+    }
+    write_all(active.send.as_mut().unwrap(), &frame)
+        .await
+        .map_err(local_io)?;
+    if clock.now() >= deadline {
+        return Err((REQUEST_CANCELLED, Error::Timeout));
+    }
+    active
+        .send
+        .take()
+        .unwrap()
+        .finish()
+        .await
+        .map_err(local_io)?;
+    frame.clear();
+    let mut answer = match receive_message(active.receive.as_mut().unwrap(), &mut frame).await {
+        Ok(answer) => answer,
+        Err((code, error)) => {
+            active.code = code;
+            return Err((code, error));
+        }
+    };
+    drop(active.receive.take());
+    validate_stream_response(query, &answer, IdCheck::Ignore)
+        .map_err(|error| (PROTOCOL_ERROR, error))?;
+    if clock.now() >= deadline {
+        return Err((REQUEST_CANCELLED, Error::Timeout));
+    }
+    answer.header.id = query.header.id;
+    Ok(answer)
 }
 
 #[cfg(test)]

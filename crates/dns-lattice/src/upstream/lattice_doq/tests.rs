@@ -37,7 +37,9 @@ impl Clock for ManualClock {
 #[derive(Default)]
 struct Observations {
     writes: Vec<u8>,
-    finishes: u8,
+    finishes: Vec<u64>,
+    stops: Vec<(u64, u64)>,
+    resets: Vec<(u64, u64)>,
     connects: u8,
     closes: Vec<u64>,
 }
@@ -55,9 +57,10 @@ struct Conn {
     receiver: Mutex<Option<Receiver>>,
 }
 
-struct Sender(Journal);
+struct Sender(Journal, StreamId);
 
 struct Receiver {
+    id: StreamId,
     journal: Journal,
     reply: Vec<u8>,
     at: usize,
@@ -79,6 +82,7 @@ impl ClientEndpoint for Endpoint {
         Ok(Conn {
             journal: Arc::clone(&self.journal),
             receiver: Mutex::new(Some(Receiver {
+                id: StreamId::new(0).unwrap(),
                 journal: Arc::clone(&self.journal),
                 reply: self.reply.clone(),
                 at: 0,
@@ -93,10 +97,8 @@ impl Connection for Conn {
     type Receive = Receiver;
 
     async fn open_bi(&self, _: Instant) -> io::Result<Bidirectional<Sender, Receiver>> {
-        Ok((
-            Sender(Arc::clone(&self.journal)),
-            self.receiver.lock().unwrap().take().unwrap(),
-        ))
+        let receiver = self.receiver.lock().unwrap().take().unwrap();
+        Ok((Sender(Arc::clone(&self.journal), receiver.id), receiver))
     }
 
     async fn accept_bi(&self, _: Instant) -> io::Result<Option<Bidirectional<Sender, Receiver>>> {
@@ -131,22 +133,33 @@ impl AsyncWrite for Sender {
 
 impl SendStream for Sender {
     fn id(&self) -> StreamId {
-        StreamId::new(0).unwrap()
+        self.1
     }
 
     async fn finish(self) -> io::Result<()> {
-        self.0.lock().unwrap().finishes += 1;
+        self.0.lock().unwrap().finishes.push(self.1.get());
         Ok(())
     }
 
-    fn reset(self, _: ApplicationErrorCode) -> io::Result<()> {
-        unreachable!()
+    fn reset(self, code: ApplicationErrorCode) -> io::Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .resets
+            .push((self.1.get(), code.get()));
+        Ok(())
     }
 }
 
 impl AsyncRead for Receiver {
     async fn read_append(&mut self, into: &mut Vec<u8>) -> io::Result<usize> {
-        assert_eq!(self.journal.lock().unwrap().finishes, 1);
+        assert!(
+            self.journal
+                .lock()
+                .unwrap()
+                .finishes
+                .contains(&self.id.get())
+        );
         let chunk = usize::from(self.at != 0) + 1;
         let n = (self.reply.len() - self.at)
             .min(chunk)
@@ -162,11 +175,16 @@ impl AsyncRead for Receiver {
 
 impl ReceiveStream for Receiver {
     fn id(&self) -> StreamId {
-        StreamId::new(0).unwrap()
+        self.id
     }
 
-    fn stop(self, _: ApplicationErrorCode) -> io::Result<()> {
-        unreachable!()
+    fn stop(self, code: ApplicationErrorCode) -> io::Result<()> {
+        self.journal
+            .lock()
+            .unwrap()
+            .stops
+            .push((self.id.get(), code.get()));
+        Ok(())
     }
 }
 
@@ -231,7 +249,7 @@ fn sends_zero_id_and_fin_then_restores_caller_id_after_fragmented_response() {
     assert_eq!(response.header.id, 912);
     let journal = journal.lock().unwrap();
     assert_eq!(journal.writes, encode_frame_with_id(&request, 0).unwrap());
-    assert_eq!(journal.finishes, 1);
+    assert_eq!(journal.finishes, [0]);
     assert_eq!(journal.connects, 1);
     assert_eq!(journal.closes, [0]);
 }
@@ -341,6 +359,82 @@ fn rejects_tcp_keepalive_in_both_directions_without_rejecting_other_edns_options
     assert_eq!(journal.lock().unwrap().connects, 0);
     assert!(matches!(
         backend.resolve(&request).now_or_never().unwrap(),
+        Err(Error::Transport(_))
+    ));
+    assert_eq!(journal.lock().unwrap().closes, [2]);
+}
+
+#[test]
+fn shared_connection_keeps_second_stream_alive_when_first_times_out() {
+    let first = query();
+    let mut second = query();
+    second.header.id = 730;
+    second.questions[0].name = Name::from_ascii("second.example").unwrap();
+    let (backend, journal) = setup(response(&first, 0), false);
+    let conn = backend
+        .endpoint
+        .connect(
+            backend.config.server,
+            &backend.config.server_name,
+            backend.clock.now(),
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    let mut stalled = std::pin::pin!(resolve_lattice_doq_on_connection(
+        &conn,
+        &backend.clock,
+        backend.config.timeout,
+        &first,
+    ));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(stalled.as_mut().poll(&mut cx).is_pending());
+
+    *conn.receiver.lock().unwrap() = Some(Receiver {
+        id: StreamId::new(4).unwrap(),
+        journal: Arc::clone(&journal),
+        reply: response(&second, 0),
+        at: 0,
+        fin: true,
+    });
+    let answer =
+        resolve_lattice_doq_on_connection(&conn, &backend.clock, backend.config.timeout, &second)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+    assert_eq!(answer.header.id, 730);
+    assert_eq!(answer.questions, second.questions);
+    *backend.clock.0.lock().unwrap() += backend.config.timeout;
+    assert!(matches!(
+        stalled.as_mut().poll(&mut cx),
+        Poll::Ready(Err(Error::Timeout))
+    ));
+    let log = journal.lock().unwrap();
+    assert_eq!(log.connects, 1);
+    assert_eq!(log.finishes, [0, 4]);
+    assert_eq!(log.stops, [(0, 3)]);
+    assert!(log.resets.is_empty());
+    assert!(log.closes.is_empty());
+}
+
+#[test]
+fn shared_connection_is_closed_only_for_protocol_failure() {
+    let request = query();
+    let (backend, journal) = setup(response(&request, 8), true);
+    let conn = backend
+        .endpoint
+        .connect(
+            backend.config.server,
+            &backend.config.server_name,
+            backend.clock.now(),
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        resolve_lattice_doq_on_connection(&conn, &backend.clock, backend.config.timeout, &request)
+            .now_or_never()
+            .unwrap(),
         Err(Error::Transport(_))
     ));
     assert_eq!(journal.lock().unwrap().closes, [2]);
