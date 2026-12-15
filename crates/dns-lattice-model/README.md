@@ -37,6 +37,10 @@ operating-system dependency.
   written length without allocating a wire buffer. An undersized slice
   returns `Error::MessageTooLong`; on error discard the written prefix.
   The existing `Vec` encoder shares the same wire implementation.
+  Unreleased `MessageRef`, `QuestionRef`, `RecordRef` and `NameRef` borrow
+  the original packet. Names follow compression pointers without expanding
+  them into new storage; RDATA is a slice of the original packet. The
+  structural view is not a replacement for type-specific DNS validation.
 - ✅ **`record`**: DNS record types and resource-data (`RecordType`, `Class`,
   `RData`). DNSSEC-specific record types currently remain raw unknown records.
   The published release does not perform DNSSEC validation; unreleased `main`

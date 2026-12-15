@@ -226,7 +226,14 @@ The exchange borrows one slot without incrementing its shared owner count;
 exhaustion returns an error before socket setup, with no heap fallback.
 Cancellation and completion release the slot, including before TCP fallback.
 The compatibility constructor still uses a per-query `Vec`; owned response
-decoding also remains, so this is not an end-to-end zero-copy claim.
+decoding also remains in the resolver. `MessageRef` provides allocation-free
+structural traversal of the original packet, including compressed name labels
+and RDATA ranges. It does not validate typed RDATA; owned decoding remains
+mandatory at existing acceptance boundaries. The independent ecosystem fixture
+moves one Materia owner through Ethernet/VLAN, IPv4/IPv6, UDP and DNS views
+and checks range addresses. Raw sockets, OS/device copies, reassembly and
+TLS/QUIC transformations require separate verification. This is not an
+end-to-end zero-copy claim.
 Shared executor contracts, timers, task ownership and semaphores come from
 `async-lattice`; DNS Lattice re-exports the same types.
 Cache flight completion, connection establishment and stream closure also

@@ -18,6 +18,12 @@ ASYNC = {
 MATERIA = {
     "mem-materia-core", "mem-materia-platform", "mem-materia-backend-native",
 }
+WIRE = {
+    "link-lattice-ethernet": "link-lattice",
+    "ip-lattice-ipv4": "ip-lattice",
+    "ip-lattice-ipv6": "ip-lattice",
+    "transport-lattice-udp": "transport-lattice",
+}
 EXTERNAL = {
     "tokio", "tokio-macros", "tokio-util", "tokio-stream", "tokio-rustls",
     "async-io", "async-std", "smol", "async-executor",
@@ -75,9 +81,8 @@ def verify(metadata, config):
             if name.startswith("async-lattice-") and name not in ASYNC:
                 errors.append(f"Unexpected Async foundation crate: {name}")
 
-    # Async 0.2.0 uses the published Materia 0.2.0 foundations. The facade
-    # itself is optional in this consumer, but must be canonical if present.
-    for name in sorted(MATERIA | ({"mem-materia"} & packages.keys())):
+    # Async and the packet fixture use the same published Materia family.
+    for name in sorted(MATERIA | {"mem-materia"}):
         registry(name, "0.2.0")
     for name in sorted(packages):
         if name.startswith("mem-materia-") and name not in MATERIA:
@@ -94,6 +99,10 @@ def verify(metadata, config):
     if adapters[platform].get("rev") != dependencies["tunnel-lattice"].get("rev"):
         errors.append(f"{platform} pin differs from tunnel-lattice")
     git(platform, adapters[platform], "tunnel-lattice")
+    # Verify the wire codecs and their shared models, not only the facades.
+    for name, repository in WIRE.items():
+        git(name, adapters[name], repository)
+        git(repository + "-model", adapters[name], repository)
     return errors
 
 
@@ -101,22 +110,32 @@ def fixture():
     revision = "a" * 40
     pins = {
         name: {"git": f"https://github.com/F000NKKK/{name}", "rev": revision}
-        for name in ("net-lattice", "tunnel-lattice")
+        for name in ("net-lattice", "tunnel-lattice", *sorted(set(WIRE.values())))
     }
     config = {
-        "dependencies": {"async-lattice": {"version": "=0.2.0"}, **pins},
+        "dependencies": {"async-lattice": {"version": "=0.2.0"},
+                         **{name: pins[name] for name in ("net-lattice", "tunnel-lattice")}},
         "dev-dependencies": {
             "net-lattice-async": dict(pins["net-lattice"]),
             "tunnel-lattice-async": dict(pins["tunnel-lattice"]),
             "tunnel-lattice-platform": dict(pins["tunnel-lattice"]),
+            **{name: dict(pins[repository]) for name, repository in WIRE.items()},
         },
     }
     packages = [
         {"name": name, "version": "0.2.0", "source": REGISTRY}
-        for name in sorted(ASYNC | MATERIA)
+        for name in sorted(ASYNC | MATERIA | {"mem-materia"})
     ]
-    for name in (*pins, *config["dev-dependencies"]):
-        repository = "net-lattice" if name.startswith("net-") else "tunnel-lattice"
+    sources = {
+        "net-lattice": "net-lattice",
+        "tunnel-lattice": "tunnel-lattice",
+        "net-lattice-async": "net-lattice",
+        "tunnel-lattice-async": "tunnel-lattice",
+        "tunnel-lattice-platform": "tunnel-lattice",
+        **WIRE,
+        **{repository + "-model": repository for repository in WIRE.values()},
+    }
+    for name, repository in sources.items():
         packages.append({
             "name": name, "version": "0.1.0",
             "source": f"git+{pins[repository]['git']}?rev={revision}#{revision}",
@@ -162,6 +181,14 @@ class GraphTests(unittest.TestCase):
     def test_adapter_pin(self):
         self.config["dev-dependencies"]["net-lattice-async"]["rev"] = "b" * 40
         self.assertTrue(any("pin differs" in e for e in self.errors()))
+
+    def test_duplicate_wire_model(self):
+        self.metadata["packages"].append(copy.copy(self.package("link-lattice-model")))
+        self.assertTrue(any("found 2" in e for e in self.errors()))
+
+    def test_wire_pin_mismatch(self):
+        self.config["dev-dependencies"]["ip-lattice-ipv6"]["rev"] = "b" * 40
+        self.assertTrue(any("Unexpected ip-lattice-ipv6 source" in e for e in self.errors()))
 
     def test_external_runtime(self):
         self.metadata["packages"].append({"name": "tokio"})
