@@ -237,6 +237,12 @@ tests are discovered, and runs the scripted DoQ suite. Pass
 `--graph-only <target>` to inspect another platform without running tests.
 This does not validate interoperability over a production QUIC endpoint.
 
+The scripted finalization tests also cover the exact deadline boundary.
+If sending the query completes at the deadline, the client stops only its
+response half without reading it. If sending the answer completes at the
+deadline, the server reports a timeout, but cannot retract the locally
+accepted reply. Neither case closes the shared connection.
+
 ## Hickory conformance
 
 Use the exact upstream version for each imported test catalog, starting with

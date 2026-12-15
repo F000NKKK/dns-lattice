@@ -68,6 +68,7 @@ struct WriteHalf {
     id: StreamId,
     journal: Journal,
     bytes: Vec<u8>,
+    expire_at_finish: Option<(Arc<TestClock>, Instant)>,
 }
 
 struct ReadHalf {
@@ -95,6 +96,9 @@ impl SendStream for WriteHalf {
     }
 
     async fn finish(self) -> io::Result<()> {
+        if let Some((clock, deadline)) = self.expire_at_finish {
+            *clock.0.lock().unwrap() = deadline;
+        }
         self.journal
             .lock()
             .unwrap()
@@ -145,6 +149,7 @@ struct TestConnection {
     ids: AtomicUsize,
     journal: Journal,
     expire_at_accept: Option<Arc<TestClock>>,
+    expire_at_next_finish: Mutex<Option<Arc<TestClock>>>,
 }
 
 impl TestConnection {
@@ -154,6 +159,7 @@ impl TestConnection {
             ids: AtomicUsize::new(0),
             journal: Journal::default(),
             expire_at_accept: None,
+            expire_at_next_finish: Mutex::new(None),
         }
     }
 }
@@ -182,6 +188,12 @@ impl Connection for TestConnection {
                 id,
                 journal: Arc::clone(&self.journal),
                 bytes: Vec::new(),
+                expire_at_finish: self
+                    .expire_at_next_finish
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .map(|clock| (clock, deadline)),
             },
             ReadHalf {
                 id,
@@ -331,6 +343,37 @@ fn deadline_reached_during_accept_does_not_read_the_query() {
     assert_eq!(log.stop, [(0, 3)]);
     assert!(log.close.is_empty() && log.sent.is_empty());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn finishing_at_the_deadline_reports_timeout_but_leaves_the_connection_usable() {
+    let (handler, calls) = handler();
+    let first = query("finish-late.example");
+    let second = query("finish-in-time.example");
+    let conn = TestConnection::new([
+        (encode_frame_with_id(&first, 0).unwrap(), true),
+        (encode_frame_with_id(&second, 0).unwrap(), true),
+    ]);
+    let clock = Arc::new(TestClock::new());
+    *conn.expire_at_next_finish.lock().unwrap() = Some(Arc::clone(&clock));
+    let exchange = || {
+        handler
+            .serve_lattice_doq_exchange(&conn, clock.as_ref(), BUDGET)
+            .now_or_never()
+            .unwrap()
+    };
+    assert_eq!(exchange(), Err(Error::Timeout));
+    assert_eq!(exchange(), Ok(true));
+    let log = conn.journal.lock().unwrap();
+    // finish already consumed the first send half: the reply may have reached
+    // the peer and cannot be retracted, even though its local budget expired.
+    assert_eq!(log.sent.len(), 2);
+    assert_eq!(log.sent[0].0, 0);
+    assert_eq!(log.sent[1].0, 4);
+    assert_eq!(decode(&log.sent[0].1).questions, first.questions);
+    assert_eq!(decode(&log.sent[1].1).questions, second.questions);
+    assert!(log.close.is_empty() && log.reset.is_empty() && log.stop.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 #[test]

@@ -42,6 +42,8 @@ struct Observations {
     resets: Vec<(u64, u64)>,
     connects: u8,
     closes: Vec<u64>,
+    response_reads: usize,
+    expire_at_finish: Option<(Arc<Mutex<Instant>>, Instant)>,
 }
 
 type Journal = Arc<Mutex<Observations>>;
@@ -137,7 +139,11 @@ impl SendStream for Sender {
     }
 
     async fn finish(self) -> io::Result<()> {
-        self.0.lock().unwrap().finishes.push(self.1.get());
+        let mut journal = self.0.lock().unwrap();
+        journal.finishes.push(self.1.get());
+        if let Some((clock, deadline)) = journal.expire_at_finish.take() {
+            *clock.lock().unwrap() = deadline;
+        }
         Ok(())
     }
 
@@ -153,13 +159,11 @@ impl SendStream for Sender {
 
 impl AsyncRead for Receiver {
     async fn read_append(&mut self, into: &mut Vec<u8>) -> io::Result<usize> {
-        assert!(
-            self.journal
-                .lock()
-                .unwrap()
-                .finishes
-                .contains(&self.id.get())
-        );
+        {
+            let mut journal = self.journal.lock().unwrap();
+            assert!(journal.finishes.contains(&self.id.get()));
+            journal.response_reads += 1;
+        }
         let chunk = usize::from(self.at != 0) + 1;
         let n = (self.reply.len() - self.at)
             .min(chunk)
@@ -331,6 +335,37 @@ fn rejects_id_mismatch_short_frame_trailing_data_or_unrelated_answer() {
         assert_eq!(journal.connects, 1);
         assert_eq!(journal.closes, [2]);
     }
+}
+
+#[test]
+fn finishing_query_at_deadline_stops_response_without_reading_it() {
+    let request = query();
+    let (backend, journal) = setup(response(&request, 0), true);
+    let deadline = backend.clock.now() + backend.config.timeout;
+    journal.lock().unwrap().expire_at_finish = Some((Arc::clone(&backend.clock.0), deadline));
+    let connection = backend
+        .endpoint
+        .connect(backend.config.server, &backend.config.server_name, deadline)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        resolve_lattice_doq_on_connection(
+            &connection,
+            &backend.clock,
+            backend.config.timeout,
+            &request,
+        )
+        .now_or_never(),
+        Some(Err(Error::Timeout)),
+    );
+    let log = journal.lock().unwrap();
+    assert_eq!(log.writes, encode_frame_with_id(&request, 0).unwrap());
+    assert_eq!(log.finishes, [0]);
+    assert_eq!(log.response_reads, 0);
+    assert_eq!(log.stops, [(0, 3)]);
+    assert!(log.resets.is_empty() && log.closes.is_empty());
 }
 
 #[test]

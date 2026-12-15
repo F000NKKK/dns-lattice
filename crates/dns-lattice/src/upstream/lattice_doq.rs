@@ -195,6 +195,11 @@ async fn exchange(
         .finish()
         .await
         .map_err(local_io)?;
+    // The provider may finish within the poll that exhausts this budget.
+    // The timer rejects the result, but cannot undo response I/O in this poll.
+    if clock.now() >= deadline {
+        return Err((REQUEST_CANCELLED, Error::Timeout));
+    }
     frame.clear();
     let mut answer = match receive_message(active.receive.as_mut().unwrap(), &mut frame).await {
         Ok(answer) => answer,
