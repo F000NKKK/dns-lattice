@@ -37,6 +37,8 @@ jobs:
       - name: Verify shared package identity
         shell: bash
         run: |
+          set -euo pipefail
+          python integration/ecosystem/verify_graph.py --self-test
           cargo metadata --format-version 1 --manifest-path integration/ecosystem/Cargo.toml |
             python integration/ecosystem/verify_graph.py
       - name: Test public facade composition
