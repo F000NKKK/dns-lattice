@@ -343,23 +343,26 @@ fn native_truncated_udp_fallback(truncated_tcp: bool) {
             let mut pair = None;
             let mut last_collision = None;
             for _ in 0..8 {
-                let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                // Choose an ephemeral port that the OS already accepted for UDP.
+                // A TCP-selected port is not necessarily bindable for UDP, and
+                // successive TCP ports on Windows can all be unavailable there.
+                let udp = UdpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
                     .await
-                    .unwrap();
-                let address = listener.local_addr().unwrap();
-                match UdpBind::bind(&provider, address).await {
-                    Ok(udp) => {
+                    .expect("bind ephemeral DNS UDP loopback socket");
+                let address = udp.local_addr().unwrap();
+                match TcpBind::bind(&provider, address).await {
+                    Ok(listener) => {
                         pair = Some((listener, address, udp));
                         break;
                     }
                     Err(error) if paired_loopback_port_unavailable(&error, cfg!(windows)) => {
                         last_collision = Some((address, error));
                     }
-                    Err(error) => panic!("bind paired DNS sockets on {address}: {error}"),
+                    Err(error) => panic!("bind matching DNS TCP listener on {address}: {error}"),
                 }
             }
             let (listener, address, udp) = pair.unwrap_or_else(|| {
-                panic!("no paired DNS loopback port after eight attempts: {last_collision:?}")
+                panic!("no TCP listener for eight UDP loopback candidates: {last_collision:?}")
             });
             let backend = DatagramBackend::with_transport(
                 UdpBackendConfig {

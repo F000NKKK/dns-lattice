@@ -41,6 +41,12 @@ timeout; a timely TLS error keeps its category. The native runtime fixture
 deliberately delivers a late error without an outer timer. Without an injected
 executor the application transport still must bound or cancel its own I/O.
 
+The UDP-to-TCP fallback fixtures bind UDP to an OS-selected loopback port
+first, then bind TCP to that exact address. Windows CI can reject consecutive
+TCP-selected ports when explicitly reused for UDP. The fixture still requires
+one shared endpoint; it retries a bounded number of unavailable TCP ports
+without changing socket sharing, privileges or DNS behavior.
+
 The no-default-features pool suite runs connect ownership on Async Lattice:
 cancelling the first waiter releases its permit but not the pool's connect;
 a second waiter receives and reuses that same connection. This fixture uses
