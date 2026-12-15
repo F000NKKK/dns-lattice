@@ -418,15 +418,14 @@ fn check_handshake_admission(
         .unwrap();
 }
 
-mod handshake;
-mod listener_deadline;
-mod dot_pool;
-
-#[cfg(feature = "lattice-http")]
-mod http1;
 #[cfg(feature = "lattice-http")]
 mod doh_http1_cancel;
+mod dot_pool;
+mod handshake;
+#[cfg(feature = "lattice-http")]
+mod http1;
 #[cfg(feature = "lattice-http2")]
 mod http2;
+mod listener_deadline;
 #[cfg(feature = "lattice-http2")]
 mod secure_composition;
