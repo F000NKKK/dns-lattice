@@ -1351,7 +1351,9 @@ fn check_abandoned_dot_exchange(cancel: bool) {
             expected.header.qr = true;
             assert_eq!(backend.resolve(&third).await.unwrap(), expected);
         };
-        async_lattice::join!(peer, first_client, queued_client);
+        async_lattice::join!(peer, async {
+            async_lattice::join!(first_client, queued_client);
+        });
     });
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);
