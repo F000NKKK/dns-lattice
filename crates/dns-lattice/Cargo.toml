@@ -67,6 +67,7 @@ doq = ["tokio-runtime", "dep:quinn", "dep:rustls", "dep:rustls-pki-types", "dep:
 
 [dependencies]
 async-lattice = { workspace = true }
+mem-materia = { workspace = true, features = ["native"] }
 transport-lattice = { workspace = true, optional = true }
 tls-lattice = { workspace = true, optional = true }
 http-lattice = { workspace = true, optional = true }

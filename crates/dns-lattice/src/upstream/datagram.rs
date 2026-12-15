@@ -11,6 +11,7 @@ use crate::executor::{
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, RData};
+use mem_materia::native::{BorrowedPoolLease, SlabPool};
 use std::{
     future::poll_fn,
     net::SocketAddr,
@@ -116,6 +117,21 @@ fn encode_query(query: &Message, advertise: Option<u16>, buffer: &mut [u8]) -> R
     Ok(len)
 }
 
+// A configured pool is exclusive: exhaustion never selects the heap branch.
+enum PacketStorage<'a> {
+    Heap(Vec<u8>),
+    Pooled(BorrowedPoolLease<'a>),
+}
+
+impl PacketStorage<'_> {
+    fn bytes(&mut self) -> &mut [u8] {
+        match self {
+            Self::Heap(bytes) => bytes,
+            Self::Pooled(lease) => &mut lease.as_mut()[..UDP_RECV_BUFFER_LEN],
+        }
+    }
+}
+
 /// Runtime-independent UDP DNS backend with an application-provided driver.
 ///
 /// Truncated responses are sent to `fallback`, which must address the same
@@ -126,6 +142,7 @@ pub struct DatagramBackend {
     provider: Arc<dyn DatagramProvider>,
     fallback: Arc<dyn UpstreamBackend>,
     edns_udp_payload_size: Option<u16>,
+    buffer_pool: Option<SlabPool>,
 }
 
 impl DatagramBackend {
@@ -140,6 +157,7 @@ impl DatagramBackend {
             provider,
             fallback,
             edns_udp_payload_size: None,
+            buffer_pool: None,
         }
     }
 
@@ -149,6 +167,23 @@ impl DatagramBackend {
     pub fn with_edns_udp_payload_size(mut self, size: u16) -> Self {
         self.edns_udp_payload_size = Some(size.max(512));
         self
+    }
+
+    /// Uses an application-provided Materia slab for UDP packet storage.
+    ///
+    /// Each slot must hold at least 65535 bytes and the pool must have at
+    /// least one slot. One borrowed lease covers send, receive and EDNS
+    /// retry. Exhaustion returns a transport error before opening a socket;
+    /// no packet allocation or implicit wait is used as a fallback.
+    /// The lease is released on completion, error or cancellation, and
+    /// before a stream fallback starts. Without this configuration the
+    /// compatibility constructor allocates one packet buffer per exchange.
+    pub fn with_buffer_pool(mut self, pool: SlabPool) -> Result<Self> {
+        if pool.layout().size() < UDP_RECV_BUFFER_LEN || pool.capacity() == 0 {
+            return Err(Error::Transport("invalid UDP packet pool layout".into()));
+        }
+        self.buffer_pool = Some(pool);
+        Ok(self)
     }
 
     async fn exchange(
@@ -190,6 +225,16 @@ impl DatagramBackend {
         if remaining.is_zero() {
             return Err(Error::Timeout);
         }
+        let lease = self
+            .buffer_pool
+            .as_ref()
+            .map(SlabPool::try_borrow)
+            .transpose()
+            .map_err(|error| Error::Transport(format!("UDP packet pool: {error}")))?;
+        let remaining = deadline.saturating_duration_since(self.provider.now());
+        if remaining.is_zero() {
+            return Err(Error::Timeout);
+        }
         let local = self
             .config
             .bind_addr
@@ -207,14 +252,18 @@ impl DatagramBackend {
                 .iter()
                 .any(|record| matches!(&record.rdata, RData::Unknown { rtype: 41, .. }))
         });
-        let mut buffer = vec![0; UDP_RECV_BUFFER_LEN];
+        let mut storage = match lease {
+            Some(lease) => PacketStorage::Pooled(lease),
+            None => PacketStorage::Heap(vec![0; UDP_RECV_BUFFER_LEN]),
+        };
+        let buffer = storage.bytes();
         let response = match advertise {
             Some(size) => {
                 let first = self
-                    .exchange(socket.as_ref(), query, Some(size), deadline, &mut buffer)
+                    .exchange(socket.as_ref(), query, Some(size), deadline, buffer)
                     .await?;
                 if rejects_edns(&first) {
-                    self.exchange(socket.as_ref(), query, None, deadline, &mut buffer)
+                    self.exchange(socket.as_ref(), query, None, deadline, buffer)
                         .await?
                 } else {
                     let mut answer = first;
@@ -231,12 +280,12 @@ impl DatagramBackend {
                 }
             }
             None => {
-                self.exchange(socket.as_ref(), query, None, deadline, &mut buffer)
+                self.exchange(socket.as_ref(), query, None, deadline, buffer)
                     .await?
             }
         };
         // Do not retain UDP resources throughout a potentially long TCP fallback.
-        drop(buffer);
+        drop(storage);
         drop(socket);
         if response.header.truncated {
             if self.provider.now() >= deadline {

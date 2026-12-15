@@ -14,6 +14,7 @@ struct MockSocket {
     sent: Mutex<Vec<Message>>,
     receive_buffers: Mutex<Vec<usize>>,
     send_buffers: Mutex<Vec<usize>>,
+    connects: AtomicUsize,
 }
 #[async_trait]
 impl DatagramSocket for Arc<MockSocket> {
@@ -53,6 +54,7 @@ impl DatagramProvider for Provider {
         _: SocketAddr,
         _: Duration,
     ) -> Result<Box<dyn DatagramSocket>> {
+        self.0.connects.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(self.0.clone()))
     }
 }
@@ -622,3 +624,5 @@ fn caller_owned_edns_is_forwarded_without_replacement() {
     assert_eq!(answer, reply);
     assert_eq!(*socket.sent.lock().unwrap(), [sent]);
 }
+
+mod materia_pool;
