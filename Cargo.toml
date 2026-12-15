@@ -17,8 +17,8 @@ keywords = ["cross-platform","rust","networking","dns","systems"]
 # Temporary exact revision until the shared runtime API is published.
 async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "026dd0ff34c9454ed79ed13929077bf907820528", version = "0.1.0" }
 transport-lattice = { git = "https://github.com/F000NKKK/transport-lattice", rev = "67ad7dce573b13a30f4b50007ed6904633ba5655", version = "0.1.0", default-features = false }
-tls-lattice = { git = "https://github.com/F000NKKK/tls-lattice", rev = "d9150616070d9153f33a65c927a3e8505853e2c3", version = "0.1.0", default-features = false }
-http-lattice = { git = "https://github.com/F000NKKK/http-lattice", rev = "0bdc9b8fcbe5d2675359d7b47b324e4bd7143bef", version = "0.1.0", default-features = false }
+tls-lattice = { git = "https://github.com/F000NKKK/tls-lattice", rev = "c3ad5c3ed48130bb28e7a34c98ed3955efb3a283", version = "0.1.0", default-features = false }
+http-lattice = { git = "https://github.com/F000NKKK/http-lattice", rev = "d4855dbacf3f352af586c904945c71cfb4c2ecbd", version = "0.1.0", default-features = false }
 dns-lattice-async = { path = "crates/dns-lattice-async", version = "1.2.0" }
 dns-lattice-core = { path = "crates/dns-lattice-core", version = "1.2.0" }
 

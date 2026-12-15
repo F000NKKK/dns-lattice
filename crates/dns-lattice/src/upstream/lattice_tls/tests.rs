@@ -1115,3 +1115,97 @@ fn native_doh_http2_preface_timeout_releases_its_connection_slot() {
 }
 
 mod handshake;
+
+#[cfg(feature = "lattice-http2")]
+#[test]
+fn native_doh_distinguishes_certificate_failure_from_transport_closure() {
+    for close_before_tls in [false, true] {
+        assert_native_doh_error_origin(close_before_tls);
+    }
+}
+
+#[cfg(feature = "lattice-http2")]
+fn assert_native_doh_error_origin(close_before_tls: bool) {
+    use crate::upstream::{HttpBackend, LatticeDohTransport};
+    use async_lattice::io::AsyncRead;
+    use http_lattice::http1::{Http1Client, TlsProvider};
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = runtime.handle();
+    let (server_config, _) = configs();
+    let (_, client_config) = configs();
+    let timeout = Duration::from_secs(5);
+    runtime
+        .block_on_until(Instant::now() + timeout, async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = async {
+                for _ in 0..3 {
+                    let (mut reader, writer) = listener.accept().await.unwrap().split();
+                    if close_before_tls {
+                        let mut bytes = Vec::with_capacity(4096);
+                        assert_ne!(reader.read_append(&mut bytes).await.unwrap(), 0);
+                        drop((reader, writer));
+                    } else {
+                        assert!(
+                            RustlsServer::new(Arc::clone(&server_config))
+                                .accept(reader, writer)
+                                .await
+                                .is_err()
+                        );
+                    }
+                }
+            };
+            let requester = async {
+                for (http2, pooled) in [(false, false), (false, true), (true, false)] {
+                    let tls = TlsProvider::new(
+                        provider.clone(),
+                        address,
+                        RustlsClient::new(
+                            Arc::clone(&client_config),
+                            "localhost".try_into().unwrap(),
+                        ),
+                    );
+                    let transport = if http2 {
+                        LatticeDohTransport::new_http2(
+                            tls,
+                            clock.clone(),
+                            "localhost",
+                            "/dns-query",
+                        )
+                    } else {
+                        let client = Http1Client::new(tls, clock.clone());
+                        let client = if pooled {
+                            client.with_pool(
+                                "localhost",
+                                NonZeroUsize::new(1).unwrap(),
+                                Duration::from_secs(30),
+                                Duration::from_secs(60),
+                            )
+                        } else {
+                            client
+                        };
+                        LatticeDohTransport::new(client, "localhost", "/dns-query")
+                    }
+                    .unwrap();
+                    let result = HttpBackend::new(Arc::new(transport), timeout)
+                        .resolve(&query())
+                        .await;
+                    let valid = if close_before_tls {
+                        matches!(result, Err(Error::Transport(_)))
+                    } else {
+                        matches!(result, Err(Error::Tls(_)))
+                    };
+                    assert!(
+                        valid,
+                        "http2={http2}, pool={pooled}, closure={close_before_tls}: {result:?}"
+                    );
+                }
+            };
+            async_lattice::join!(server, requester);
+        })
+        .unwrap();
+}

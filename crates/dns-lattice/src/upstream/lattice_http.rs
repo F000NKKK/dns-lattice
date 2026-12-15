@@ -69,6 +69,8 @@ where
 fn transport(error: io::Error) -> Error {
     if error.kind() == io::ErrorKind::TimedOut {
         Error::Timeout
+    } else if tls_lattice::platform::TlsProtocolError::is_io(&error) {
+        Error::Tls(error.to_string())
     } else {
         Error::Transport(error.to_string())
     }

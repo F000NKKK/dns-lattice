@@ -35,6 +35,13 @@ correct hostname and an independent trust root. This covers the legacy
 `dot_backend_returns_transport_when_peer_closes_before_tls` and
 `dot_backend_returns_tls_error_on_untrusted_certificate` assertions.
 
+Native DoH over HTTP/1.1 (direct and pooled) and HTTP/2 preserves the
+difference between an untrusted peer certificate and transport closure
+before authentication. The loopback fixture uses a same-host certificate
+and an independent trust root; the closure peer reads the first TLS write
+before closing. The TLS provider carries a typed cause through the HTTP
+layer without a backend dependency in the DNS classification logic.
+
 The application-supplied DoH transport boundary checks the original query
 deadline for both successful and failed exchanges. A late I/O error is a
 timeout; a timely TLS error keeps its category. The native runtime fixture
