@@ -62,6 +62,11 @@ uses an injected logical clock on the native scheduler: an already expired
 request starts no task, and the janitor closes the idle connection at its
 logical deadline without an explicit sweep. Other legacy virtual-time
 idle/lifetime cases remain separate.
+The pool observer regression also runs without the Tokio runtime: emitted
+callbacks can panic without losing the only admission permit or preventing
+connection reuse and replacement. It checks that callbacks run outside the
+pool lock.
+
 
 The native framed listeners give each complete read, resolution and write
 a separate caller-configured deadline. A DoT loopback fixture first fills

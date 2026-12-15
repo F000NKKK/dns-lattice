@@ -42,7 +42,7 @@ pub trait ObservabilitySink: Send + Sync {
     /// `PoolConfig::observability_sink`.
     /// The method is called from the backend's own tasks, or from the task of
     /// a query, without any pool lock held; a panic is ignored. It must not
-    /// block, because it runs on the Tokio runtime.
+    /// block, because it runs on the caller's or backend's executor.
     fn record_upstream_pool(&self, _event: &PoolEvent) {}
 }
 

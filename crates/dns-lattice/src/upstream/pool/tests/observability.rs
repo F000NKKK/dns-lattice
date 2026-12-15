@@ -172,31 +172,6 @@ async fn the_sink_is_called_outside_the_state_lock() {
     assert!(checked.iter().all(|free| *free), "{checked:?}");
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_panicking_sink_changes_nothing() {
-    let fake = Fake::new();
-    let recorder = Recorder::panicking();
-    let sink: Arc<dyn ObservabilitySink> = recorder.clone();
-    let pool = pool_with(config(1, 8).observability_sink(sink), &fake);
-    let lease = pool.acquire(deadline()).await.unwrap();
-    lease.complete();
-    pool.record_retry();
-    let again = pool.acquire(deadline()).await.unwrap();
-    again.mark_dead();
-    drop(again);
-    // Every event still reached the sink, and the pool kept working.
-    assert_eq!(recorder.opened(), 1);
-    assert_eq!(recorder.retried(), 1);
-    assert_eq!(recorder.closed(), vec![PoolCloseReason::Error]);
-    let stats = pool.stats();
-    assert_eq!(stats.connections_opened(), 1);
-    assert_eq!(stats.closed_error(), 1);
-    assert_eq!(stats.in_flight(), 0);
-    pool.acquire(deadline()).await.unwrap().complete();
-    assert_eq!(recorder.opened(), 2);
-    assert_eq!(permits(&pool), 8);
-}
-
 #[test]
 fn the_config_debug_hides_the_sink_and_clones_share_it() {
     let recorder = Recorder::new();

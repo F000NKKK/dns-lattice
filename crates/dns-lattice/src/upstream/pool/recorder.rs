@@ -20,9 +20,9 @@ impl Recorder {
 
     /// A recorder whose callback panics after recording.
     pub(crate) fn panicking() -> Arc<Self> {
-        let recorder = Recorder::default();
+        let recorder = Self::new();
         recorder.panics.store(true, Ordering::SeqCst);
-        Arc::new(recorder)
+        recorder
     }
 
     /// Runs `check` inside every callback and keeps its results.

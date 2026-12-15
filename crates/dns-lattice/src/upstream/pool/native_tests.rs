@@ -243,3 +243,61 @@ fn pool_respects_explicit_runtime_clock_and_scheduler() {
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);
 }
+
+#[test]
+fn native_pool_contains_observer_panics_and_reuses_admission() {
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(runtime.handle());
+    let connector = Arc::new(GatedConnector {
+        attempts: AtomicUsize::new(0),
+        gate: Mutex::new(None),
+        closed: Mutex::new(None),
+    });
+    let recorder = recorder::Recorder::panicking();
+    let pool = RuntimePool::with_runtime(
+        PoolConfig::new()
+            .max_connections(1)
+            .max_in_flight(1)
+            .observability_sink(recorder.clone()),
+        Arc::clone(&connector),
+        Duration::from_secs(5),
+        "tcp",
+        "192.0.2.1:53",
+        Arc::clone(&clock),
+    );
+    let weak = Arc::downgrade(&pool.shared);
+    recorder.check_with(move || {
+        weak.upgrade()
+            .is_none_or(|shared| shared.state.try_lock().is_ok())
+    });
+
+    crate::test_runtime::drive(&mut runtime, async {
+        let deadline = clock.now() + Duration::from_secs(3);
+        let first = pool.acquire(deadline).await.unwrap();
+        assert_eq!(**first.conn(), 1);
+        first.complete();
+        pool.record_retry();
+        let same = pool.acquire(deadline).await.unwrap();
+        assert!(same.is_reused());
+        same.mark_dead();
+        drop(same);
+        assert_eq!(recorder.opened(), 1);
+        assert_eq!(recorder.retried(), 1);
+        assert_eq!(
+            recorder.closed(),
+            vec![crate::observability::PoolCloseReason::Error]
+        );
+        assert_eq!(pool.stats().closed_error(), 1);
+        assert_eq!(pool.stats().in_flight(), 0);
+
+        let next = pool.acquire(deadline).await.unwrap();
+        assert_eq!(**next.conn(), 2);
+        next.complete();
+        assert_eq!(recorder.opened(), 2);
+        assert_eq!(recorder.checked(), [true; 4]);
+        assert_eq!(pool.shared.admission.available_permits(), 1);
+    });
+    drop(pool);
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}

@@ -86,7 +86,7 @@ pub use policy::{PoolConfig, PoolStats};
 
 #[cfg(test)]
 mod native_tests;
-#[cfg(all(test, feature = "tokio-runtime"))]
+#[cfg(test)]
 pub(crate) mod recorder;
 #[cfg(all(test, feature = "tokio-runtime"))]
 mod tests;
