@@ -838,6 +838,7 @@ docs.rs (версия 0.26.3).
 | `ServerBuilder::bind` → `Server::serve` / `serve_until` | Привязать все listeners и обслуживать до drop или до завершения future остановки |
 | `UpstreamBackend` | Async-трейт, который реализует каждый исходящий транспорт |
 | `Message::decode` / `encode` | DNS wire format |
+| `Message::encode_into_slice` (ещё не выпущен) | Кодирование непосредственно в инициализированную память вызывающего кода |
 
 ### Крейты воркспейса
 

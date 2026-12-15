@@ -79,3 +79,13 @@ impl WireWrite for SliceWriter<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+pub(crate) fn write_u16(buf: &mut Vec<u8>, value: u16) {
+    buf.extend_from_slice(&value.to_be_bytes());
+}
+
+#[cfg(test)]
+pub(crate) fn write_u32(buf: &mut Vec<u8>, value: u32) {
+    buf.extend_from_slice(&value.to_be_bytes());
+}

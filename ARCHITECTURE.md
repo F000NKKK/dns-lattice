@@ -216,6 +216,13 @@ executor-neutral `DatagramProvider` and `DatagramSocket` interfaces. The
 application supplies connected socket I/O, a cancellation-safe timer and a
 stream fallback. A single deadline covers setup, DNS matching, optional EDNS
 retry and the fallback; expiry drops the outstanding operation.
+The UDP exchange encodes directly into one initialized byte region, sends
+only the written range, then receives and retries EDNS using that region.
+`Message::encode_into_slice` shares the existing wire encoder, with bounded
+writes and no staging allocation. Wrong questions are rejected against
+borrowed wire labels before owned decoding. Storage still uses a per-query
+`Vec`; Materia pool leasing and borrowed response decoding remain work in
+progress, so this is not an end-to-end zero-copy claim.
 Shared executor contracts, timers, task ownership and semaphores come from
 `async-lattice`; DNS Lattice re-exports the same types.
 Cache flight completion, connection establishment and stream closure also

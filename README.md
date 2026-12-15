@@ -837,6 +837,7 @@ Canonical public paths are:
 | `ServerBuilder::bind` → `Server::serve` / `serve_until` | Bind every listener, then serve until dropped or until a shutdown future resolves |
 | `UpstreamBackend` | The async trait every outbound transport implements |
 | `Message::decode` / `encode` | DNS wire format |
+| `Message::encode_into_slice` (unreleased) | Encode directly into caller-owned initialized storage |
 
 ### Workspace Crates
 

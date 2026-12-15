@@ -32,6 +32,11 @@ operating-system dependency.
 
 - ✅ **`message`**: a hand-rolled DNS message model (`Header`, `Question`,
   `ResourceRecord`, `Message`) with wire encode/decode.
+  Unreleased `main` adds `Message::encode_into_slice(&mut [u8])`, which
+  writes directly into initialized caller-owned storage, returning its
+  written length without allocating a wire buffer. An undersized slice
+  returns `Error::MessageTooLong`; on error discard the written prefix.
+  The existing `Vec` encoder shares the same wire implementation.
 - ✅ **`record`**: DNS record types and resource-data (`RecordType`, `Class`,
   `RData`). DNSSEC-specific record types currently remain raw unknown records.
   The published release does not perform DNSSEC validation; unreleased `main`

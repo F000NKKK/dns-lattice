@@ -788,14 +788,7 @@ pub(crate) fn read_u32(buf: &[u8], pos: &mut usize) -> Result<u32> {
 }
 
 #[cfg(test)]
-pub(crate) fn write_u16(buf: &mut Vec<u8>, value: u16) {
-    buf.extend_from_slice(&value.to_be_bytes());
-}
-
-#[cfg(test)]
-pub(crate) fn write_u32(buf: &mut Vec<u8>, value: u32) {
-    buf.extend_from_slice(&value.to_be_bytes());
-}
+pub(crate) use crate::wire_writer::{write_u16, write_u32};
 
 #[cfg(test)]
 mod tests;
