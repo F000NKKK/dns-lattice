@@ -35,6 +35,13 @@ correct hostname and an independent trust root. This covers the legacy
 `dot_backend_returns_transport_when_peer_closes_before_tls` and
 `dot_backend_returns_tls_error_on_untrusted_certificate` assertions.
 
+The native sequential DoT client also has a loopback test for each of
+cancellation and connection-deadline expiry during authentication. The
+peer reads the ClientHello but leaves its writer open and sends nothing.
+Both tests require client-initiated EOF and a fresh authenticated request
+through the same one-slot pool. The deadline fixture advances only the
+injected clock, and the cancellation fixture expires no timer.
+
 Native DoH over HTTP/1.1 (direct and pooled) and HTTP/2 preserves the
 difference between an untrusted peer certificate and transport closure
 before authentication. The loopback fixture uses a same-host certificate
