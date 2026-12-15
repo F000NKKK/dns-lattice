@@ -37,20 +37,28 @@ impl RequestHandler {
         timeout: Duration,
     ) -> Result<bool> {
         let deadline = clock.now().checked_add(timeout).ok_or(Error::Timeout)?;
+        if timeout.is_zero() {
+            return Err(Error::Timeout);
+        }
         match timeout_at(clock, deadline, async {
             let Some((send, receive)) = connection.accept_bi(deadline).await.map_err(io_error)?
             else {
                 return Ok(false);
             };
-            let stream = send.id();
-            let valid = stream == receive.id()
-                && stream.initiator() == EndpointRole::Client
-                && stream.direction() == Direction::Bidirectional;
             let mut active = Active {
                 send: Some(send),
                 receive: Some(receive),
                 code: REQUEST_CANCELLED,
             };
+            // A provider can return the halves in the same poll that runs
+            // out the deadline. Cancel them before reading a DNS message.
+            if clock.now() >= deadline {
+                return Err(Error::Timeout);
+            }
+            let stream = active.send.as_ref().unwrap().id();
+            let valid = stream == active.receive.as_ref().unwrap().id()
+                && stream.initiator() == EndpointRole::Client
+                && stream.direction() == Direction::Bidirectional;
             if !valid {
                 active.code = INTERNAL_ERROR;
                 let _ = connection.close(INTERNAL_ERROR);

@@ -59,6 +59,7 @@ struct Log {
     reset: Vec<(u64, u64)>,
     stop: Vec<(u64, u64)>,
     close: Vec<u64>,
+    reads: usize,
 }
 
 type Journal = Arc<Mutex<Log>>;
@@ -114,6 +115,7 @@ impl SendStream for WriteHalf {
 
 impl AsyncRead for ReadHalf {
     async fn read_append(&mut self, dest: &mut Vec<u8>) -> io::Result<usize> {
+        self.journal.lock().unwrap().reads += 1;
         let n = (dest.capacity() - dest.len()).min(1).min(self.bytes.len());
         if n == 0 && !self.fin {
             return pending().await;
@@ -142,6 +144,7 @@ struct TestConnection {
     streams: Mutex<VecDeque<(Vec<u8>, bool)>>,
     ids: AtomicUsize,
     journal: Journal,
+    expire_at_accept: Option<Arc<TestClock>>,
 }
 
 impl TestConnection {
@@ -150,6 +153,7 @@ impl TestConnection {
             streams: Mutex::new(streams.into_iter().collect()),
             ids: AtomicUsize::new(0),
             journal: Journal::default(),
+            expire_at_accept: None,
         }
     }
 }
@@ -164,8 +168,11 @@ impl Connection for TestConnection {
 
     async fn accept_bi(
         &self,
-        _: Instant,
+        deadline: Instant,
     ) -> io::Result<Option<Bidirectional<WriteHalf, ReadHalf>>> {
+        if let Some(clock) = &self.expire_at_accept {
+            *clock.0.lock().unwrap() = deadline;
+        }
         let Some((bytes, fin)) = self.streams.lock().unwrap().pop_front() else {
             return Ok(None);
         };
@@ -301,6 +308,45 @@ fn two_fragmented_exchanges_reuse_connection_and_close_neither_stream_early() {
         assert_eq!(reply.questions, request.questions);
     }
     assert!(log.close.is_empty() && log.reset.is_empty() && log.stop.is_empty());
+}
+
+#[test]
+fn deadline_reached_during_accept_does_not_read_the_query() {
+    let (handler, calls) = handler();
+    let request = query("late.example");
+    let ready = encode_frame_with_id(&request, 0).unwrap();
+    let mut conn = TestConnection::new([(ready, true)]);
+    let clock = Arc::new(TestClock::new());
+    conn.expire_at_accept = Some(Arc::clone(&clock));
+    assert_eq!(
+        handler
+            .serve_lattice_doq_exchange(&conn, clock.as_ref(), BUDGET)
+            .now_or_never(),
+        Some(Err(Error::Timeout)),
+    );
+    let log = conn.journal.lock().unwrap();
+    assert_eq!(conn.ids.load(Ordering::SeqCst), 1);
+    assert_eq!(log.reads, 0);
+    assert_eq!(log.reset, [(0, 3)]);
+    assert_eq!(log.stop, [(0, 3)]);
+    assert!(log.close.is_empty() && log.sent.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn zero_budget_does_not_accept_a_waiting_stream() {
+    let (handler, calls) = handler();
+    let ready = encode_frame_with_id(&query("ready.example"), 0).unwrap();
+    let conn = TestConnection::new([(ready, true)]);
+    assert_eq!(
+        handler
+            .serve_lattice_doq_exchange(&conn, &TestClock::new(), Duration::ZERO)
+            .now_or_never(),
+        Some(Err(Error::Timeout)),
+    );
+    assert_eq!(conn.ids.load(Ordering::SeqCst), 0);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(serve(&handler, &conn), Ok(true));
 }
 
 #[test]
