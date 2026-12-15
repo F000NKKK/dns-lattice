@@ -179,6 +179,13 @@ separate sockets over loopback, closes the selected peer after it reads a
 query, and verifies that the one allowed retry reaches a third socket
 rather than the other still-open one. The caller gets its original message
 ID and the pool releases the final in-flight slot.
+The native test
+`native_tcp_ignores_an_unknown_response_id_until_the_original_query_times_out`
+replaces `an_answer_with_an_unknown_id_is_dropped_and_the_query_times_out`.
+Over one loopback TCP connection a later valid response fences processing
+of the preceding unsolicited frame. The unanswered query stays pending
+until its original deadline; a subsequent query succeeds on the same
+socket without a retry.
 Other legacy virtual-time tests remain for their exact clock and pool assertions.
 
 Resolver tests for routing observations, Fake IP, cache identity, TTL and

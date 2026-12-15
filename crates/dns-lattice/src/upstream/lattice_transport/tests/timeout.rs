@@ -212,3 +212,98 @@ fn native_tcp_connect_deadline_drops_the_attempt_and_releases_admission() {
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);
 }
+
+#[test]
+fn native_tcp_ignores_an_unknown_response_id_until_the_original_query_times_out() {
+    let mut runtime = Runtime::new().unwrap();
+    let handle = runtime.handle();
+    let provider = NativeProvider::new(handle.reactor().clone());
+    let clock = Arc::new(crate::test_runtime::ManualExecutor::new(handle));
+    let read_timeout = Duration::from_secs(2);
+
+    crate::test_runtime::drive(&mut runtime, async {
+        let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let backend = TransportTcpBackend::new(
+            TcpBackendConfig {
+                server: listener.local_addr().unwrap(),
+                connect_timeout: Duration::from_secs(5),
+                read_timeout,
+            },
+            PoolConfig::new().max_connections(1).max_in_flight(2),
+            provider,
+            Arc::clone(&clock),
+        )
+        .unwrap();
+        let unanswered = query(17, "unanswered.example");
+        let probe = query(18, "probe.example");
+        let next = query(19, "after-timeout.example");
+        let (seen, first_received) = oneshot::channel();
+        let (done, wait) = oneshot::channel();
+
+        let server = async {
+            let (mut reader, mut writer) = listener.accept().await.unwrap().split();
+            let mut buffer = Vec::new();
+            let mut stray = read_message(&mut reader, &mut buffer).await;
+            assert_eq!(stray.questions, unanswered.questions);
+            seen.send(()).unwrap();
+            let mut probe_reply = read_message(&mut reader, &mut buffer).await;
+            assert_eq!(probe_reply.questions, probe.questions);
+
+            stray.header.id = stray.header.id.wrapping_add(1);
+            if stray.header.id == probe_reply.header.id {
+                stray.header.id = stray.header.id.wrapping_add(1);
+            }
+            // TCP ordering makes completion of the probe a deterministic
+            // witness that the preceding unmatched frame was processed.
+            for reply in [&mut stray, &mut probe_reply] {
+                reply.header.qr = true;
+                write_all(&mut writer, &encode_frame(reply).unwrap())
+                    .await
+                    .unwrap();
+            }
+            let mut followup = read_message(&mut reader, &mut buffer).await;
+            assert_eq!(followup.questions, next.questions);
+            followup.header.qr = true;
+            write_all(&mut writer, &encode_frame(&followup).unwrap())
+                .await
+                .unwrap();
+            wait.await.unwrap();
+        };
+        let client = async {
+            let started = clock.now();
+            async_lattice::join!(
+                async {
+                    assert_eq!(
+                        backend.resolve(&unanswered).await.unwrap_err(),
+                        Error::Timeout
+                    );
+                    assert_eq!(clock.now() - started, read_timeout);
+                },
+                async {
+                    first_received.await.unwrap();
+                    let mut expected = probe.clone();
+                    expected.header.qr = true;
+                    assert_eq!(backend.resolve(&probe).await.unwrap(), expected);
+                    let stats = backend.pool_stats();
+                    assert_eq!(stats.unsolicited(), 1);
+                    assert_eq!(stats.in_flight(), 1, "the first query is still pending");
+                    clock.advance(read_timeout);
+                }
+            );
+            let mut expected = next.clone();
+            expected.header.qr = true;
+            assert_eq!(backend.resolve(&next).await.unwrap(), expected);
+            let stats = backend.pool_stats();
+            assert_eq!(stats.connections_opened(), 1);
+            assert_eq!(stats.connections_open(), 1);
+            assert_eq!(stats.retries(), 0);
+            assert_eq!(stats.in_flight(), 0);
+            done.send(()).unwrap();
+        };
+        async_lattice::join!(server, client);
+    });
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}

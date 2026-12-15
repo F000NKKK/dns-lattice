@@ -3,23 +3,6 @@ use super::*;
 // ---- validation -----------------------------------------------------------
 
 #[tokio::test(start_paused = true)]
-async fn an_answer_with_an_unknown_id_is_dropped_and_the_query_times_out() {
-    let wrong_id = script(|_, mut s| async move {
-        while let Some(q) = read_query(&mut s).await {
-            let mut answer = answer_to(&q);
-            answer.header.id = q.header.id.wrapping_add(1);
-            write_message(&mut s, &answer).await;
-        }
-    });
-    let h = harness(PoolConfig::new(), wrong_id);
-    let err = h.ask("a.example").await.unwrap_err();
-    assert_eq!(err, Error::Timeout);
-    let stats = h.stats();
-    assert_eq!(stats.unsolicited(), 1);
-    assert_eq!(stats.connections_open(), 1, "one stray frame is tolerated");
-}
-
-#[tokio::test(start_paused = true)]
 async fn an_undecodable_answer_fails_only_its_query_with_a_transport_error_and_closes() {
     // The server echoes the wire id it received, with a body too short
     // to be a DNS message (a 5-byte frame).
