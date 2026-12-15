@@ -1,0 +1,20 @@
+name: Architecture
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  architecture:
+    name: architecture (declared crate graph)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - name: Check declared crate architecture
+        run: |
+          python3 scripts/check_architecture.py --self-test
+          python3 scripts/check_architecture.py
