@@ -165,6 +165,13 @@ and an injected clock: each unanswered query ends at its original read
 deadline, a successful answer resets the timeout streak, and only the
 third consecutive timeout closes the working connection. The next query
 uses a new connection without replaying any timed-out request.
+The native test
+`native_tcp_connect_deadline_drops_the_attempt_and_releases_admission`
+replaces `a_connect_that_never_completes_times_out_at_the_deadline`.
+A controlled first attempt stalls on the native scheduler until the injected
+connect deadline. The test verifies cancellation by observing the attempt's
+drop, then checks that the only admission slot can complete a fresh DNS
+query over TCP loopback without replaying the timed-out query.
 Other legacy virtual-time tests remain for their exact clock and pool assertions.
 
 Resolver tests for routing observations, Fake IP, cache identity, TTL and

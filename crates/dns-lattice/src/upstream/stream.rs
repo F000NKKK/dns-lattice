@@ -67,7 +67,7 @@ use std::time::Duration;
 
 use crate::executor::TokioSpawner;
 #[cfg(test)]
-use crate::executor::legacy_timer::{Instant, LegacyClock};
+use crate::executor::legacy_timer::LegacyClock;
 #[cfg(test)]
 use dns_lattice_core::Error;
 use dns_lattice_core::Result;

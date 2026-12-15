@@ -1,28 +1,5 @@
 use super::*;
 
-#[tokio::test(start_paused = true)]
-async fn a_connect_that_never_completes_times_out_at_the_deadline() {
-    struct Hang;
-    impl StreamOpen for Hang {
-        type Stream = DuplexStream;
-        async fn open(&self) -> Result<DuplexStream> {
-            std::future::pending().await
-        }
-    }
-    let pool = StreamPool::new(
-        PoolConfig::new(),
-        Hang,
-        READ_TIMEOUT,
-        Duration::from_secs(5),
-        "tcp",
-        "192.0.2.1:53",
-    );
-    let started = Instant::now();
-    let err = pool.query(&query_for("a.example")).await.unwrap_err();
-    assert_eq!(err, Error::Timeout);
-    assert_eq!(started.elapsed(), Duration::from_secs(5));
-}
-
 // ---- validation -----------------------------------------------------------
 
 #[tokio::test(start_paused = true)]
