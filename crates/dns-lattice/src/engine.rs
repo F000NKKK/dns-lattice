@@ -5223,7 +5223,6 @@ mod tests {
         pin::Pin,
         task::Poll,
     };
-    use tokio::sync::Semaphore;
 
     // Hold all unavailable permits, and keep consumed ones until a test
     // releases them. This models one-shot backend completions on Async Lattice.
@@ -6345,7 +6344,7 @@ mod tests {
     struct ScriptedBackend {
         script: Mutex<VecDeque<Result<Message>>>,
         calls: Arc<AtomicUsize>,
-        gate: Arc<Semaphore>,
+        gate: Arc<ResponseGate>,
         in_flight: Arc<AtomicUsize>,
     }
 
@@ -6354,11 +6353,7 @@ mod tests {
         async fn resolve(&self, query: &Message) -> Result<Message> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let _running = InFlightGuard::enter(&self.in_flight);
-            self.gate
-                .acquire()
-                .await
-                .expect("gate is never closed")
-                .forget();
+            self.gate.consume().await;
             let next = self.script.lock().expect("poisoned").pop_front();
             next.unwrap_or_else(|| Ok(a_answer("example.com", 100)))
                 .map(|mut answer| {
@@ -6371,7 +6366,7 @@ mod tests {
     struct Prefetching {
         resolver: Resolver,
         calls: Arc<AtomicUsize>,
-        gate: Arc<Semaphore>,
+        gate: Arc<ResponseGate>,
         in_flight: Arc<AtomicUsize>,
         clock: FakeClock,
         log: Arc<EventLog>,
@@ -6379,9 +6374,13 @@ mod tests {
 
     /// A resolver on a fake clock whose single backend plays `script`; the
     /// gate starts with one permit, for the first query.
-    fn prefetching(config: CacheConfig, script: Vec<Result<Message>>) -> Prefetching {
+    fn prefetching(
+        executor: &(impl BackgroundExecutor + Clone + 'static),
+        config: CacheConfig,
+        script: Vec<Result<Message>>,
+    ) -> Prefetching {
         let calls = Arc::new(AtomicUsize::new(0));
-        let gate = Arc::new(Semaphore::new(1));
+        let gate = Arc::new(ResponseGate::new(1));
         let in_flight = Arc::new(AtomicUsize::new(0));
         let clock = FakeClock::new();
         let log = Arc::new(EventLog::default());
@@ -6390,8 +6389,7 @@ mod tests {
                 .default_group(UpstreamGroupId::new("g"))
                 .build(),
         )
-        // These legacy timing scenarios explicitly opt into Tokio’s test clock.
-        .executor(crate::executor::tests_support::legacy_tokio_executor())
+        .executor(Arc::new(executor.clone()))
         .clock(clock.clone())
         .cache(config)
         .observability_sink(log.clone())
@@ -6415,12 +6413,18 @@ mod tests {
         }
     }
 
-    /// Lets every spawned task run until it parks again (single thread, no
-    /// timers, so a fixed number of yields is deterministic).
+    /// Gives the native scheduler a turn to poll the ready fixture tasks.
     async fn settle() {
-        for _ in 0..16 {
-            tokio::task::yield_now().await;
-        }
+        let mut yielded = false;
+        poll_fn(|cx| {
+            if std::mem::replace(&mut yielded, true) {
+                Poll::Ready(())
+            } else {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        })
+        .await;
     }
 
     fn secs(seconds: u64) -> Duration {
@@ -6441,212 +6445,235 @@ mod tests {
             .count()
     }
 
-    #[tokio::test]
-    async fn a_popular_entry_is_refreshed_once_before_it_expires() {
-        let p = prefetching(CacheConfig::new().prefetch(Some(Prefetch::new())), vec![]);
-        let query = query_for("example.com");
-        p.resolver.resolve(&query).await.unwrap(); // stored at t=0, ttl 100
-        p.clock.advance(secs(50));
-        p.resolver.resolve(&query).await.unwrap(); // hit 1, outside the window
-        settle().await;
-        assert_eq!(p.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(p.resolver.cache_stats().refreshes(), 0);
+    #[test]
+    fn a_popular_entry_is_refreshed_once_before_it_expires() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                CacheConfig::new().prefetch(Some(Prefetch::new())),
+                vec![],
+            );
+            let query = query_for("example.com");
+            p.resolver.resolve(&query).await.unwrap(); // stored at t=0, ttl 100
+            p.clock.advance(secs(50));
+            p.resolver.resolve(&query).await.unwrap(); // hit 1, outside the window
+            settle().await;
+            assert_eq!(p.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(p.resolver.cache_stats().refreshes(), 0);
 
-        p.clock.advance(secs(41)); // t=91: 9 s of 100 s remain
-        p.gate.add_permits(1);
-        let answer = p.resolver.resolve(&query).await.unwrap(); // hit 2
-        assert_eq!(answer.answers[0].ttl, 9, "the hit is served from the cache");
-        settle().await;
+            p.clock.advance(secs(41)); // t=91: 9 s of 100 s remain
+            p.gate.add_permits(1);
+            let answer = p.resolver.resolve(&query).await.unwrap(); // hit 2
+            assert_eq!(answer.answers[0].ttl, 9, "the hit is served from the cache");
+            settle().await;
 
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2, "one refresh");
-        let stats = p.resolver.cache_stats();
-        assert_eq!(stats.refreshes(), 1);
-        assert_eq!((stats.hits(), stats.misses(), stats.inserts()), (2, 1, 2));
-        let events = cache_events(&p);
-        let [
-            CacheEvent::RefreshStarted {
-                correlation_id: started,
-                group,
-            },
-            CacheEvent::RefreshCompleted {
-                correlation_id: completed,
-                refreshed: true,
-                ..
-            },
-        ] = events.as_slice()
-        else {
-            panic!("unexpected cache events: {events:?}");
-        };
-        assert_eq!(started, completed);
-        assert_eq!(group, &UpstreamGroupId::new("g"));
-        assert_eq!(upstream_attempts(&p), 1, "a refresh emits no ObserveEvent");
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2, "one refresh");
+            let stats = p.resolver.cache_stats();
+            assert_eq!(stats.refreshes(), 1);
+            assert_eq!((stats.hits(), stats.misses(), stats.inserts()), (2, 1, 2));
+            let events = cache_events(&p);
+            let [
+                CacheEvent::RefreshStarted {
+                    correlation_id: started,
+                    group,
+                },
+                CacheEvent::RefreshCompleted {
+                    correlation_id: completed,
+                    refreshed: true,
+                    ..
+                },
+            ] = events.as_slice()
+            else {
+                panic!("unexpected cache events: {events:?}");
+            };
+            assert_eq!(started, completed);
+            assert_eq!(group, &UpstreamGroupId::new("g"));
+            assert_eq!(upstream_attempts(&p), 1, "a refresh emits no ObserveEvent");
 
-        // The old entry would be gone at t=100; the refreshed one lives on.
-        p.clock.advance(secs(9));
-        let answer = p.resolver.resolve(&query).await.unwrap();
-        assert_eq!(answer.answers[0].ttl, 91);
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
-        assert_eq!(p.resolver.cache_stats().refreshes(), 1);
+            // The old entry would be gone at t=100; the refreshed one lives on.
+            p.clock.advance(secs(9));
+            let answer = p.resolver.resolve(&query).await.unwrap();
+            assert_eq!(answer.answers[0].ttl, 91);
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+            assert_eq!(p.resolver.cache_stats().refreshes(), 1);
+        });
     }
 
-    #[tokio::test]
-    async fn prefetch_is_off_by_default() {
-        let p = prefetching(CacheConfig::new(), vec![]);
-        let query = query_for("example.com");
-        p.resolver.resolve(&query).await.unwrap();
-        p.clock.advance(secs(95));
-        for _ in 0..4 {
+    #[test]
+    fn prefetch_is_off_by_default() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(&executor, CacheConfig::new(), vec![]);
+            let query = query_for("example.com");
             p.resolver.resolve(&query).await.unwrap();
-        }
-        settle().await;
-        assert_eq!(p.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(p.resolver.cache_stats().refreshes(), 0);
-        assert!(cache_events(&p).is_empty());
+            p.clock.advance(secs(95));
+            for _ in 0..4 {
+                p.resolver.resolve(&query).await.unwrap();
+            }
+            settle().await;
+            assert_eq!(p.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(p.resolver.cache_stats().refreshes(), 0);
+            assert!(cache_events(&p).is_empty());
+        });
     }
 
-    #[tokio::test]
-    async fn min_hits_gates_the_refresh() {
-        let p = prefetching(
-            CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(5))),
-            vec![],
-        );
-        let query = query_for("example.com");
-        p.resolver.resolve(&query).await.unwrap();
-        p.clock.advance(secs(91));
-        for _ in 0..4 {
-            p.resolver.resolve(&query).await.unwrap(); // hits 1..=4
-        }
-        settle().await;
-        assert_eq!(p.calls.load(Ordering::SeqCst), 1, "too few hits");
+    #[test]
+    fn min_hits_gates_the_refresh() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(5))),
+                vec![],
+            );
+            let query = query_for("example.com");
+            p.resolver.resolve(&query).await.unwrap();
+            p.clock.advance(secs(91));
+            for _ in 0..4 {
+                p.resolver.resolve(&query).await.unwrap(); // hits 1..=4
+            }
+            settle().await;
+            assert_eq!(p.calls.load(Ordering::SeqCst), 1, "too few hits");
 
-        p.gate.add_permits(1);
-        p.resolver.resolve(&query).await.unwrap(); // hit 5
-        settle().await;
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
-        assert_eq!(p.resolver.cache_stats().refreshes(), 1);
+            p.gate.add_permits(1);
+            p.resolver.resolve(&query).await.unwrap(); // hit 5
+            settle().await;
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+            assert_eq!(p.resolver.cache_stats().refreshes(), 1);
+        });
     }
 
-    #[tokio::test]
-    async fn threshold_percent_sets_the_window() {
-        let p = prefetching(
-            CacheConfig::new().prefetch(Some(Prefetch::new().threshold_percent(50).min_hits(1))),
-            vec![],
-        );
-        let query = query_for("example.com");
-        p.resolver.resolve(&query).await.unwrap();
-        p.clock.advance(secs(49)); // 51 s remain: more than half
-        p.resolver.resolve(&query).await.unwrap();
-        settle().await;
-        assert_eq!(p.calls.load(Ordering::SeqCst), 1);
+    #[test]
+    fn threshold_percent_sets_the_window() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                CacheConfig::new()
+                    .prefetch(Some(Prefetch::new().threshold_percent(50).min_hits(1))),
+                vec![],
+            );
+            let query = query_for("example.com");
+            p.resolver.resolve(&query).await.unwrap();
+            p.clock.advance(secs(49)); // 51 s remain: more than half
+            p.resolver.resolve(&query).await.unwrap();
+            settle().await;
+            assert_eq!(p.calls.load(Ordering::SeqCst), 1);
 
-        p.clock.advance(secs(1)); // exactly half remains
-        p.gate.add_permits(1);
-        p.resolver.resolve(&query).await.unwrap();
-        settle().await;
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+            p.clock.advance(secs(1)); // exactly half remains
+            p.gate.add_permits(1);
+            p.resolver.resolve(&query).await.unwrap();
+            settle().await;
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+        });
     }
 
-    #[tokio::test]
-    async fn concurrent_hits_start_a_single_refresh() {
-        let p = prefetching(
-            CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(1))),
-            vec![],
-        );
-        let query = query_for("example.com");
-        p.resolver.resolve(&query).await.unwrap();
-        p.clock.advance(secs(95));
-        // The refresh blocks in the backend: no permit yet.
-        for id in 0..6 {
-            p.resolver
-                .resolve(&query_with_id("example.com", id))
-                .await
-                .unwrap();
-        }
-        settle().await;
-        assert_eq!(
-            p.calls.load(Ordering::SeqCst),
-            2,
-            "initial query + one refresh"
-        );
-        assert_eq!(p.in_flight.load(Ordering::SeqCst), 1);
-        assert_eq!(p.resolver.cache_stats().refreshes(), 1);
-        assert_eq!(cache_events(&p).len(), 1, "started, not completed");
+    #[test]
+    fn concurrent_hits_start_a_single_refresh() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(1))),
+                vec![],
+            );
+            let query = query_for("example.com");
+            p.resolver.resolve(&query).await.unwrap();
+            p.clock.advance(secs(95));
+            // The refresh blocks in the backend: no permit yet.
+            for id in 0..6 {
+                p.resolver
+                    .resolve(&query_with_id("example.com", id))
+                    .await
+                    .unwrap();
+            }
+            settle().await;
+            assert_eq!(
+                p.calls.load(Ordering::SeqCst),
+                2,
+                "initial query + one refresh"
+            );
+            assert_eq!(p.in_flight.load(Ordering::SeqCst), 1);
+            assert_eq!(p.resolver.cache_stats().refreshes(), 1);
+            assert_eq!(cache_events(&p).len(), 1, "started, not completed");
 
-        p.gate.add_permits(1);
-        settle().await;
-        assert_eq!(p.in_flight.load(Ordering::SeqCst), 0);
-        assert_eq!(cache_events(&p).len(), 2);
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+            p.gate.add_permits(1);
+            settle().await;
+            assert_eq!(p.in_flight.load(Ordering::SeqCst), 0);
+            assert_eq!(cache_events(&p).len(), 2);
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+        });
     }
 
-    #[tokio::test]
-    async fn a_query_arriving_during_a_refresh_joins_it() {
-        let p = prefetching(
-            CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(1))),
-            vec![],
-        );
-        let query = query_for("example.com");
-        p.resolver.resolve(&query).await.unwrap();
-        p.clock.advance(secs(95));
-        p.resolver.resolve(&query).await.unwrap(); // starts the refresh
-        settle().await;
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+    #[test]
+    fn a_query_arriving_during_a_refresh_joins_it() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(1))),
+                vec![],
+            );
+            let query = query_for("example.com");
+            p.resolver.resolve(&query).await.unwrap();
+            p.clock.advance(secs(95));
+            p.resolver.resolve(&query).await.unwrap(); // starts the refresh
+            settle().await;
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
 
-        // The old entry has expired; the refresh is still running.
-        p.clock.advance(secs(5));
-        let joined = query_with_id("example.com", 77);
-        let mut future = Box::pin(p.resolver.resolve(&joined));
-        tokio::select! {
-            biased;
-            _ = future.as_mut() => panic!("must wait for the refresh"),
-            () = tokio::task::yield_now() => {}
-        }
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2, "no second upstream call");
-        assert_eq!(p.resolver.cache_stats().coalesced(), 1);
+            // The old entry has expired; the refresh is still running.
+            p.clock.advance(secs(5));
+            let joined = query_with_id("example.com", 77);
+            let mut future = Box::pin(p.resolver.resolve(&joined));
+            assert!(
+                poll_once(future.as_mut()).await.is_pending(),
+                "must wait for the refresh"
+            );
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2, "no second upstream call");
+            assert_eq!(p.resolver.cache_stats().coalesced(), 1);
 
-        p.gate.add_permits(1);
-        let answer = future.await.unwrap();
-        assert_eq!(answer.header.id, 77);
-        assert_eq!(answer.answers[0].ttl, 95, "stored when the refresh began");
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
-        assert!(
-            cache_events(&p)
-                .iter()
-                .any(|event| matches!(event, CacheEvent::Coalesced { .. }))
-        );
+            p.gate.add_permits(1);
+            let answer = future.await.unwrap();
+            assert_eq!(answer.header.id, 77);
+            assert_eq!(answer.answers[0].ttl, 95, "stored when the refresh began");
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+            assert!(
+                cache_events(&p)
+                    .iter()
+                    .any(|event| matches!(event, CacheEvent::Coalesced { .. }))
+            );
+        });
     }
 
-    #[tokio::test]
-    async fn dropping_the_resolver_aborts_a_running_refresh() {
-        let p = prefetching(
-            CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(1))),
-            vec![],
-        );
-        let query = query_for("example.com");
-        p.resolver.resolve(&query).await.unwrap();
-        p.clock.advance(secs(95));
-        p.resolver.resolve(&query).await.unwrap();
-        settle().await;
-        assert_eq!(p.in_flight.load(Ordering::SeqCst), 1, "refresh is running");
+    #[test]
+    fn dropping_the_resolver_aborts_a_running_refresh() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(1))),
+                vec![],
+            );
+            let query = query_for("example.com");
+            p.resolver.resolve(&query).await.unwrap();
+            p.clock.advance(secs(95));
+            p.resolver.resolve(&query).await.unwrap();
+            settle().await;
+            assert_eq!(p.in_flight.load(Ordering::SeqCst), 1, "refresh is running");
 
-        let Prefetching {
-            resolver,
-            in_flight,
-            gate,
-            log,
-            ..
-        } = p;
-        drop(resolver);
-        settle().await;
-        assert_eq!(
-            in_flight.load(Ordering::SeqCst),
-            0,
-            "the refresh was aborted"
-        );
-        gate.add_permits(1);
-        settle().await;
-        let events = log.cache.lock().expect("poisoned").clone();
-        assert_eq!(events.len(), 1, "an aborted refresh never completes");
+            let Prefetching {
+                resolver,
+                in_flight,
+                gate,
+                log,
+                ..
+            } = p;
+            drop(resolver);
+            settle().await;
+            assert_eq!(
+                in_flight.load(Ordering::SeqCst),
+                0,
+                "the refresh was aborted"
+            );
+            gate.add_permits(1);
+            settle().await;
+            let events = log.cache.lock().expect("poisoned").clone();
+            assert_eq!(events.len(), 1, "an aborted refresh never completes");
+        });
     }
 
     /// Polls `future` once with a no-op waker and no Tokio runtime.
@@ -6677,103 +6704,115 @@ mod tests {
         assert!(lock(&resolver.background).is_empty());
     }
 
-    #[tokio::test]
-    async fn a_failed_refresh_leaves_the_entry_and_is_not_retried() {
-        let p = prefetching(
-            CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(1))),
-            vec![Ok(a_answer("example.com", 100)), Err(Error::Timeout)],
-        );
-        let query = query_for("example.com");
-        p.resolver.resolve(&query).await.unwrap();
-        p.clock.advance(secs(95));
-        p.gate.add_permits(1);
-        p.resolver.resolve(&query).await.unwrap(); // starts the failing refresh
-        settle().await;
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
-        assert!(matches!(
-            cache_events(&p).last(),
-            Some(CacheEvent::RefreshCompleted {
-                refreshed: false,
-                ..
-            })
-        ));
+    #[test]
+    fn a_failed_refresh_leaves_the_entry_and_is_not_retried() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(1))),
+                vec![Ok(a_answer("example.com", 100)), Err(Error::Timeout)],
+            );
+            let query = query_for("example.com");
+            p.resolver.resolve(&query).await.unwrap();
+            p.clock.advance(secs(95));
+            p.gate.add_permits(1);
+            p.resolver.resolve(&query).await.unwrap(); // starts the failing refresh
+            settle().await;
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+            assert!(matches!(
+                cache_events(&p).last(),
+                Some(CacheEvent::RefreshCompleted {
+                    refreshed: false,
+                    ..
+                })
+            ));
 
-        // The old entry still answers and no further refresh is attempted.
-        p.clock.advance(secs(2));
-        for _ in 0..3 {
+            // The old entry still answers and no further refresh is attempted.
+            p.clock.advance(secs(2));
+            for _ in 0..3 {
+                let answer = p.resolver.resolve(&query).await.unwrap();
+                assert_eq!(answer.answers[0].ttl, 3);
+            }
+            settle().await;
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+            assert_eq!(p.resolver.cache_stats().refreshes(), 1);
+        });
+    }
+
+    #[test]
+    fn a_flush_during_a_refresh_stops_it_from_storing() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(1))),
+                vec![],
+            );
+            let query = query_for("example.com");
+            p.resolver.resolve(&query).await.unwrap();
+            p.clock.advance(secs(95));
+            p.resolver.resolve(&query).await.unwrap();
+            settle().await;
+            assert_eq!(p.resolver.clear_cache(), 1);
+
+            p.gate.add_permits(1);
+            settle().await;
+            assert_eq!(
+                cache_len(&p.resolver),
+                0,
+                "the refreshed answer was not stored"
+            );
+            assert!(matches!(
+                cache_events(&p).last(),
+                Some(CacheEvent::RefreshCompleted {
+                    refreshed: false,
+                    ..
+                })
+            ));
+            assert_eq!(p.resolver.inner.flights.as_ref().unwrap().len(), 0);
+        });
+    }
+
+    #[test]
+    fn prefetch_needs_the_store() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                CacheConfig::disabled().prefetch(Some(Prefetch::new().min_hits(0))),
+                vec![],
+            );
+            p.gate.add_permits(2);
+            for _ in 0..3 {
+                p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            }
+            settle().await;
+            assert_eq!(p.calls.load(Ordering::SeqCst), 3);
+            assert_eq!(p.resolver.cache_stats().refreshes(), 0);
+            assert!(cache_events(&p).is_empty());
+        });
+    }
+
+    #[test]
+    fn refresh_without_coalescing_still_replaces_the_entry() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                CacheConfig::new()
+                    .coalesce(false)
+                    .prefetch(Some(Prefetch::new().min_hits(1))),
+                vec![],
+            );
+            let query = query_for("example.com");
+            p.resolver.resolve(&query).await.unwrap();
+            p.clock.advance(secs(95));
+            p.gate.add_permits(1);
+            p.resolver.resolve(&query).await.unwrap();
+            settle().await;
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+            p.clock.advance(secs(5));
             let answer = p.resolver.resolve(&query).await.unwrap();
-            assert_eq!(answer.answers[0].ttl, 3);
-        }
-        settle().await;
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
-        assert_eq!(p.resolver.cache_stats().refreshes(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_flush_during_a_refresh_stops_it_from_storing() {
-        let p = prefetching(
-            CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(1))),
-            vec![],
-        );
-        let query = query_for("example.com");
-        p.resolver.resolve(&query).await.unwrap();
-        p.clock.advance(secs(95));
-        p.resolver.resolve(&query).await.unwrap();
-        settle().await;
-        assert_eq!(p.resolver.clear_cache(), 1);
-
-        p.gate.add_permits(1);
-        settle().await;
-        assert_eq!(
-            cache_len(&p.resolver),
-            0,
-            "the refreshed answer was not stored"
-        );
-        assert!(matches!(
-            cache_events(&p).last(),
-            Some(CacheEvent::RefreshCompleted {
-                refreshed: false,
-                ..
-            })
-        ));
-        assert_eq!(p.resolver.inner.flights.as_ref().unwrap().len(), 0);
-    }
-
-    #[tokio::test]
-    async fn prefetch_needs_the_store() {
-        let p = prefetching(
-            CacheConfig::disabled().prefetch(Some(Prefetch::new().min_hits(0))),
-            vec![],
-        );
-        p.gate.add_permits(2);
-        for _ in 0..3 {
-            p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        }
-        settle().await;
-        assert_eq!(p.calls.load(Ordering::SeqCst), 3);
-        assert_eq!(p.resolver.cache_stats().refreshes(), 0);
-        assert!(cache_events(&p).is_empty());
-    }
-
-    #[tokio::test]
-    async fn refresh_without_coalescing_still_replaces_the_entry() {
-        let p = prefetching(
-            CacheConfig::new()
-                .coalesce(false)
-                .prefetch(Some(Prefetch::new().min_hits(1))),
-            vec![],
-        );
-        let query = query_for("example.com");
-        p.resolver.resolve(&query).await.unwrap();
-        p.clock.advance(secs(95));
-        p.gate.add_permits(1);
-        p.resolver.resolve(&query).await.unwrap();
-        settle().await;
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
-        p.clock.advance(secs(5));
-        let answer = p.resolver.resolve(&query).await.unwrap();
-        assert_eq!(answer.answers[0].ttl, 95);
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+            assert_eq!(answer.answers[0].ttl, 95);
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+        });
     }
 
     // --- Serve-stale and failure caching. ------------------------------------
@@ -6832,10 +6871,8 @@ mod tests {
             .collect();
         let mut results: Vec<Option<Result<Message>>> = queries.iter().map(|_| None).collect();
         for (future, result) in futures.iter_mut().zip(results.iter_mut()) {
-            tokio::select! {
-                biased;
-                done = future.as_mut() => *result = Some(done),
-                () = tokio::task::yield_now() => {}
+            if let Poll::Ready(done) = poll_once(future.as_mut()).await {
+                *result = Some(done);
             }
         }
         p.gate.add_permits(permits);
@@ -6847,239 +6884,282 @@ mod tests {
         results.into_iter().map(|r| r.expect("resolved")).collect()
     }
 
-    #[tokio::test]
-    async fn a_failed_refresh_serves_the_stale_answer() {
-        let p = prefetching(stale_config(), vec![first_ok(), Err(Error::Timeout)]);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101));
-        p.gate.add_permits(1);
+    #[test]
+    fn a_failed_refresh_serves_the_stale_answer() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                stale_config(),
+                vec![first_ok(), Err(Error::Timeout)],
+            );
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            p.clock.advance(secs(101));
+            p.gate.add_permits(1);
 
-        let answer = p
-            .resolver
-            .resolve(&query_with_id("example.com", 7))
-            .await
-            .unwrap();
-        assert_eq!(answer.header.id, 7, "the caller's own id");
-        assert_eq!(answer.questions, query_with_id("example.com", 7).questions);
-        assert_eq!(answer.answers[0].ttl, 30, "stale reply TTL");
-        assert_eq!(
-            p.calls.load(Ordering::SeqCst),
-            2,
-            "the upstream was asked first"
-        );
-        assert_eq!(p.resolver.cache_stats().stale_hits(), 1);
-        assert_eq!(count_cache_events(&p, is_stale_served), 1);
-        assert!(
-            answer.edns().unwrap().is_none(),
-            "no OPT without a query OPT"
-        );
-    }
-
-    #[tokio::test]
-    async fn an_edns_client_gets_the_stale_answer_error() {
-        let p = prefetching(
-            stale_config(),
-            vec![first_ok(), Err(Error::Transport("down".into()))],
-        );
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101));
-        p.gate.add_permits(1);
-
-        let answer = p
-            .resolver
-            .resolve(&edns_query_for("example.com", 1232, false))
-            .await
-            .unwrap();
-        let edns = answer.edns().unwrap().expect("OPT present");
-        let ede: Vec<_> = edns
-            .options()
-            .iter()
-            .filter(|option| option.code() == 15)
-            .collect();
-        assert_eq!(ede.len(), 1);
-        assert_eq!(ede[0].data(), &[0, 3], "info code 3, Stale Answer");
-    }
-
-    #[tokio::test]
-    async fn queries_in_the_recheck_window_skip_the_upstream() {
-        let p = prefetching(stale_config(), vec![first_ok(), Err(Error::Timeout)]);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101));
-        p.gate.add_permits(1);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap(); // fails, marks
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
-        let hits_before = count_observed(&p, is_cache_hit);
-
-        p.clock.advance(secs(10));
-        for id in 0..3 {
             let answer = p
                 .resolver
-                .resolve(&query_with_id("example.com", id))
+                .resolve(&query_with_id("example.com", 7))
                 .await
                 .unwrap();
-            assert_eq!(answer.header.id, id);
-            assert_eq!(answer.answers[0].ttl, 30);
-        }
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2, "no upstream call");
-        assert_eq!(
-            count_observed(&p, is_cache_hit) - hits_before,
-            3,
-            "a cache hit"
-        );
-        assert_eq!(count_cache_events(&p, is_stale_served), 4);
-        assert_eq!(p.resolver.cache_stats().stale_hits(), 4);
-
-        // The window ends 30 s after the failure: the upstream is asked again
-        // and a fresh answer replaces the entry.
-        p.clock.advance(secs(20));
-        p.gate.add_permits(1);
-        let fresh = p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(p.calls.load(Ordering::SeqCst), 3);
-        assert_eq!(fresh.answers[0].ttl, 100);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(p.calls.load(Ordering::SeqCst), 3, "now a fresh hit");
+            assert_eq!(answer.header.id, 7, "the caller's own id");
+            assert_eq!(answer.questions, query_with_id("example.com", 7).questions);
+            assert_eq!(answer.answers[0].ttl, 30, "stale reply TTL");
+            assert_eq!(
+                p.calls.load(Ordering::SeqCst),
+                2,
+                "the upstream was asked first"
+            );
+            assert_eq!(p.resolver.cache_stats().stale_hits(), 1);
+            assert_eq!(count_cache_events(&p, is_stale_served), 1);
+            assert!(
+                answer.edns().unwrap().is_none(),
+                "no OPT without a query OPT"
+            );
+        });
     }
 
-    #[tokio::test]
-    async fn a_servfail_refresh_serves_stale_and_keeps_the_entry() {
-        for rcode in [Rcode::ServFail, Rcode::Refused] {
-            let mut failure = servfail_answer();
-            failure.header.rcode = rcode;
-            let p = prefetching(stale_config(), vec![first_ok(), Ok(failure)]);
+    #[test]
+    fn an_edns_client_gets_the_stale_answer_error() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                stale_config(),
+                vec![first_ok(), Err(Error::Transport("down".into()))],
+            );
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            p.clock.advance(secs(101));
+            p.gate.add_permits(1);
+
+            let answer = p
+                .resolver
+                .resolve(&edns_query_for("example.com", 1232, false))
+                .await
+                .unwrap();
+            let edns = answer.edns().unwrap().expect("OPT present");
+            let ede: Vec<_> = edns
+                .options()
+                .iter()
+                .filter(|option| option.code() == 15)
+                .collect();
+            assert_eq!(ede.len(), 1);
+            assert_eq!(ede[0].data(), &[0, 3], "info code 3, Stale Answer");
+        });
+    }
+
+    #[test]
+    fn queries_in_the_recheck_window_skip_the_upstream() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                stale_config(),
+                vec![first_ok(), Err(Error::Timeout)],
+            );
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            p.clock.advance(secs(101));
+            p.gate.add_permits(1);
+            p.resolver.resolve(&query_for("example.com")).await.unwrap(); // fails, marks
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+            let hits_before = count_observed(&p, is_cache_hit);
+
+            p.clock.advance(secs(10));
+            for id in 0..3 {
+                let answer = p
+                    .resolver
+                    .resolve(&query_with_id("example.com", id))
+                    .await
+                    .unwrap();
+                assert_eq!(answer.header.id, id);
+                assert_eq!(answer.answers[0].ttl, 30);
+            }
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2, "no upstream call");
+            assert_eq!(
+                count_observed(&p, is_cache_hit) - hits_before,
+                3,
+                "a cache hit"
+            );
+            assert_eq!(count_cache_events(&p, is_stale_served), 4);
+            assert_eq!(p.resolver.cache_stats().stale_hits(), 4);
+
+            // The window ends 30 s after the failure: the upstream is asked again
+            // and a fresh answer replaces the entry.
+            p.clock.advance(secs(20));
+            p.gate.add_permits(1);
+            let fresh = p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(p.calls.load(Ordering::SeqCst), 3);
+            assert_eq!(fresh.answers[0].ttl, 100);
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(p.calls.load(Ordering::SeqCst), 3, "now a fresh hit");
+        });
+    }
+
+    #[test]
+    fn a_servfail_refresh_serves_stale_and_keeps_the_entry() {
+        crate::test_runtime::run_with(|executor| async move {
+            for rcode in [Rcode::ServFail, Rcode::Refused] {
+                let mut failure = servfail_answer();
+                failure.header.rcode = rcode;
+                let p = prefetching(&executor, stale_config(), vec![first_ok(), Ok(failure)]);
+                p.resolver.resolve(&query_for("example.com")).await.unwrap();
+                p.clock.advance(secs(101));
+                p.gate.add_permits(1);
+                let answer = p.resolver.resolve(&query_for("example.com")).await.unwrap();
+                assert_eq!(answer.header.rcode, Rcode::NoError, "{rcode:?}");
+                assert_eq!(answer.answers[0].ttl, 30);
+                assert_eq!(cache_len(&p.resolver), 1);
+                assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+            }
+        });
+    }
+
+    #[test]
+    fn another_error_answer_is_returned_and_does_not_touch_the_stale_entry() {
+        crate::test_runtime::run_with(|executor| async move {
+            let mut formerr = servfail_answer();
+            formerr.header.rcode = Rcode::FormErr;
+            let p = prefetching(&executor, stale_config(), vec![first_ok(), Ok(formerr)]);
             p.resolver.resolve(&query_for("example.com")).await.unwrap();
             p.clock.advance(secs(101));
             p.gate.add_permits(1);
             let answer = p.resolver.resolve(&query_for("example.com")).await.unwrap();
-            assert_eq!(answer.header.rcode, Rcode::NoError, "{rcode:?}");
-            assert_eq!(answer.answers[0].ttl, 30);
-            assert_eq!(cache_len(&p.resolver), 1);
+            assert_eq!(answer.header.rcode, Rcode::FormErr);
+            assert_eq!(p.resolver.cache_stats().stale_hits(), 0);
+            assert_eq!(cache_len(&p.resolver), 1, "the stale entry is kept");
+
+            // Not a failed refresh: no recheck window, the next query asks again.
+            p.gate.add_permits(1);
+            let fresh = p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(p.calls.load(Ordering::SeqCst), 3);
+            assert_eq!(fresh.answers[0].ttl, 100);
+        });
+    }
+
+    #[test]
+    fn an_answer_older_than_max_stale_is_not_served() {
+        crate::test_runtime::run_with(|executor| async move {
+            let config =
+                CacheConfig::new().serve_stale(Some(ServeStale::new().max_stale(secs(60))));
+            let p = prefetching(
+                &executor,
+                config,
+                vec![first_ok(), Err(Error::Timeout), Err(Error::Timeout)],
+            );
+            p.resolver.resolve(&query_for("example.com")).await.unwrap(); // expires at 100
+            p.clock.advance(secs(150)); // 50 s stale
+            p.gate.add_permits(1);
+            assert!(p.resolver.resolve(&query_for("example.com")).await.is_ok());
+
+            p.clock.advance(secs(20)); // 70 s stale: past max_stale (60 s)
+            p.gate.add_permits(1);
+            let result = p.resolver.resolve(&query_for("example.com")).await;
+            assert!(matches!(result, Err(Error::Timeout)));
+            assert_eq!(p.resolver.cache_stats().stale_hits(), 1);
+        });
+    }
+
+    #[test]
+    fn serve_stale_is_off_by_default() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                CacheConfig::new(),
+                vec![first_ok(), Err(Error::Timeout)],
+            );
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            p.clock.advance(secs(101));
+            p.gate.add_permits(1);
+            let result = p.resolver.resolve(&query_for("example.com")).await;
+            assert!(matches!(result, Err(Error::Timeout)));
+            assert_eq!(p.resolver.cache_stats().stale_hits(), 0);
+            assert_eq!(cache_len(&p.resolver), 0, "nothing is retained");
+        });
+    }
+
+    #[test]
+    fn reply_ttl_and_failure_recheck_are_configurable() {
+        crate::test_runtime::run_with(|executor| async move {
+            let config = CacheConfig::new().serve_stale(Some(
+                ServeStale::new()
+                    .reply_ttl(secs(5))
+                    .failure_recheck(secs(2)),
+            ));
+            let p = prefetching(&executor, config, vec![first_ok(), Err(Error::Timeout)]);
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            p.clock.advance(secs(101));
+            p.gate.add_permits(1);
+            let answer = p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(answer.answers[0].ttl, 5);
+
+            p.clock.advance(secs(1));
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2, "still inside 2 s");
+            p.clock.advance(secs(1));
+            p.gate.add_permits(1);
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(p.calls.load(Ordering::SeqCst), 3, "window over");
+        });
+    }
+
+    #[test]
+    fn many_queries_on_a_stale_entry_cost_one_upstream_call() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                stale_config(),
+                vec![first_ok(), Err(Error::Timeout)],
+            );
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            p.clock.advance(secs(101));
+
+            let queries: Vec<_> = (100..120)
+                .map(|id| query_with_id("example.com", id))
+                .collect();
+            let results = resolve_all(&p, &queries, 1).await;
+            assert_eq!(
+                p.calls.load(Ordering::SeqCst),
+                2,
+                "one refresh for 20 queries"
+            );
+            for (query, result) in queries.iter().zip(results) {
+                let answer = result.unwrap();
+                assert_eq!(answer.header.id, query.header.id);
+                assert_eq!(answer.answers[0].ttl, 30);
+            }
+            assert_eq!(p.resolver.cache_stats().stale_hits(), 20);
+            assert_eq!(p.in_flight.load(Ordering::SeqCst), 0);
+
+            // A second batch inside the recheck window makes no call at all.
+            let again: Vec<_> = (200..220)
+                .map(|id| query_with_id("example.com", id))
+                .collect();
+            let results = resolve_all(&p, &again, 0).await;
+            assert!(results.iter().all(Result::is_ok));
             assert_eq!(p.calls.load(Ordering::SeqCst), 2);
-        }
+            assert_eq!(p.resolver.cache_stats().stale_hits(), 40);
+        });
     }
 
-    #[tokio::test]
-    async fn another_error_answer_is_returned_and_does_not_touch_the_stale_entry() {
-        let mut formerr = servfail_answer();
-        formerr.header.rcode = Rcode::FormErr;
-        let p = prefetching(stale_config(), vec![first_ok(), Ok(formerr)]);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101));
-        p.gate.add_permits(1);
-        let answer = p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(answer.header.rcode, Rcode::FormErr);
-        assert_eq!(p.resolver.cache_stats().stale_hits(), 0);
-        assert_eq!(cache_len(&p.resolver), 1, "the stale entry is kept");
-
-        // Not a failed refresh: no recheck window, the next query asks again.
-        p.gate.add_permits(1);
-        let fresh = p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(p.calls.load(Ordering::SeqCst), 3);
-        assert_eq!(fresh.answers[0].ttl, 100);
-    }
-
-    #[tokio::test]
-    async fn an_answer_older_than_max_stale_is_not_served() {
-        let config = CacheConfig::new().serve_stale(Some(ServeStale::new().max_stale(secs(60))));
-        let p = prefetching(
-            config,
-            vec![first_ok(), Err(Error::Timeout), Err(Error::Timeout)],
-        );
-        p.resolver.resolve(&query_for("example.com")).await.unwrap(); // expires at 100
-        p.clock.advance(secs(150)); // 50 s stale
-        p.gate.add_permits(1);
-        assert!(p.resolver.resolve(&query_for("example.com")).await.is_ok());
-
-        p.clock.advance(secs(20)); // 70 s stale: past max_stale (60 s)
-        p.gate.add_permits(1);
-        let result = p.resolver.resolve(&query_for("example.com")).await;
-        assert!(matches!(result, Err(Error::Timeout)));
-        assert_eq!(p.resolver.cache_stats().stale_hits(), 1);
-    }
-
-    #[tokio::test]
-    async fn serve_stale_is_off_by_default() {
-        let p = prefetching(CacheConfig::new(), vec![first_ok(), Err(Error::Timeout)]);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101));
-        p.gate.add_permits(1);
-        let result = p.resolver.resolve(&query_for("example.com")).await;
-        assert!(matches!(result, Err(Error::Timeout)));
-        assert_eq!(p.resolver.cache_stats().stale_hits(), 0);
-        assert_eq!(cache_len(&p.resolver), 0, "nothing is retained");
-    }
-
-    #[tokio::test]
-    async fn reply_ttl_and_failure_recheck_are_configurable() {
-        let config = CacheConfig::new().serve_stale(Some(
-            ServeStale::new()
-                .reply_ttl(secs(5))
-                .failure_recheck(secs(2)),
-        ));
-        let p = prefetching(config, vec![first_ok(), Err(Error::Timeout)]);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101));
-        p.gate.add_permits(1);
-        let answer = p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(answer.answers[0].ttl, 5);
-
-        p.clock.advance(secs(1));
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2, "still inside 2 s");
-        p.clock.advance(secs(1));
-        p.gate.add_permits(1);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(p.calls.load(Ordering::SeqCst), 3, "window over");
-    }
-
-    #[tokio::test]
-    async fn many_queries_on_a_stale_entry_cost_one_upstream_call() {
-        let p = prefetching(stale_config(), vec![first_ok(), Err(Error::Timeout)]);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101));
-
-        let queries: Vec<_> = (100..120)
-            .map(|id| query_with_id("example.com", id))
-            .collect();
-        let results = resolve_all(&p, &queries, 1).await;
-        assert_eq!(
-            p.calls.load(Ordering::SeqCst),
-            2,
-            "one refresh for 20 queries"
-        );
-        for (query, result) in queries.iter().zip(results) {
-            let answer = result.unwrap();
-            assert_eq!(answer.header.id, query.header.id);
-            assert_eq!(answer.answers[0].ttl, 30);
-        }
-        assert_eq!(p.resolver.cache_stats().stale_hits(), 20);
-        assert_eq!(p.in_flight.load(Ordering::SeqCst), 0);
-
-        // A second batch inside the recheck window makes no call at all.
-        let again: Vec<_> = (200..220)
-            .map(|id| query_with_id("example.com", id))
-            .collect();
-        let results = resolve_all(&p, &again, 0).await;
-        assert!(results.iter().all(Result::is_ok));
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
-        assert_eq!(p.resolver.cache_stats().stale_hits(), 40);
-    }
-
-    #[tokio::test]
-    async fn stale_answers_are_per_cache_key() {
-        let p = prefetching(stale_config(), vec![first_ok(), Err(Error::Timeout)]);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101));
-        p.gate.add_permits(2);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap(); // stale
-        // Another name has nothing stale: it goes upstream and is cached.
-        let other = p
-            .resolver
-            .resolve(&query_for("other.example"))
-            .await
-            .unwrap();
-        assert_eq!(other.answers[0].ttl, 100);
-        assert_eq!(p.calls.load(Ordering::SeqCst), 3);
-        assert_eq!(cache_len(&p.resolver), 2);
+    #[test]
+    fn stale_answers_are_per_cache_key() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                stale_config(),
+                vec![first_ok(), Err(Error::Timeout)],
+            );
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            p.clock.advance(secs(101));
+            p.gate.add_permits(2);
+            p.resolver.resolve(&query_for("example.com")).await.unwrap(); // stale
+            // Another name has nothing stale: it goes upstream and is cached.
+            let other = p
+                .resolver
+                .resolve(&query_for("other.example"))
+                .await
+                .unwrap();
+            assert_eq!(other.answers[0].ttl, 100);
+            assert_eq!(p.calls.load(Ordering::SeqCst), 3);
+            assert_eq!(cache_len(&p.resolver), 2);
+        });
     }
 
     // Failure caching.
@@ -7092,316 +7172,388 @@ mod tests {
         Duration::from_millis(ms)
     }
 
-    #[tokio::test]
-    async fn a_failure_is_served_without_an_upstream_call_until_its_backoff_ends() {
-        let p = prefetching(
-            failure_config(),
-            vec![Err(Error::Timeout), Err(Error::Timeout)],
-        );
-        let first = p.resolver.resolve(&query_for("example.com")).await;
-        assert!(matches!(first, Err(Error::Timeout)));
-        assert_eq!(p.calls.load(Ordering::SeqCst), 1);
+    #[test]
+    fn a_failure_is_served_without_an_upstream_call_until_its_backoff_ends() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                failure_config(),
+                vec![Err(Error::Timeout), Err(Error::Timeout)],
+            );
+            let first = p.resolver.resolve(&query_for("example.com")).await;
+            assert!(matches!(first, Err(Error::Timeout)));
+            assert_eq!(p.calls.load(Ordering::SeqCst), 1);
 
-        p.clock.advance(millis(500));
-        let cached = p.resolver.resolve(&query_with_id("example.com", 9)).await;
-        assert!(matches!(cached, Err(Error::Timeout)));
-        assert_eq!(
-            p.calls.load(Ordering::SeqCst),
-            1,
-            "served from the failure entry"
-        );
-        assert_eq!(p.resolver.cache_stats().failure_hits(), 1);
-        assert_eq!(count_cache_events(&p, is_failure_served), 1);
-        assert_eq!(count_observed(&p, is_cache_hit), 1);
-
-        p.clock.advance(millis(500)); // 1 s: the first backoff is over
-        p.gate.add_permits(1);
-        assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[tokio::test]
-    async fn consecutive_failures_back_off_exponentially_up_to_the_maximum() {
-        let config = CacheConfig::new().failure_cache(Some(FailureCache::new().max(secs(4))));
-        let p = prefetching(config, (0..8).map(|_| Err(Error::Timeout)).collect());
-        let mut expected_calls = 0;
-        // Each tuple is the backoff the failure just stored.
-        for backoff in [1, 2, 4, 4] {
-            p.gate.add_permits(1);
-            assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
-            expected_calls += 1;
-            assert_eq!(p.calls.load(Ordering::SeqCst), expected_calls);
-
-            p.clock.advance(secs(backoff) - millis(1));
-            assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
+            p.clock.advance(millis(500));
+            let cached = p.resolver.resolve(&query_with_id("example.com", 9)).await;
+            assert!(matches!(cached, Err(Error::Timeout)));
             assert_eq!(
                 p.calls.load(Ordering::SeqCst),
-                expected_calls,
-                "still cached after just under {backoff} s"
+                1,
+                "served from the failure entry"
             );
-            p.clock.advance(millis(1));
-        }
-        assert_eq!(p.resolver.cache_stats().failure_hits(), 4);
-    }
+            assert_eq!(p.resolver.cache_stats().failure_hits(), 1);
+            assert_eq!(count_cache_events(&p, is_failure_served), 1);
+            assert_eq!(count_observed(&p, is_cache_hit), 1);
 
-    #[tokio::test]
-    async fn a_success_resets_the_failure_backoff() {
-        let p = prefetching(
-            failure_config(),
-            vec![
-                Err(Error::Timeout),
-                Err(Error::Timeout),
-                first_ok(),
-                Err(Error::Timeout),
-            ],
-        );
-        for step in [1, 2] {
+            p.clock.advance(millis(500)); // 1 s: the first backoff is over
             p.gate.add_permits(1);
             assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
-            p.clock.advance(secs(step)); // exactly the backoff just stored
-        }
-        p.gate.add_permits(1);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap(); // success
-        assert_eq!(p.calls.load(Ordering::SeqCst), 3);
-        p.clock.advance(secs(101)); // the answer expires
-
-        p.gate.add_permits(1);
-        assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
-        assert_eq!(p.calls.load(Ordering::SeqCst), 4);
-        // The backoff started over at 1 s, not 4 s.
-        p.clock.advance(secs(1));
-        p.gate.add_permits(1);
-        assert!(p.resolver.resolve(&query_for("example.com")).await.is_ok());
-        assert_eq!(p.calls.load(Ordering::SeqCst), 5);
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+        });
     }
 
-    #[tokio::test]
-    async fn a_cached_servfail_answer_carries_the_current_query_id() {
-        let p = prefetching(failure_config(), vec![Ok(servfail_answer())]);
-        let first = p
-            .resolver
-            .resolve(&query_with_id("example.com", 1))
-            .await
-            .unwrap();
-        assert_eq!(first.header.rcode, Rcode::ServFail);
+    #[test]
+    fn consecutive_failures_back_off_exponentially_up_to_the_maximum() {
+        crate::test_runtime::run_with(|executor| async move {
+            let config = CacheConfig::new().failure_cache(Some(FailureCache::new().max(secs(4))));
+            let p = prefetching(
+                &executor,
+                config,
+                (0..8).map(|_| Err(Error::Timeout)).collect(),
+            );
+            let mut expected_calls = 0;
+            // Each tuple is the backoff the failure just stored.
+            for backoff in [1, 2, 4, 4] {
+                p.gate.add_permits(1);
+                assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
+                expected_calls += 1;
+                assert_eq!(p.calls.load(Ordering::SeqCst), expected_calls);
 
-        let second = p
-            .resolver
-            .resolve(&query_with_id("example.com", 2))
-            .await
-            .unwrap();
-        assert_eq!(second.header.rcode, Rcode::ServFail);
-        assert_eq!(second.header.id, 2);
-        assert_eq!(p.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(p.resolver.cache_stats().failure_hits(), 1);
+                p.clock.advance(secs(backoff) - millis(1));
+                assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
+                assert_eq!(
+                    p.calls.load(Ordering::SeqCst),
+                    expected_calls,
+                    "still cached after just under {backoff} s"
+                );
+                p.clock.advance(millis(1));
+            }
+            assert_eq!(p.resolver.cache_stats().failure_hits(), 4);
+        });
     }
 
-    #[tokio::test]
-    async fn failure_caching_is_off_by_default() {
-        let p = prefetching(
-            CacheConfig::new(),
-            vec![Err(Error::Timeout), Err(Error::Timeout)],
+    #[test]
+    fn a_success_resets_the_failure_backoff() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                failure_config(),
+                vec![
+                    Err(Error::Timeout),
+                    Err(Error::Timeout),
+                    first_ok(),
+                    Err(Error::Timeout),
+                ],
+            );
+            for step in [1, 2] {
+                p.gate.add_permits(1);
+                assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
+                p.clock.advance(secs(step)); // exactly the backoff just stored
+            }
+            p.gate.add_permits(1);
+            p.resolver.resolve(&query_for("example.com")).await.unwrap(); // success
+            assert_eq!(p.calls.load(Ordering::SeqCst), 3);
+            p.clock.advance(secs(101)); // the answer expires
+
+            p.gate.add_permits(1);
+            assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
+            assert_eq!(p.calls.load(Ordering::SeqCst), 4);
+            // The backoff started over at 1 s, not 4 s.
+            p.clock.advance(secs(1));
+            p.gate.add_permits(1);
+            assert!(p.resolver.resolve(&query_for("example.com")).await.is_ok());
+            assert_eq!(p.calls.load(Ordering::SeqCst), 5);
+        });
+    }
+
+    #[test]
+    fn a_cached_servfail_answer_carries_the_current_query_id() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(&executor, failure_config(), vec![Ok(servfail_answer())]);
+            let first = p
+                .resolver
+                .resolve(&query_with_id("example.com", 1))
+                .await
+                .unwrap();
+            assert_eq!(first.header.rcode, Rcode::ServFail);
+
+            let second = p
+                .resolver
+                .resolve(&query_with_id("example.com", 2))
+                .await
+                .unwrap();
+            assert_eq!(second.header.rcode, Rcode::ServFail);
+            assert_eq!(second.header.id, 2);
+            assert_eq!(p.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(p.resolver.cache_stats().failure_hits(), 1);
+        });
+    }
+
+    #[test]
+    fn failure_caching_is_off_by_default() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(
+                &executor,
+                CacheConfig::new(),
+                vec![Err(Error::Timeout), Err(Error::Timeout)],
+            );
+            assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
+            p.gate.add_permits(1);
+            assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+            assert_eq!(p.resolver.cache_stats().failure_hits(), 0);
+            assert_eq!(cache_len(&p.resolver), 0);
+        });
+    }
+
+    #[test]
+    fn a_failure_does_not_affect_other_names() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(&executor, failure_config(), vec![Err(Error::Timeout)]);
+            assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
+            p.gate.add_permits(1);
+            let other = p
+                .resolver
+                .resolve(&query_for("other.example"))
+                .await
+                .unwrap();
+            assert_eq!(other.header.rcode, Rcode::NoError);
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+        });
+    }
+
+    #[test]
+    fn a_stale_entry_wins_over_failure_caching() {
+        crate::test_runtime::run_with(|executor| async move {
+            let config = stale_config().failure_cache(Some(FailureCache::new()));
+            let p = prefetching(
+                &executor,
+                config,
+                vec![first_ok(), Err(Error::Timeout), Err(Error::Timeout)],
+            );
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            p.clock.advance(secs(101));
+            p.gate.add_permits(1);
+            let stale = p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(stale.answers[0].ttl, 30);
+
+            // After the recheck window the upstream is asked again and the stale
+            // answer is still there: no failure entry replaced it.
+            p.clock.advance(secs(31));
+            p.gate.add_permits(1);
+            let again = p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(again.answers[0].ttl, 30);
+            assert_eq!(p.calls.load(Ordering::SeqCst), 3);
+            assert_eq!(p.resolver.cache_stats().failure_hits(), 0);
+            assert_eq!(count_cache_events(&p, is_failure_served), 0);
+        });
+    }
+
+    #[test]
+    fn a_flush_during_the_call_stops_the_failure_from_being_stored() {
+        crate::test_runtime::run_with(|executor| async move {
+            let p = prefetching(&executor, failure_config(), vec![Err(Error::Timeout)]);
+            p.gate.consume().await; // park the first call
+            let query = query_for("example.com");
+            let mut future = Box::pin(p.resolver.resolve(&query));
+            assert!(
+                poll_once(future.as_mut()).await.is_pending(),
+                "must park at the gate"
+            );
+            p.resolver.clear_cache();
+            p.gate.add_permits(1);
+            assert!(future.await.is_err());
+            assert_eq!(cache_len(&p.resolver), 0, "the stale epoch is not stored");
+
+            p.gate.add_permits(1);
+            p.resolver.resolve(&query).await.unwrap();
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+        });
+    }
+
+    // Client timeout: advance the executor timer independently of cache age.
+
+    async fn expire_client_wait<F: Future>(
+        timers: &crate::test_runtime::ManualExecutor,
+        mut query: Pin<&mut F>,
+    ) -> F::Output {
+        assert!(poll_once(query.as_mut()).await.is_pending());
+        settle().await; // Start the single refresh, which parks at the upstream gate.
+        timers.advance(millis(199));
+        assert!(
+            poll_once(query.as_mut()).await.is_pending(),
+            "must not expire early"
         );
-        assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
-        p.gate.add_permits(1);
-        assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
-        assert_eq!(p.resolver.cache_stats().failure_hits(), 0);
-        assert_eq!(cache_len(&p.resolver), 0);
-    }
-
-    #[tokio::test]
-    async fn a_failure_does_not_affect_other_names() {
-        let p = prefetching(failure_config(), vec![Err(Error::Timeout)]);
-        assert!(p.resolver.resolve(&query_for("example.com")).await.is_err());
-        p.gate.add_permits(1);
-        let other = p
-            .resolver
-            .resolve(&query_for("other.example"))
-            .await
-            .unwrap();
-        assert_eq!(other.header.rcode, Rcode::NoError);
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[tokio::test]
-    async fn a_stale_entry_wins_over_failure_caching() {
-        let config = stale_config().failure_cache(Some(FailureCache::new()));
-        let p = prefetching(
-            config,
-            vec![first_ok(), Err(Error::Timeout), Err(Error::Timeout)],
-        );
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101));
-        p.gate.add_permits(1);
-        let stale = p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(stale.answers[0].ttl, 30);
-
-        // After the recheck window the upstream is asked again and the stale
-        // answer is still there: no failure entry replaced it.
-        p.clock.advance(secs(31));
-        p.gate.add_permits(1);
-        let again = p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(again.answers[0].ttl, 30);
-        assert_eq!(p.calls.load(Ordering::SeqCst), 3);
-        assert_eq!(p.resolver.cache_stats().failure_hits(), 0);
-        assert_eq!(count_cache_events(&p, is_failure_served), 0);
-    }
-
-    #[tokio::test]
-    async fn a_flush_during_the_call_stops_the_failure_from_being_stored() {
-        let p = prefetching(failure_config(), vec![Err(Error::Timeout)]);
-        p.gate.acquire().await.unwrap().forget(); // park the first call
-        let query = query_for("example.com");
-        let mut future = Box::pin(p.resolver.resolve(&query));
-        tokio::select! {
-            biased;
-            _ = future.as_mut() => panic!("must park at the gate"),
-            () = tokio::task::yield_now() => {}
+        timers.advance(millis(1));
+        match poll_once(query.as_mut()).await {
+            Poll::Ready(answer) => answer,
+            Poll::Pending => panic!("must expire at exactly 200 ms"),
         }
-        p.resolver.clear_cache();
-        p.gate.add_permits(1);
-        assert!(future.await.is_err());
-        assert_eq!(cache_len(&p.resolver), 0, "the stale epoch is not stored");
-
-        p.gate.add_permits(1);
-        p.resolver.resolve(&query).await.unwrap();
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
     }
-
-    // Client timeout (Tokio paused time: the timer auto-advances when idle).
 
     fn timeout_config() -> CacheConfig {
         CacheConfig::new().serve_stale(Some(ServeStale::new().client_timeout(Some(millis(200)))))
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn the_client_timeout_serves_stale_while_the_refresh_continues() {
-        let p = prefetching(timeout_config(), vec![first_ok()]);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101)); // stale; the gate has no permit
+    #[test]
+    fn the_client_timeout_serves_stale_while_the_refresh_continues() {
+        crate::test_runtime::run_with(|executor| async move {
+            let executor = crate::test_runtime::ManualExecutor::new(executor);
+            let p = prefetching(&executor, timeout_config(), vec![first_ok()]);
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            p.clock.advance(secs(101)); // stale; the gate has no permit
 
-        let answer = p
-            .resolver
-            .resolve(&query_with_id("example.com", 5))
-            .await
-            .unwrap();
-        assert_eq!(answer.header.id, 5);
-        assert_eq!(answer.answers[0].ttl, 30);
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2, "the refresh is running");
-        assert_eq!(p.in_flight.load(Ordering::SeqCst), 1);
-        assert_eq!(p.resolver.cache_stats().stale_hits(), 1);
-        assert_eq!(
-            upstream_attempts(&p),
-            1,
-            "the timed-out query made no attempt of its own"
-        );
-        assert!(
-            cache_events(&p)
-                .iter()
-                .any(|event| matches!(event, CacheEvent::RefreshStarted { .. }))
-        );
-
-        p.gate.add_permits(1);
-        settle().await;
-        assert_eq!(p.in_flight.load(Ordering::SeqCst), 0);
-        assert!(cache_events(&p).iter().any(|event| matches!(
-            event,
-            CacheEvent::RefreshCompleted {
-                refreshed: true,
-                ..
-            }
-        )));
-        let fresh = p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(fresh.answers[0].ttl, 100);
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_refresh_that_fails_after_the_timeout_starts_the_recheck_window() {
-        let p = prefetching(timeout_config(), vec![first_ok(), Err(Error::Timeout)]);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101));
-        p.resolver.resolve(&query_for("example.com")).await.unwrap(); // timed out
-        p.gate.add_permits(1);
-        settle().await;
-        assert!(cache_events(&p).iter().any(|event| matches!(
-            event,
-            CacheEvent::RefreshCompleted {
-                refreshed: false,
-                ..
-            }
-        )));
-
-        let answer = p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(answer.answers[0].ttl, 30);
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2, "the window holds");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn concurrent_queries_on_a_stale_entry_time_out_on_one_refresh() {
-        let p = prefetching(timeout_config(), vec![first_ok()]);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101));
-
-        let (q1, q2, q3) = (
-            query_with_id("example.com", 1),
-            query_with_id("example.com", 2),
-            query_with_id("example.com", 3),
-        );
-        let (a, b, c) = tokio::join!(
-            p.resolver.resolve(&q1),
-            p.resolver.resolve(&q2),
-            p.resolver.resolve(&q3),
-        );
-        for (id, result) in [(1, a), (2, b), (3, c)] {
-            let answer = result.unwrap();
-            assert_eq!(answer.header.id, id);
+            let query = query_with_id("example.com", 5);
+            let mut pending = std::pin::pin!(p.resolver.resolve(&query));
+            let answer = expire_client_wait(&executor, pending.as_mut())
+                .await
+                .unwrap();
+            assert_eq!(answer.header.id, 5);
             assert_eq!(answer.answers[0].ttl, 30);
-        }
-        assert_eq!(p.calls.load(Ordering::SeqCst), 2, "one refresh");
-        assert_eq!(p.resolver.cache_stats().stale_hits(), 3);
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2, "the refresh is running");
+            assert_eq!(p.in_flight.load(Ordering::SeqCst), 1);
+            assert_eq!(p.resolver.cache_stats().stale_hits(), 1);
+            assert_eq!(
+                upstream_attempts(&p),
+                1,
+                "the timed-out query made no attempt of its own"
+            );
+            assert!(
+                cache_events(&p)
+                    .iter()
+                    .any(|event| matches!(event, CacheEvent::RefreshStarted { .. }))
+            );
+
+            p.gate.add_permits(1);
+            settle().await;
+            assert_eq!(p.in_flight.load(Ordering::SeqCst), 0);
+            assert!(cache_events(&p).iter().any(|event| matches!(
+                event,
+                CacheEvent::RefreshCompleted {
+                    refreshed: true,
+                    ..
+                }
+            )));
+            let fresh = p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(fresh.answers[0].ttl, 100);
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2);
+        });
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_refresh_faster_than_the_timeout_returns_the_fresh_answer() {
-        let p = prefetching(
-            timeout_config(),
-            vec![first_ok(), Ok(a_answer("example.com", 77))],
-        );
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101));
-        p.gate.add_permits(1); // the refresh answers at once
+    #[test]
+    fn a_refresh_that_fails_after_the_timeout_starts_the_recheck_window() {
+        crate::test_runtime::run_with(|executor| async move {
+            let executor = crate::test_runtime::ManualExecutor::new(executor);
+            let p = prefetching(
+                &executor,
+                timeout_config(),
+                vec![first_ok(), Err(Error::Timeout)],
+            );
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            p.clock.advance(secs(101));
+            let query = query_for("example.com");
+            let mut pending = std::pin::pin!(p.resolver.resolve(&query));
+            expire_client_wait(&executor, pending.as_mut())
+                .await
+                .unwrap();
+            p.gate.add_permits(1);
+            settle().await;
+            assert!(cache_events(&p).iter().any(|event| matches!(
+                event,
+                CacheEvent::RefreshCompleted {
+                    refreshed: false,
+                    ..
+                }
+            )));
 
-        let answer = p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(answer.answers[0].ttl, 77);
-        assert_eq!(p.resolver.cache_stats().stale_hits(), 0);
+            let answer = p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(answer.answers[0].ttl, 30);
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2, "the window holds");
+        });
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn the_client_timeout_needs_coalescing() {
-        let config = timeout_config().coalesce(false);
-        let p = prefetching(config, vec![first_ok()]);
-        p.resolver.resolve(&query_for("example.com")).await.unwrap();
-        p.clock.advance(secs(101));
+    #[test]
+    fn concurrent_queries_on_a_stale_entry_time_out_on_one_refresh() {
+        crate::test_runtime::run_with(|executor| async move {
+            let executor = crate::test_runtime::ManualExecutor::new(executor);
+            let p = prefetching(&executor, timeout_config(), vec![first_ok()]);
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            p.clock.advance(secs(101));
 
-        let query = query_for("example.com");
-        let mut future = Box::pin(p.resolver.resolve(&query));
-        tokio::select! {
-            biased;
-            _ = future.as_mut() => panic!("must wait for the upstream"),
-            () = tokio::task::yield_now() => {}
-        }
-        p.gate.add_permits(1);
-        let answer = future.await.unwrap();
-        assert_eq!(
-            answer.answers[0].ttl, 100,
-            "waited inline for the fresh answer"
-        );
-        assert!(
-            !cache_events(&p)
-                .iter()
-                .any(|event| matches!(event, CacheEvent::RefreshStarted { .. }))
-        );
+            let (q1, q2, q3) = (
+                query_with_id("example.com", 1),
+                query_with_id("example.com", 2),
+                query_with_id("example.com", 3),
+            );
+            let mut pending = std::pin::pin!(async_lattice::runtime::join::join(
+                p.resolver.resolve(&q1),
+                async_lattice::runtime::join::join(
+                    p.resolver.resolve(&q2),
+                    p.resolver.resolve(&q3),
+                ),
+            ));
+            let (a, (b, c)) = expire_client_wait(&executor, pending.as_mut()).await;
+            for (id, result) in [(1, a), (2, b), (3, c)] {
+                let answer = result.unwrap();
+                assert_eq!(answer.header.id, id);
+                assert_eq!(answer.answers[0].ttl, 30);
+            }
+            assert_eq!(p.calls.load(Ordering::SeqCst), 2, "one refresh");
+            assert_eq!(p.resolver.cache_stats().stale_hits(), 3);
+        });
+    }
+
+    #[test]
+    fn a_refresh_faster_than_the_timeout_returns_the_fresh_answer() {
+        crate::test_runtime::run_with(|executor| async move {
+            let executor = crate::test_runtime::ManualExecutor::new(executor);
+            let p = prefetching(
+                &executor,
+                timeout_config(),
+                vec![first_ok(), Ok(a_answer("example.com", 77))],
+            );
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            p.clock.advance(secs(101));
+            p.gate.add_permits(1); // the refresh answers at once
+
+            let answer = p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(answer.answers[0].ttl, 77);
+            assert_eq!(p.resolver.cache_stats().stale_hits(), 0);
+        });
+    }
+
+    #[test]
+    fn the_client_timeout_needs_coalescing() {
+        crate::test_runtime::run_with(|executor| async move {
+            let executor = crate::test_runtime::ManualExecutor::new(executor);
+            let config = timeout_config().coalesce(false);
+            let p = prefetching(&executor, config, vec![first_ok()]);
+            p.resolver.resolve(&query_for("example.com")).await.unwrap();
+            p.clock.advance(secs(101));
+
+            let query = query_for("example.com");
+            let mut future = Box::pin(p.resolver.resolve(&query));
+            assert!(
+                poll_once(future.as_mut()).await.is_pending(),
+                "must wait for the upstream"
+            );
+            executor.advance(secs(1));
+            assert!(
+                poll_once(future.as_mut()).await.is_pending(),
+                "no client timeout without coalescing"
+            );
+            p.gate.add_permits(1);
+            let answer = future.await.unwrap();
+            assert_eq!(
+                answer.answers[0].ttl, 100,
+                "waited inline for the fresh answer"
+            );
+            assert!(
+                !cache_events(&p)
+                    .iter()
+                    .any(|event| matches!(event, CacheEvent::RefreshStarted { .. }))
+            );
+        });
     }
 }
