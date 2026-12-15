@@ -29,8 +29,8 @@ readme = "README.md"
 # [workspace.dependencies] where they share one; update them together.
 [dependencies]
 dns-lattice = { path = "../../crates/dns-lattice", features = ["dot", "doh", "doq", "tls-aws-lc", "native-transport"] }
-async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "b7c77274e156112b0c7e36052d5e15b031c8e23e", version = "0.1.0", features = ["native"] }
-transport-lattice = { git = "https://github.com/F000NKKK/transport-lattice", rev = "7b1b82fc3660bf5fa44937850b57e6df99db77fa", version = "0.1.0", default-features = false, features = ["native"] }
+async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "2978c29561ec2804c4c0250a565d37c34df95af5", version = "0.1.0", features = ["native"] }
+transport-lattice = { git = "https://github.com/F000NKKK/transport-lattice", rev = "fc18794c32482f866d649f0d19fe8de87ce6ff14", version = "0.1.0", default-features = false, features = ["native"] }
 # hickory: aws-lc-rs only (never ring), no system-config so resolv.conf and
 # the registry are never read. `webpki-roots` only lets its default
 # TlsConfig compile; the roots actually used are injected by the harness.
