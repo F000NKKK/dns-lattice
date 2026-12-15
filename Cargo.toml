@@ -14,7 +14,7 @@ categories = ["network-programming", "os"]
 keywords = ["cross-platform","rust","networking","dns","systems"]
 
 [workspace.dependencies]
-# Temporary exact revision until the shared runtime API is published.
+# Canonical published runtime shared across the Lattice stack.
 async-lattice = { version = "=0.2.0" }
 transport-lattice = { git = "https://github.com/F000NKKK/transport-lattice", rev = "c10c42a918c3812cd0298cb15cbe053a8631e67b", version = "0.1.0", default-features = false }
 tls-lattice = { git = "https://github.com/F000NKKK/tls-lattice", rev = "6889518ad795277369b09ac62837d1efef535a79", version = "0.1.0", default-features = false }

@@ -123,6 +123,57 @@ fn ignores_wrong_responses_and_falls_back_on_truncation_without_tokio() {
 }
 
 #[test]
+fn immediately_ready_invalid_datagrams_yield_between_receives() {
+    use std::{
+        future::Future,
+        task::{Context, Poll, Wake, Waker},
+    };
+
+    #[derive(Default)]
+    struct WakeCounter(AtomicUsize);
+    impl Wake for WakeCounter {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let query = query();
+    let mut answer = query.clone();
+    answer.header.qr = true;
+    let mut wrong = answer.clone();
+    wrong.header.id += 1;
+    let socket = Arc::new(MockSocket::default());
+    socket.received.lock().unwrap().extend([
+        vec![1],
+        wrong.encode().unwrap(),
+        answer.encode().unwrap(),
+    ]);
+    let fallback = Arc::new(Fallback(AtomicUsize::new(0)));
+    let backend = backend(Arc::clone(&socket), Arc::clone(&fallback));
+    let mut exchange = std::pin::pin!(backend.resolve(&query));
+    let wakes = Arc::new(WakeCounter::default());
+    let waker = Waker::from(Arc::clone(&wakes));
+    let mut cx = Context::from_waker(&waker);
+
+    assert!(exchange.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(socket.received.lock().unwrap().len(), 2);
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 1);
+    assert!(exchange.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(socket.received.lock().unwrap().len(), 1);
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 2);
+    assert_eq!(exchange.as_mut().poll(&mut cx), Poll::Ready(Ok(answer)));
+    assert_eq!(socket.sent.lock().unwrap().len(), 1);
+    assert_eq!(fallback.0.load(Ordering::SeqCst), 0);
+    let buffers = socket.receive_buffers.lock().unwrap();
+    assert_eq!(buffers.len(), 3);
+    assert!(buffers.iter().all(|&address| address == buffers[0]));
+}
+
+#[test]
 fn retries_without_added_edns_on_formerr() {
     let query = query();
     let mut rejected = query.clone();

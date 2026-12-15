@@ -12,8 +12,10 @@ use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Edns, Message};
 use std::{
+    future::poll_fn,
     net::SocketAddr,
     sync::Arc,
+    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -54,6 +56,22 @@ pub trait DatagramProvider: Send + Sync {
         server: SocketAddr,
         timeout: Duration,
     ) -> Result<Box<dyn DatagramSocket>>;
+}
+
+// Bound one poll's work when a provider returns a succession of ready but
+// unusable datagrams. No timer, task spawn or allocation is necessary.
+pub(super) async fn yield_after_discard() {
+    let mut yielded = false;
+    poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
 }
 
 fn decode_candidate(
@@ -137,6 +155,7 @@ impl DatagramBackend {
             if let Some(response) = decode_candidate(sent, data, Message::decode) {
                 return Ok(response);
             }
+            yield_after_discard().await;
         }
     }
     async fn resolve_until(&self, query: &Message, deadline: Instant) -> Result<Message> {

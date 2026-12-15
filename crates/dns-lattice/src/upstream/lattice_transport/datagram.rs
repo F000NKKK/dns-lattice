@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use transport_lattice::platform::{ConnectedUdpSocket, UdpConnect};
 
-use crate::upstream::{DatagramProvider, DatagramSocket};
+use crate::upstream::{DatagramProvider, DatagramSocket, datagram::yield_after_discard};
 
 /// DNS datagram provider backed by the common connected UDP contract.
 ///
@@ -125,17 +125,7 @@ impl<S: ConnectedUdpSocket, C: Clock> DatagramSocket for Socket<S, C> {
                 return Ok(received.len);
             }
             // A stream of discarded packets must not starve other tasks.
-            let mut yielded = false;
-            std::future::poll_fn(|cx| {
-                if yielded {
-                    std::task::Poll::Ready(())
-                } else {
-                    yielded = true;
-                    cx.waker().wake_by_ref();
-                    std::task::Poll::Pending
-                }
-            })
-            .await;
+            yield_after_discard().await;
         }
     }
 }
