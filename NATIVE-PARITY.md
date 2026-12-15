@@ -80,6 +80,12 @@ POST whose resolver stays pending. The server deadline drops that resolution
 exactly once and admits a second TLS client, which receives a valid GET
 answer. The first client cannot time out before the listener in these tests.
 
+`TransportTcpBackend` supports both a pipelined pool and one-shot TCP without
+background tasks. The native UDP backend uses the same implementation for
+truncation fallback, including with pooling disabled. The loopback tests
+verify a fresh connection per one-shot request, the original wire ID and
+closed sockets after success or validation failure.
+
 The native TCP demultiplexing fixture pipelines eight requests with the same
 caller ID on one loopback connection. The peer checks that their wire IDs
 are distinct and replies in reverse order; each caller gets its own question

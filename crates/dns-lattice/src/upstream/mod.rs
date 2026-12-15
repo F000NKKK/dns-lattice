@@ -130,7 +130,7 @@ pub use byte_stream::{ByteStream, StreamBackend, StreamProvider};
 #[cfg(feature = "lattice-transport")]
 mod lattice_transport;
 #[cfg(feature = "lattice-transport")]
-pub use lattice_transport::{TransportDatagramProvider, TransportTcpProvider};
+pub use lattice_transport::{TransportDatagramProvider, TransportTcpBackend, TransportTcpProvider};
 
 #[cfg(feature = "lattice-tls")]
 mod lattice_tls;

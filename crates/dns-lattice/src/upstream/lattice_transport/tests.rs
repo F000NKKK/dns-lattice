@@ -296,6 +296,72 @@ fn native_tcp_cancelled_query(max_in_flight: usize, unsolicited: u64) {
 }
 
 #[test]
+fn native_one_shot_tcp_closes_each_socket_and_does_not_spawn_tasks() {
+    let mut runtime = Runtime::new().unwrap();
+    let handle = runtime.handle();
+    let provider = NativeProvider::new(handle.reactor().clone());
+    let clock = Arc::new(crate::test_runtime::ManualExecutor::new(handle));
+    crate::test_runtime::drive(&mut runtime, async {
+        let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let backend = TransportTcpBackend::new(
+            TcpBackendConfig {
+                server: listener.local_addr().unwrap(),
+                connect_timeout: Duration::from_secs(2),
+                read_timeout: Duration::from_secs(2),
+            },
+            PoolConfig::disabled(),
+            provider,
+            Arc::clone(&clock),
+        )
+        .unwrap();
+        assert_eq!(clock.task_count(), 0, "construction does not spawn tasks");
+        let ids = [61, 62, 63];
+        let server = async {
+            for id in ids {
+                let (mut reader, mut writer) = listener.accept().await.unwrap().split();
+                let mut answer = read_message(&mut reader, &mut Vec::new()).await;
+                assert_eq!(
+                    answer.header.id, id,
+                    "single-use TCP keeps the original wire ID"
+                );
+                answer.header.qr = true;
+                if id == 62 {
+                    answer.header.id += 1;
+                }
+                write_all(&mut writer, &encode_frame(&answer).unwrap())
+                    .await
+                    .unwrap();
+                let mut bytes = Vec::with_capacity(32);
+                assert_eq!(
+                    reader.read_append(&mut bytes).await.unwrap(),
+                    0,
+                    "no next query is sent on a single-use socket"
+                );
+            }
+        };
+        let client = async {
+            for id in ids {
+                let request = query(id, "example.com");
+                let answer = backend.resolve(&request).await;
+                if id == 62 {
+                    assert!(matches!(answer, Err(Error::Transport(_))), "{answer:?}");
+                } else {
+                    let answer = answer.unwrap();
+                    assert_eq!(answer.header.id, id);
+                    assert_eq!(answer.questions, request.questions);
+                }
+            }
+        };
+        async_lattice::join!(server, client);
+        assert_eq!(backend.pool_stats(), PoolStats::default());
+        assert_eq!(clock.task_count(), 0, "no DNS worker was spawned");
+    });
+    assert_eq!(runtime.task_count(), 0);
+}
+
+#[test]
 fn expired_connect_budget_does_not_open_a_socket() {
     let mut runtime = Runtime::new().unwrap();
     let clock = Arc::new(runtime.handle());
@@ -366,12 +432,22 @@ fn native_udp_accepts_valid_answers_after_short_id_and_header_datagrams() {
 
 #[test]
 fn native_udp_retries_without_edns_then_falls_back_to_native_tcp() {
-    native_truncated_udp_fallback(false);
+    native_truncated_udp_fallback(false, PoolConfig::new().max_connections(1));
 }
 
 #[test]
 fn native_udp_then_truncated_tcp_does_not_retry_the_query() {
-    native_truncated_udp_fallback(true);
+    native_truncated_udp_fallback(true, PoolConfig::new().max_connections(1));
+}
+
+#[test]
+fn native_udp_falls_back_to_one_shot_tcp_when_pooling_is_disabled() {
+    native_truncated_udp_fallback(false, PoolConfig::disabled());
+}
+
+#[test]
+fn native_udp_rejects_truncated_one_shot_tcp_without_retry() {
+    native_truncated_udp_fallback(true, PoolConfig::disabled());
 }
 
 /// Only for the UDP half of a test fixture whose ephemeral TCP half bound
@@ -405,7 +481,7 @@ fn paired_loopback_selection_retries_only_an_unavailable_candidate() {
     assert!(!paired_loopback_port_unavailable(&wsaeacces, false));
 }
 
-fn native_truncated_udp_fallback(truncated_tcp: bool) {
+fn native_truncated_udp_fallback(truncated_tcp: bool, pool: PoolConfig) {
     use transport_lattice::platform::{UdpBind, UdpSocket};
 
     let mut runtime = Runtime::new().unwrap();
@@ -444,7 +520,7 @@ fn native_truncated_udp_fallback(truncated_tcp: bool) {
                     timeout,
                     bind_addr: None,
                 },
-                PoolConfig::new().max_connections(1),
+                pool,
                 provider,
                 Arc::clone(&clock),
             )
