@@ -11,14 +11,14 @@ publish = false
 # Independent consumer workspace: these dependencies are never part of the
 # published DNS Lattice package or its normal workspace dependency graph.
 [dependencies]
-async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "622e66f6cd1ae957a2ad5fba9d0c50a7dac15315", version = "0.1.0", features = ["native"] }
+async-lattice = { version = "=0.2.0", features = ["native"] }
 dns-lattice = { path = "../../crates/dns-lattice", default-features = false, features = ["native-transport"] }
-net-lattice = { git = "https://github.com/F000NKKK/net-lattice", rev = "985360a16330fd3d4691b11b12c5fccd33bec053", features = ["async"] }
-tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "a150fa9139378397ac7340938e3df8079ec2693e", default-features = false }
+net-lattice = { git = "https://github.com/F000NKKK/net-lattice", rev = "eae0d359d0d8ebdbcca7cc918add6b9b65600848", features = ["async"] }
+tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "30b72c48969d392ba46e23fa6c50e350f39fb095", default-features = false }
 
 [dev-dependencies]
 # Direct adapter access is intentional for the custom-backend composition tests.
-net-lattice-async = { git = "https://github.com/F000NKKK/net-lattice", rev = "985360a16330fd3d4691b11b12c5fccd33bec053" }
-tunnel-lattice-async = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "a150fa9139378397ac7340938e3df8079ec2693e" }
-tunnel-lattice-platform = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "a150fa9139378397ac7340938e3df8079ec2693e", features = ["async"] }
+net-lattice-async = { git = "https://github.com/F000NKKK/net-lattice", rev = "eae0d359d0d8ebdbcca7cc918add6b9b65600848" }
+tunnel-lattice-async = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "30b72c48969d392ba46e23fa6c50e350f39fb095" }
+tunnel-lattice-platform = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "30b72c48969d392ba46e23fa6c50e350f39fb095", features = ["async"] }
 futures-core = "0.3.34"
