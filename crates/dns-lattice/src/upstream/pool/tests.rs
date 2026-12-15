@@ -1,4 +1,12 @@
 use super::*;
+use crate::test_runtime::{ManualExecutor, PermitGate, turn};
+use async_lattice::runtime::{
+    oneshot,
+    scheduler::{TaskHandle, TaskStatus},
+};
+use std::task::Poll;
+
+type TestPool<K> = RuntimePool<K, ManualExecutor>;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 // ---- fake connector ---------------------------------------------------
@@ -18,7 +26,7 @@ struct FakeConn {
 /// A connector whose connects wait on a gate, can fail, and are counted.
 struct Fake {
     connects: AtomicUsize,
-    gate: tokio::sync::Semaphore,
+    gate: PermitGate,
     gated: AtomicBool,
     fail: AtomicBool,
     probes: Mutex<Vec<Arc<ConnProbe>>>,
@@ -31,7 +39,7 @@ impl Fake {
     fn new() -> Arc<Self> {
         Arc::new(Fake {
             connects: AtomicUsize::new(0),
-            gate: tokio::sync::Semaphore::new(0),
+            gate: PermitGate::new(0),
             gated: AtomicBool::new(false),
             fail: AtomicBool::new(false),
             probes: Mutex::new(Vec::new()),
@@ -79,7 +87,7 @@ impl Connector for Fake {
             std::future::pending::<()>().await;
         }
         if self.gated.load(Ordering::SeqCst) {
-            self.gate.acquire().await.expect("gate open").forget();
+            self.gate.consume().await;
         }
         if self.fail.load(Ordering::SeqCst) {
             return Err(Error::Transport("connect refused".to_string()));
@@ -109,28 +117,86 @@ fn config(connections: usize, in_flight: usize) -> PoolConfig {
         .max_in_flight(in_flight)
 }
 
-fn pool_with(config: PoolConfig, fake: &Arc<Fake>) -> Arc<Pool<Fake>> {
-    Arc::new(Pool::new(
+fn pool_with(
+    runtime: &ManualExecutor,
+    config: PoolConfig,
+    fake: &Arc<Fake>,
+) -> Arc<TestPool<Fake>> {
+    Arc::new(RuntimePool::with_runtime(
         config,
         Arc::clone(fake),
         Duration::from_secs(5),
         "tcp",
         "192.0.2.1:53",
+        Arc::new(runtime.clone()),
     ))
 }
 
-fn deadline() -> Instant {
-    LegacyClock.now() + Duration::from_secs(30)
+fn deadline(pool: &TestPool<Fake>) -> Instant {
+    pool.shared.runtime.now() + Duration::from_secs(30)
 }
 
 async fn settle() {
-    for _ in 0..16 {
-        tokio::task::yield_now().await;
+    for _ in 0..4 {
+        turn().await;
     }
 }
 
-fn permits<K: Connector>(pool: &Pool<K>) -> usize {
+fn permits<K: Connector>(pool: &TestPool<K>) -> usize {
     pool.shared.admission.available_permits()
+}
+
+struct Spawned<T> {
+    handle: TaskHandle,
+    result: oneshot::Receiver<T>,
+}
+
+impl<T> Spawned<T> {
+    fn abort(&self) {
+        self.handle.cancel();
+        assert_eq!(self.handle.status(), TaskStatus::Cancelled);
+    }
+
+    async fn join(self) -> std::result::Result<T, oneshot::Closed> {
+        self.result.await
+    }
+}
+
+fn spawn<T: Send + 'static>(
+    runtime: &ManualExecutor,
+    task: impl Future<Output = T> + Send + 'static,
+) -> Spawned<T> {
+    let (send, result) = oneshot::channel();
+    let handle = runtime.spawn_task(async move {
+        let _ = send.send(task.await);
+    });
+    Spawned { handle, result }
+}
+
+async fn at_deadline<F: Future>(
+    runtime: &ManualExecutor,
+    timeout: Duration,
+    future: F,
+) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    assert!(
+        std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx)))
+            .await
+            .is_pending()
+    );
+    settle().await;
+    runtime.advance(timeout - Duration::from_millis(1));
+    assert!(
+        std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx)))
+            .await
+            .is_pending(),
+        "must not expire early"
+    );
+    runtime.advance(Duration::from_millis(1));
+    match std::future::poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await {
+        Poll::Ready(outcome) => outcome,
+        Poll::Pending => panic!("must expire at its deadline"),
+    }
 }
 
 // ---- configuration ----------------------------------------------------

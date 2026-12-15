@@ -56,8 +56,6 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-#[cfg(all(test, feature = "tokio-runtime"))]
-use crate::executor::legacy_timer::LegacyClock;
 use async_lattice::executor::{BackgroundTask, TaskGuard, TaskSpawner};
 use async_lattice::runtime::{
     completion::Completion, semaphore::Semaphore, signal::ChangeSignal, timer::Clock,
@@ -74,7 +72,7 @@ mod admission;
 mod policy;
 
 pub(crate) use admission::RuntimePool;
-#[cfg(any(feature = "doh", feature = "doq", all(test, feature = "tokio-runtime")))]
+#[cfg(any(feature = "doh", feature = "doq"))]
 pub(crate) type Pool<K> = RuntimePool<K, crate::executor::TokioSpawner>;
 use policy::Counters;
 pub(crate) use policy::PoolHooks;
@@ -88,7 +86,7 @@ pub use policy::{PoolConfig, PoolStats};
 mod native_tests;
 #[cfg(test)]
 pub(crate) mod recorder;
-#[cfg(all(test, feature = "tokio-runtime"))]
+#[cfg(test)]
 mod tests;
 
 /// Consecutive deadline expiries on one connection, without a success in

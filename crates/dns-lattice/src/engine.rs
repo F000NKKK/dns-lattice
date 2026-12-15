@@ -5217,50 +5217,12 @@ mod tests {
     // --- In-flight coalescing. ----------------------------------------------
 
     use crate::observability::CacheEvent;
-    use async_lattice::runtime::semaphore::{OwnedPermit, Semaphore as NativeSemaphore};
+    use crate::test_runtime::PermitGate as ResponseGate;
     use std::{
         future::{Future, poll_fn},
         pin::Pin,
         task::Poll,
     };
-
-    // Hold all unavailable permits, and keep consumed ones until a test
-    // releases them. This models one-shot backend completions on Async Lattice.
-    struct ResponseGate {
-        permits: Arc<NativeSemaphore>,
-        held: Mutex<Vec<OwnedPermit>>,
-    }
-
-    impl ResponseGate {
-        fn new(available: usize) -> Self {
-            const CAPACITY: usize = 8;
-            assert!(available <= CAPACITY);
-            let permits = NativeSemaphore::new(CAPACITY);
-            let held = (available..CAPACITY)
-                .map(|_| permits.try_acquire_owned().unwrap())
-                .collect();
-            Self {
-                permits,
-                held: Mutex::new(held),
-            }
-        }
-
-        async fn consume(&self) {
-            let permit = self
-                .permits
-                .acquire_owned()
-                .await
-                .expect("test gate stays open");
-            self.held.lock().unwrap().push(permit);
-        }
-
-        fn add_permits(&self, count: usize) {
-            for _ in 0..count {
-                let permit = self.held.lock().unwrap().pop().expect("a held test permit");
-                drop(permit); // The next task is woken outside the test mutex.
-            }
-        }
-    }
 
     async fn poll_once<F: Future>(mut future: Pin<&mut F>) -> Poll<F::Output> {
         poll_fn(|cx| Poll::Ready(future.as_mut().poll(cx))).await
@@ -6413,19 +6375,7 @@ mod tests {
         }
     }
 
-    /// Gives the native scheduler a turn to poll the ready fixture tasks.
-    async fn settle() {
-        let mut yielded = false;
-        poll_fn(|cx| {
-            if std::mem::replace(&mut yielded, true) {
-                Poll::Ready(())
-            } else {
-                cx.waker().wake_by_ref();
-                Poll::Pending
-            }
-        })
-        .await;
-    }
+    use crate::test_runtime::turn as settle;
 
     fn secs(seconds: u64) -> Duration {
         Duration::from_secs(seconds)

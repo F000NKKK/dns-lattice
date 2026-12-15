@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-#[cfg(any(feature = "doh", feature = "doq", all(test, feature = "tokio-runtime")))]
+#[cfg(any(feature = "doh", feature = "doq"))]
 use crate::executor::TokioSpawner;
 use async_lattice::runtime::timer::{Clock, timeout_at};
 use async_lattice::runtime::{
@@ -142,7 +142,7 @@ pub(crate) struct RuntimePool<K: Connector, R: PoolRuntime> {
     pub(super) shared: Arc<Shared<K, R>>,
 }
 
-#[cfg(any(feature = "doh", feature = "doq", all(test, feature = "tokio-runtime")))]
+#[cfg(any(feature = "doh", feature = "doq"))]
 impl<K: Connector> RuntimePool<K, TokioSpawner> {
     /// Creates a pool.
     ///
