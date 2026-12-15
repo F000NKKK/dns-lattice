@@ -257,6 +257,12 @@ The same engine handles inbound TLS via `serve_transport_tls_until`.
 The previous Tokio-based backends and server remain behind the explicit
 `tokio-runtime` feature. No external runtime is needed in the native path.
 
+The typed TCP/DoT frame reader borrows complete messages from one reusable
+receive buffer. A partial successor remains at its original offset while
+there is space for the pending read; the reader reclaims a consumed prefix
+only when necessary before growing the buffer. This is not a guarantee of
+zero copying across TLS, decoded DNS records, or every frame boundary.
+
 ## DNS model and matching
 
 DNSSEC signature cryptography uses the runtime-independent,
