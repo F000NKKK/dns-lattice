@@ -186,6 +186,13 @@ Over one loopback TCP connection a later valid response fences processing
 of the preceding unsolicited frame. The unanswered query stays pending
 until its original deadline; a subsequent query succeeds on the same
 socket without a retry.
+The native test
+`native_tcp_reads_the_full_maximum_dns_frame_and_the_following_response`
+replaces `the_largest_answer_a_frame_can_carry_is_read_whole`. It receives
+an exact 65,535-byte DNS message over loopback, checking all 2,400 address
+records and the bytes used to reach the length boundary. The last part of
+the large frame and a second response are written together, and each
+caller receives its complete response on the same connection.
 Other legacy virtual-time tests remain for their exact clock and pool assertions.
 
 Resolver tests for routing observations, Fake IP, cache identity, TTL and

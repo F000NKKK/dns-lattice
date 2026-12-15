@@ -366,26 +366,3 @@ fn the_wire_id_sits_in_the_first_two_bytes_of_an_encoded_message() {
     assert_eq!(decoded.header.id, 0xBEEF);
     assert_eq!(decoded.questions, query.questions);
 }
-
-#[tokio::test(start_paused = true)]
-async fn the_largest_answer_a_frame_can_carry_is_read_whole() {
-    // An answer close to 64 KiB: many A records.
-    let big = script(|_, mut s| async move {
-        while let Some(q) = read_query(&mut s).await {
-            let mut answer = answer_to(&q);
-            answer.answers = (0..2400u32)
-                .map(|i| dns_lattice_model::ResourceRecord {
-                    name: Name::from_ascii("a.example").unwrap(),
-                    rtype: RecordType::A,
-                    class: Class::In,
-                    ttl: 60,
-                    rdata: dns_lattice_model::RData::A(std::net::Ipv4Addr::from(i)),
-                })
-                .collect();
-            write_message(&mut s, &answer).await;
-        }
-    });
-    let h = harness(PoolConfig::new(), big);
-    let answer = h.ask("a.example").await.unwrap();
-    assert_eq!(answer.answers.len(), 2400);
-}
