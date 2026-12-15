@@ -62,9 +62,10 @@ impl<R: AsyncRead, W: AsyncWrite> AsyncWrite for SplitIo<R, W> {
 
 impl RequestHandler {
     /// Serves DNS frames on typed read/write halves using the caller's clock.
-    /// The prefix and body share one read deadline; the entire response and
-    /// flush share one write deadline. EOF, malformed frames, and incomplete
-    /// I/O terminate the connection. No connection or I/O future is boxed.
+    /// The prefix and body share one read deadline; resolution has its own,
+    /// and the entire response and flush share a write deadline. Each phase
+    /// uses `io_timeout`. EOF, malformed frames and timeouts terminate only
+    /// this connection. No connection or I/O future is boxed.
     pub async fn serve_transport_stream(
         &self,
         reader: impl AsyncRead,
@@ -86,10 +87,17 @@ impl RequestHandler {
         loop {
             let end = deadline(clock, io_timeout)?;
             let payload = outcome(timeout_at(clock, end, frames.next(&mut session)).await)?;
-            let response = self
-                .handle_stream_message(payload)
-                .await
-                .ok_or_else(|| Error::Transport("malformed or unencodable DNS message".into()))?;
+            // A stalled resolver must not hold the connection permit after
+            // this phase expires, even when all request bytes arrived in time.
+            let end = deadline(clock, io_timeout)?;
+            let response = outcome(
+                timeout_at(clock, end, async {
+                    self.handle_stream_message(payload).await.ok_or_else(|| {
+                        Error::Transport("malformed or unencodable DNS message".into())
+                    })
+                })
+                .await,
+            )?;
             let end = deadline(clock, io_timeout)?;
             outcome(timeout_at(clock, end, write_frame(&mut session, &response)).await)?;
             // A stream with continuously ready frames must yield to other
@@ -172,7 +180,7 @@ impl RequestHandler {
 pub struct TlsListenerTimeouts {
     /// Maximum duration of a TLS handshake after acceptance.
     pub handshake: Duration,
-    /// Maximum duration of each complete frame read or write.
+    /// Maximum duration of each complete frame read, DNS resolution or write.
     pub io: Duration,
 }
 

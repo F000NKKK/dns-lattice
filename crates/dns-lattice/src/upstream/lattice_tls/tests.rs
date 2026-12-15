@@ -1212,3 +1212,5 @@ fn assert_native_doh_error_origin(close_before_tls: bool) {
 
 #[cfg(feature = "lattice-http2")]
 mod secure_composition;
+
+mod listener_deadline;

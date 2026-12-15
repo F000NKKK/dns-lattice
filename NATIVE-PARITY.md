@@ -60,6 +60,12 @@ a second waiter receives and reuses that same connection. This fixture uses
 a controlled connector, not a TCP socket. Legacy virtual-time idle/lifetime
 tests remain separate.
 
+The native framed listeners give each complete read, resolution and write
+a separate caller-configured deadline. A DoT loopback fixture first fills
+the only connection slot with a fully received query whose backend does not
+respond. Its resolution expires and releases the slot; a second client
+authenticates and receives an answer without restarting the listener.
+
 The native TCP cancellation fixture waits for the real loopback peer to read
 the cancelled query before dropping the caller. The peer sends its late reply
 after it receives the next request, on the same connection. It checks wire ID
