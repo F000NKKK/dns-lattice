@@ -1,0 +1,350 @@
+use std::{
+    collections::VecDeque,
+    future::pending,
+    io,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context, Poll, Waker},
+    time::Instant,
+};
+
+use async_lattice::io::{AsyncRead, AsyncWrite};
+use async_trait::async_trait;
+use dns_lattice_async::wire::encode_frame_with_id;
+use dns_lattice_model::{
+    Class, Header, Message, Name, Opcode, Question, RecordType, SplitDnsPolicy, UpstreamGroupId,
+};
+use futures_util::FutureExt;
+use quic_lattice::{model::StreamId, platform::Bidirectional};
+
+use super::*;
+use crate::{engine::Resolver, upstream::UpstreamBackend};
+
+const BUDGET: Duration = Duration::from_secs(2);
+
+struct TestClock(Mutex<Instant>);
+
+impl TestClock {
+    fn new() -> Self {
+        Self(Mutex::new(Instant::now()))
+    }
+}
+
+impl Clock for TestClock {
+    fn now(&self) -> Instant {
+        *self.0.lock().unwrap()
+    }
+
+    async fn sleep_until(&self, end: Instant) {
+        std::future::poll_fn(|_| {
+            if self.now() >= end {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
+    }
+}
+
+#[derive(Default)]
+struct Log {
+    sent: Vec<(u64, Vec<u8>)>,
+    reset: Vec<(u64, u64)>,
+    stop: Vec<(u64, u64)>,
+    close: Vec<u64>,
+}
+
+type Journal = Arc<Mutex<Log>>;
+
+struct WriteHalf {
+    id: StreamId,
+    journal: Journal,
+    bytes: Vec<u8>,
+}
+
+struct ReadHalf {
+    id: StreamId,
+    journal: Journal,
+    bytes: VecDeque<u8>,
+    fin: bool,
+}
+
+impl AsyncWrite for WriteHalf {
+    async fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let n = 3.min(data.len());
+        self.bytes.extend_from_slice(&data[..n]);
+        Ok(n)
+    }
+
+    async fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl SendStream for WriteHalf {
+    fn id(&self) -> StreamId {
+        self.id
+    }
+
+    async fn finish(self) -> io::Result<()> {
+        self.journal
+            .lock()
+            .unwrap()
+            .sent
+            .push((self.id.get(), self.bytes));
+        Ok(())
+    }
+
+    fn reset(self, code: ApplicationErrorCode) -> io::Result<()> {
+        self.journal
+            .lock()
+            .unwrap()
+            .reset
+            .push((self.id.get(), code.get()));
+        Ok(())
+    }
+}
+
+impl AsyncRead for ReadHalf {
+    async fn read_append(&mut self, dest: &mut Vec<u8>) -> io::Result<usize> {
+        let n = (dest.capacity() - dest.len()).min(1).min(self.bytes.len());
+        if n == 0 && !self.fin {
+            return pending().await;
+        }
+        dest.extend(self.bytes.drain(..n));
+        Ok(n)
+    }
+}
+
+impl ReceiveStream for ReadHalf {
+    fn id(&self) -> StreamId {
+        self.id
+    }
+
+    fn stop(self, code: ApplicationErrorCode) -> io::Result<()> {
+        self.journal
+            .lock()
+            .unwrap()
+            .stop
+            .push((self.id.get(), code.get()));
+        Ok(())
+    }
+}
+
+struct TestConnection {
+    streams: Mutex<VecDeque<(Vec<u8>, bool)>>,
+    ids: AtomicUsize,
+    journal: Journal,
+}
+
+impl TestConnection {
+    fn new(streams: impl IntoIterator<Item = (Vec<u8>, bool)>) -> Self {
+        Self {
+            streams: Mutex::new(streams.into_iter().collect()),
+            ids: AtomicUsize::new(0),
+            journal: Journal::default(),
+        }
+    }
+}
+
+impl Connection for TestConnection {
+    type Send = WriteHalf;
+    type Receive = ReadHalf;
+
+    async fn open_bi(&self, _: Instant) -> io::Result<Bidirectional<WriteHalf, ReadHalf>> {
+        unreachable!()
+    }
+
+    async fn accept_bi(
+        &self,
+        _: Instant,
+    ) -> io::Result<Option<Bidirectional<WriteHalf, ReadHalf>>> {
+        let Some((bytes, fin)) = self.streams.lock().unwrap().pop_front() else {
+            return Ok(None);
+        };
+        let id = StreamId::new(4 * self.ids.fetch_add(1, Ordering::SeqCst) as u64).unwrap();
+        Ok(Some((
+            WriteHalf {
+                id,
+                journal: Arc::clone(&self.journal),
+                bytes: Vec::new(),
+            },
+            ReadHalf {
+                id,
+                journal: Arc::clone(&self.journal),
+                bytes: bytes.into(),
+                fin,
+            },
+        )))
+    }
+
+    async fn open_uni(&self, _: Instant) -> io::Result<WriteHalf> {
+        unreachable!()
+    }
+
+    async fn accept_uni(&self, _: Instant) -> io::Result<Option<ReadHalf>> {
+        unreachable!()
+    }
+
+    fn close(&self, code: ApplicationErrorCode) -> io::Result<()> {
+        self.journal.lock().unwrap().close.push(code.get());
+        Ok(())
+    }
+}
+
+struct Counter(Arc<AtomicUsize>);
+
+#[async_trait]
+impl UpstreamBackend for Counter {
+    async fn resolve(&self, query: &Message) -> Result<Message> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        let mut reply = query.clone();
+        reply.header.qr = true;
+        Ok(reply)
+    }
+}
+
+fn handler() -> (RequestHandler, Arc<AtomicUsize>) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let group = UpstreamGroupId::new("loopback");
+    let policy = SplitDnsPolicy::builder()
+        .default_group(group.clone())
+        .build();
+    (
+        RequestHandler::new(Arc::new(
+            Resolver::builder(policy)
+                .backend(group, Counter(Arc::clone(&calls)))
+                .build(),
+        )),
+        calls,
+    )
+}
+
+fn query(name: &str) -> Message {
+    Message {
+        header: Header {
+            id: 0,
+            qr: false,
+            opcode: Opcode::Query,
+            authoritative: false,
+            truncated: false,
+            recursion_desired: true,
+            recursion_available: false,
+            authenticated_data: false,
+            checking_disabled: false,
+            rcode: Rcode::NoError,
+        },
+        questions: vec![Question {
+            name: Name::from_ascii(name).unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::In,
+        }],
+        answers: vec![],
+        authorities: vec![],
+        additionals: vec![],
+    }
+}
+
+fn serve(handler: &RequestHandler, conn: &TestConnection) -> Result<bool> {
+    handler
+        .serve_lattice_doq_exchange(conn, &TestClock::new(), BUDGET)
+        .now_or_never()
+        .unwrap()
+}
+
+fn decode(frame: &[u8]) -> Message {
+    assert_eq!(
+        u16::from_be_bytes(frame[..2].try_into().unwrap()) as usize,
+        frame.len() - 2
+    );
+    Message::decode_exact(&frame[2..]).unwrap()
+}
+
+#[test]
+fn two_fragmented_exchanges_reuse_connection_and_close_neither_stream_early() {
+    let (handler, calls) = handler();
+    let first = query("first.example");
+    let second = query("second.example");
+    let conn = TestConnection::new([
+        (encode_frame_with_id(&first, 0).unwrap(), true),
+        (encode_frame_with_id(&second, 0).unwrap(), true),
+    ]);
+    assert_eq!(serve(&handler, &conn), Ok(true));
+    assert_eq!(serve(&handler, &conn), Ok(true));
+    assert_eq!(serve(&handler, &conn), Ok(false));
+    let log = conn.journal.lock().unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(log.sent.len(), 2);
+    for ((id, reply), request) in log.sent.iter().zip([first, second]) {
+        assert_eq!(*id % 4, 0);
+        let reply = decode(reply);
+        assert!(reply.header.qr);
+        assert_eq!(reply.header.id, 0);
+        assert_eq!(reply.questions, request.questions);
+    }
+    assert!(log.close.is_empty() && log.reset.is_empty() && log.stop.is_empty());
+}
+
+#[test]
+fn incomplete_exchange_can_time_out_without_blocking_a_second_stream() {
+    let (handler, calls) = handler();
+    let request = query("query.example");
+    let wire = encode_frame_with_id(&request, 0).unwrap();
+    let conn = TestConnection::new([(wire.clone(), false), (wire, true)]);
+    let clock = TestClock::new();
+    let mut stalled = std::pin::pin!(handler.serve_lattice_doq_exchange(&conn, &clock, BUDGET));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(stalled.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(serve(&handler, &conn), Ok(true));
+    *clock.0.lock().unwrap() += BUDGET;
+    assert_eq!(
+        stalled.as_mut().poll(&mut cx),
+        Poll::Ready(Err(Error::Timeout))
+    );
+    let log = conn.journal.lock().unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(log.sent[0].0, 4);
+    assert_eq!(log.reset, [(0, 3)]);
+    assert_eq!(log.stop, [(0, 3)]);
+    assert!(log.close.is_empty());
+}
+
+#[test]
+fn malformed_messages_close_connection_before_resolving() {
+    let (handler, calls) = handler();
+    let request = query("query.example");
+    let wire = encode_frame_with_id(&request, 0).unwrap();
+    let mut response = request.clone();
+    response.header.qr = true;
+    for bad in [
+        encode_frame_with_id(&request, 1).unwrap(),
+        encode_frame_with_id(&response, 0).unwrap(),
+        wire[..wire.len() - 1].to_vec(),
+        [wire.as_slice(), wire.as_slice()].concat(),
+    ] {
+        let conn = TestConnection::new([(bad, true)]);
+        assert!(matches!(serve(&handler, &conn), Err(Error::Transport(_))));
+        let log = conn.journal.lock().unwrap();
+        assert_eq!(log.close, [2]);
+        assert!(log.sent.is_empty());
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn zone_transfer_returns_not_implemented_without_calling_resolver() {
+    let (handler, calls) = handler();
+    let mut request = query("query.example");
+    request.questions[0].qtype = RecordType::Other(252);
+    let conn = TestConnection::new([(encode_frame_with_id(&request, 0).unwrap(), true)]);
+    assert_eq!(serve(&handler, &conn), Ok(true));
+    let log = conn.journal.lock().unwrap();
+    let reply = decode(&log.sent[0].1);
+    assert_eq!(reply.header.rcode, Rcode::NotImp);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(log.close.is_empty());
+}

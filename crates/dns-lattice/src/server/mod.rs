@@ -9,6 +9,8 @@
 mod answer;
 mod datagram_loop;
 mod handler;
+#[cfg(feature = "lattice-doq")]
+mod lattice_doq;
 mod listener;
 mod stream_loop;
 pub use handler::RequestHandler;

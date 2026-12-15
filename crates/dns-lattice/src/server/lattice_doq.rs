@@ -1,0 +1,144 @@
+//! Inbound DoQ exchanges on an authenticated QUIC Lattice connection.
+
+use std::time::Duration;
+
+use async_lattice::{
+    io::write_all,
+    runtime::timer::{Clock, TimeoutResult, timeout_at},
+};
+use dns_lattice_async::wire::encode_frame_into_with_id;
+use dns_lattice_core::{Error, Result};
+use dns_lattice_model::Rcode;
+use quic_lattice::{
+    model::{ApplicationErrorCode, Direction, EndpointRole},
+    platform::{Connection, ReceiveStream, SendStream},
+};
+
+use super::{RequestHandler, answer::local_response};
+use crate::doq::{
+    INTERNAL_ERROR, PROTOCOL_ERROR, REQUEST_CANCELLED, io_error, is_zone_transfer, receive_message,
+    reject_keepalive,
+};
+
+struct Active<S: SendStream, R: ReceiveStream> {
+    send: Option<S>,
+    receive: Option<R>,
+    code: ApplicationErrorCode,
+}
+
+impl<S: SendStream, R: ReceiveStream> Drop for Active<S, R> {
+    fn drop(&mut self) {
+        if let Some(send) = self.send.take() {
+            let _ = send.reset(self.code);
+        }
+        if let Some(receive) = self.receive.take() {
+            let _ = receive.stop(self.code);
+        }
+    }
+}
+
+impl RequestHandler {
+    /// Accepts and answers one client-initiated bidirectional DoQ stream.
+    ///
+    /// The caller supplies a server-side connection authenticated by TLS 1.3
+    /// with ALPN `doq`, without early data. The timeout covers acceptance
+    /// through reply completion. Returns `Ok(false)` when the connection has
+    /// ended, `Ok(true)` after a reply. Success and cancellation do not close
+    /// the connection, so another stream may reuse it. Protocol violations
+    /// close the connection with `DOQ_PROTOCOL_ERROR`.
+    ///
+    /// The caller controls connection admission, concurrent calls, and
+    /// transport-level enforcement against unidirectional streams. No socket,
+    /// listener, background task or transfer streaming is created here.
+    pub async fn serve_lattice_doq_exchange(
+        &self,
+        connection: &impl Connection,
+        clock: &impl Clock,
+        timeout: Duration,
+    ) -> Result<bool> {
+        let deadline = clock.now().checked_add(timeout).ok_or(Error::Timeout)?;
+        match timeout_at(clock, deadline, async {
+            let Some((send, receive)) = connection.accept_bi(deadline).await.map_err(io_error)?
+            else {
+                return Ok(false);
+            };
+            let stream = send.id();
+            let valid = stream == receive.id()
+                && stream.initiator() == EndpointRole::Client
+                && stream.direction() == Direction::Bidirectional;
+            let mut active = Active {
+                send: Some(send),
+                receive: Some(receive),
+                code: REQUEST_CANCELLED,
+            };
+            if !valid {
+                active.code = INTERNAL_ERROR;
+                let _ = connection.close(INTERNAL_ERROR);
+                return Err(Error::Transport(
+                    "DoQ endpoint returned invalid stream halves".into(),
+                ));
+            }
+
+            let mut frame = Vec::new();
+            let query = match receive_message(active.receive.as_mut().unwrap(), &mut frame).await {
+                Ok(query) if !query.header.qr => query,
+                Ok(_) => {
+                    let _ = connection.close(PROTOCOL_ERROR);
+                    active.code = PROTOCOL_ERROR;
+                    return Err(Error::Transport("DoQ client sent a response".into()));
+                }
+                Err((code, error)) => {
+                    if code == PROTOCOL_ERROR || code == INTERNAL_ERROR {
+                        let _ = connection.close(code);
+                    }
+                    active.code = code;
+                    return Err(error);
+                }
+            };
+            drop(active.receive.take());
+            if clock.now() >= deadline {
+                return Err(Error::Timeout);
+            }
+            let mut answer = if is_zone_transfer(&query) {
+                local_response(&query, Rcode::NotImp)
+            } else {
+                self.answer_message(&query).await
+            };
+            if answer.header.truncated || reject_keepalive(&answer).is_err() {
+                answer = local_response(&query, Rcode::ServFail);
+            }
+            answer.header.truncated = false;
+            frame.clear();
+            if encode_frame_into_with_id(&answer, 0, &mut frame).is_err() {
+                let mut failure = local_response(&query, Rcode::ServFail);
+                failure.header.truncated = false;
+                encode_frame_into_with_id(&failure, 0, &mut frame)?;
+            }
+            if clock.now() >= deadline {
+                return Err(Error::Timeout);
+            }
+            write_all(active.send.as_mut().unwrap(), &frame)
+                .await
+                .map_err(io_error)?;
+            if clock.now() >= deadline {
+                return Err(Error::Timeout);
+            }
+            active
+                .send
+                .take()
+                .unwrap()
+                .finish()
+                .await
+                .map_err(io_error)?;
+            Ok(true)
+        })
+        .await
+        {
+            TimeoutResult::Value(result) => result,
+            TimeoutResult::Elapsed => Err(Error::Timeout),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

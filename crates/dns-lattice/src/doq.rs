@@ -1,0 +1,101 @@
+//! Shared DoQ message framing, transport errors and EDNS policy.
+
+use std::io;
+
+use dns_lattice_core::{Error, Result};
+use dns_lattice_model::{Message, RecordType};
+use quic_lattice::{model::ApplicationErrorCode, platform::ReceiveStream};
+
+pub(crate) const NO_ERROR: ApplicationErrorCode = ApplicationErrorCode::new(0).unwrap();
+pub(crate) const INTERNAL_ERROR: ApplicationErrorCode = ApplicationErrorCode::new(1).unwrap();
+pub(crate) const PROTOCOL_ERROR: ApplicationErrorCode = ApplicationErrorCode::new(2).unwrap();
+pub(crate) const REQUEST_CANCELLED: ApplicationErrorCode = ApplicationErrorCode::new(3).unwrap();
+const DNS_HEADER: usize = 12;
+pub(crate) const TCP_KEEPALIVE: u16 = 11;
+
+pub(crate) fn is_zone_transfer(query: &Message) -> bool {
+    query
+        .questions
+        .iter()
+        .any(|q| matches!(q.qtype, RecordType::Other(251 | 252)))
+}
+
+pub(crate) async fn receive_message(
+    stream: &mut impl ReceiveStream,
+    frame: &mut Vec<u8>,
+) -> std::result::Result<Message, (ApplicationErrorCode, Error)> {
+    debug_assert!(frame.is_empty());
+    let bad = |message: &str| (PROTOCOL_ERROR, Error::Transport(message.into()));
+    let mut end = None;
+    loop {
+        // Once the length is known, reserve enough for the payload and one
+        // byte to distinguish a clean FIN from a second message.
+        let wanted = end.map_or(2, |end: usize| end + 1);
+        if frame.capacity() < wanted {
+            frame.reserve_exact(wanted - frame.len());
+        }
+        let before = frame.len();
+        let spare = frame.capacity() - before;
+        let n = stream
+            .read_append(frame)
+            .await
+            .map_err(|e| (REQUEST_CANCELLED, io_error(e)))?;
+        if n > spare || before.checked_add(n) != Some(frame.len()) {
+            return Err((
+                INTERNAL_ERROR,
+                Error::Transport("DoQ endpoint violated read contract".into()),
+            ));
+        }
+        if n == 0 {
+            break;
+        }
+        if end.is_none()
+            && let Some(prefix) = frame.first_chunk::<2>()
+        {
+            let length = usize::from(u16::from_be_bytes(*prefix));
+            if length < DNS_HEADER {
+                return Err(bad("DoQ DNS message shorter than its header"));
+            }
+            end = Some(2 + length);
+        }
+        if end.is_some_and(|end| frame.len() > end) {
+            return Err(bad("DoQ stream contains bytes after its DNS message"));
+        }
+    }
+    if end != Some(frame.len()) {
+        return Err(bad("DoQ stream ended before a complete DNS message"));
+    }
+
+    let payload = &frame[2..];
+    if payload[..2] != [0, 0] {
+        return Err(bad("DoQ message ID is not zero"));
+    }
+    let message = Message::decode_exact(payload).map_err(|error| {
+        (
+            PROTOCOL_ERROR,
+            Error::Transport(format!("invalid DoQ message: {error}")),
+        )
+    })?;
+    reject_keepalive(&message).map_err(|error| (PROTOCOL_ERROR, error))?;
+    Ok(message)
+}
+
+pub(crate) fn reject_keepalive(message: &Message) -> Result<()> {
+    if message
+        .has_edns_option(TCP_KEEPALIVE)
+        .map_err(|error| Error::Transport(format!("invalid DoQ EDNS options: {error}")))?
+    {
+        return Err(Error::Transport(
+            "EDNS TCP keepalive is not allowed over DoQ".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn io_error(error: io::Error) -> Error {
+    if error.kind() == io::ErrorKind::TimedOut {
+        Error::Timeout
+    } else {
+        Error::Transport(format!("DoQ I/O: {error}"))
+    }
+}

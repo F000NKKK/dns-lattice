@@ -1,5 +1,6 @@
 use std::{
     future::pending,
+    io,
     sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
     time::Instant,
@@ -7,11 +8,12 @@ use std::{
 
 use async_lattice::io::{AsyncRead, AsyncWrite};
 use dns_lattice_async::wire::encode_frame_with_id;
-use dns_lattice_model::{Class, Header, Name, Opcode, Question, Rcode};
+use dns_lattice_model::{Class, Header, Name, Opcode, Question, Rcode, RecordType};
 use futures_util::FutureExt;
 use quic_lattice::{model::StreamId, platform::Bidirectional};
 
 use super::*;
+use crate::doq::TCP_KEEPALIVE;
 
 struct ManualClock(Arc<Mutex<Instant>>);
 

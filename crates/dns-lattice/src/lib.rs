@@ -295,6 +295,8 @@
 #![warn(missing_docs)]
 
 pub mod cache;
+#[cfg(feature = "lattice-doq")]
+mod doq;
 pub mod engine;
 /// Executor-neutral background task and timer interfaces.
 pub mod executor;

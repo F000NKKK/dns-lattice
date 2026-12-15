@@ -11,12 +11,26 @@ pub fn encode_frame(message: &Message) -> Result<Vec<u8>> {
 
 /// Encodes the DNS message once and overwrites just its transaction ID.
 pub fn encode_frame_with_id(message: &Message, id: u16) -> Result<Vec<u8>> {
-    let mut frame = vec![0; 2];
-    message.encode_into(&mut frame)?;
-    let len = u16::try_from(frame.len() - 2).map_err(|_| Error::MessageTooLong)?;
-    frame[..2].copy_from_slice(&len.to_be_bytes());
-    frame[2..4].copy_from_slice(&id.to_be_bytes());
+    let mut frame = Vec::new();
+    encode_frame_into_with_id(message, id, &mut frame)?;
     Ok(frame)
+}
+
+/// Appends a length-prefixed frame into existing storage, with an explicit
+/// transaction ID. An encoding error leaves the existing prefix untouched.
+pub fn encode_frame_into_with_id(message: &Message, id: u16, frame: &mut Vec<u8>) -> Result<()> {
+    let start = frame.len();
+    frame.extend_from_slice(&[0; 2]);
+    let result = message.encode_into(frame).and_then(|()| {
+        let len = u16::try_from(frame.len() - start - 2).map_err(|_| Error::MessageTooLong)?;
+        frame[start..start + 2].copy_from_slice(&len.to_be_bytes());
+        frame[start + 2..start + 4].copy_from_slice(&id.to_be_bytes());
+        Ok(())
+    });
+    if result.is_err() {
+        frame.truncate(start);
+    }
+    result
 }
 
 /// A malformed response is an upstream failure, not a caller-input error.
