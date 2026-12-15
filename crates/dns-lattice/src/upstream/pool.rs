@@ -68,8 +68,6 @@ use tokio::task::AbortHandle;
 
 #[cfg(feature = "doh")]
 use crate::executor::TokioTask;
-#[cfg(all(test, feature = "tokio-runtime"))]
-use crate::executor::{TokioSpawner, TokioTask as TestTokioTask};
 use crate::observability::PoolCloseReason;
 
 mod admission;

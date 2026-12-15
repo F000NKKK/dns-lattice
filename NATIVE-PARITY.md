@@ -57,8 +57,11 @@ without changing socket sharing, privileges or DNS behavior.
 The no-default-features pool suite runs connect ownership on Async Lattice:
 cancelling the first waiter releases its permit but not the pool's connect;
 a second waiter receives and reuses that same connection. This fixture uses
-a controlled connector, not a TCP socket. Legacy virtual-time idle/lifetime
-tests remain separate.
+a controlled connector, not a TCP socket. The explicit runtime contract also
+uses an injected logical clock on the native scheduler: an already expired
+request starts no task, and the janitor closes the idle connection at its
+logical deadline without an explicit sweep. Other legacy virtual-time
+idle/lifetime cases remain separate.
 
 The native framed listeners give each complete read, resolution and write
 a separate caller-configured deadline. A DoT loopback fixture first fills

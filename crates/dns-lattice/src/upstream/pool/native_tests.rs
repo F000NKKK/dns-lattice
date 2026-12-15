@@ -7,7 +7,10 @@ use std::{
     task::Poll,
 };
 
-use async_lattice::{native::Runtime, runtime::oneshot};
+use async_lattice::{
+    native::{Runtime, RuntimeHandle},
+    runtime::oneshot,
+};
 
 #[test]
 fn connect_signal_wakes_followers_without_a_tokio_runtime() {
@@ -53,6 +56,7 @@ fn dropping_connect_publisher_wakes_waiters_with_abandoned_error() {
 struct GatedConnector {
     attempts: AtomicUsize,
     gate: Mutex<Option<Gate>>,
+    closed: Mutex<Option<oneshot::Sender<usize>>>,
 }
 
 struct Gate {
@@ -76,6 +80,12 @@ impl Connector for GatedConnector {
     fn is_alive(&self, _: &Self::Conn) -> bool {
         true
     }
+
+    fn close(&self, conn: &Self::Conn) {
+        if let Some(closed) = lock(&self.closed).take() {
+            let _ = closed.send(*conn);
+        }
+    }
 }
 
 async fn assert_pending<T>(mut future: Pin<&mut impl Future<Output = T>>) {
@@ -96,6 +106,7 @@ fn native_pool_connect_survives_cancelling_the_first_waiter() {
             entered,
             release: gate,
         })),
+        closed: Mutex::new(None),
     });
     let mut runtime = Runtime::new().unwrap();
     let clock = Arc::new(runtime.handle());
@@ -133,6 +144,101 @@ fn native_pool_connect_survives_cancelling_the_first_waiter() {
         assert!(next.is_reused());
         assert_eq!(pool.stats().connections_opened(), 1);
         assert_eq!(pool.stats().reused_queries(), 1);
+    });
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}
+
+/// A logical clock driven explicitly by the test. The actual tasks still
+/// run on Async Lattice and use its ordinary task ownership.
+struct ManualPoolRuntime {
+    executor: RuntimeHandle,
+    now: Mutex<Instant>,
+    changed: ChangeSignal,
+    spawned: AtomicUsize,
+}
+
+impl ManualPoolRuntime {
+    fn advance(&self, elapsed: Duration) {
+        *lock(&self.now) += elapsed;
+        self.changed.notify();
+    }
+}
+
+impl Clock for ManualPoolRuntime {
+    fn now(&self) -> Instant {
+        *lock(&self.now)
+    }
+
+    async fn sleep_until(&self, deadline: Instant) {
+        loop {
+            let changed = self.changed.listen();
+            if self.now() >= deadline {
+                return;
+            }
+            changed.wait().await;
+        }
+    }
+}
+
+impl TaskSpawner for ManualPoolRuntime {
+    type Handle = <RuntimeHandle as TaskSpawner>::Handle;
+
+    fn spawn_task(&self, task: impl Future<Output = ()> + Send + 'static) -> Self::Handle {
+        self.spawned.fetch_add(1, Ordering::SeqCst);
+        self.executor.spawn_task(task)
+    }
+}
+
+#[test]
+fn pool_respects_explicit_runtime_clock_and_scheduler() {
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(ManualPoolRuntime {
+        executor: runtime.handle(),
+        now: Mutex::new(Instant::now() + Duration::from_secs(100)),
+        changed: ChangeSignal::new(),
+        spawned: AtomicUsize::new(0),
+    });
+    let (closed, observed) = oneshot::channel();
+    let connector = Arc::new(GatedConnector {
+        attempts: AtomicUsize::new(0),
+        gate: Mutex::new(None),
+        closed: Mutex::new(Some(closed)),
+    });
+    crate::test_runtime::drive(&mut runtime, async {
+        let pool = RuntimePool::with_runtime(
+            PoolConfig::new()
+                .max_connections(1)
+                .max_in_flight(1)
+                .idle_timeout(Duration::from_secs(20)),
+            Arc::clone(&connector),
+            Duration::from_secs(5),
+            "tcp",
+            "192.0.2.1:53",
+            Arc::clone(&clock),
+        );
+        assert!(matches!(
+            pool.acquire(clock.now()).await,
+            Err(Error::Timeout)
+        ));
+        assert_eq!(clock.spawned.load(Ordering::SeqCst), 0);
+        let lease = pool
+            .acquire(clock.now() + Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(**lease.conn(), 1);
+        assert_eq!(connector.attempts.load(Ordering::SeqCst), 1);
+        assert_eq!(clock.spawned.load(Ordering::SeqCst), 2);
+        drop(lease);
+
+        clock.advance(Duration::from_secs(19));
+        pool.sweep();
+        assert_eq!(pool.stats().connections_open(), 1);
+        clock.advance(Duration::from_secs(1));
+        // Let the janitor wake itself: do not call sweep after this advance.
+        assert_eq!(observed.await.unwrap(), 1);
+        assert_eq!(pool.stats().connections_open(), 0);
+        assert_eq!(pool.stats().closed_idle(), 1);
     });
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);
