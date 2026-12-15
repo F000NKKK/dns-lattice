@@ -1209,3 +1209,6 @@ fn assert_native_doh_error_origin(close_before_tls: bool) {
         })
         .unwrap();
 }
+
+#[cfg(feature = "lattice-http2")]
+mod secure_composition;
