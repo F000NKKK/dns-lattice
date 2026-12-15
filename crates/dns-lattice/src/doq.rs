@@ -2,6 +2,7 @@
 
 use std::{future::poll_fn, io, task::Poll};
 
+use async_lattice::io::{AsyncWrite, write_all};
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, RecordType};
 use quic_lattice::{
@@ -14,9 +15,47 @@ pub(crate) const INTERNAL_ERROR: ApplicationErrorCode = ApplicationErrorCode::ne
 pub(crate) const PROTOCOL_ERROR: ApplicationErrorCode = ApplicationErrorCode::new(2).unwrap();
 pub(crate) const REQUEST_CANCELLED: ApplicationErrorCode = ApplicationErrorCode::new(3).unwrap();
 const DNS_HEADER: usize = 12;
-// Bound synchronous fragment processing per poll, without affecting replies
-// received in a handful of reads.
-const READS_PER_YIELD: usize = 64;
+// Bound uninterrupted stream work while keeping short exchanges on one poll.
+const IO_PER_YIELD: usize = 64;
+
+async fn yield_to_runtime() {
+    let mut first = true;
+    poll_fn(|cx| {
+        if std::mem::take(&mut first) {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+}
+
+/// Keep Async Lattice's short-write and interruption handling, but yield
+/// between batches of writes so the caller's deadline can run between them.
+pub(crate) async fn send_frame(stream: &mut impl SendStream, frame: &[u8]) -> io::Result<()> {
+    struct CooperativeWriter<'a, W> {
+        stream: &'a mut W,
+        writes: usize,
+    }
+
+    impl<W: AsyncWrite> AsyncWrite for CooperativeWriter<'_, W> {
+        async fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if self.writes == IO_PER_YIELD {
+                self.writes = 0;
+                yield_to_runtime().await;
+            }
+            self.writes += 1;
+            self.stream.write(data).await
+        }
+
+        async fn flush(&mut self) -> io::Result<()> {
+            self.stream.flush().await
+        }
+    }
+
+    write_all(&mut CooperativeWriter { stream, writes: 0 }, frame).await
+}
 
 pub(crate) const TCP_KEEPALIVE: u16 = 11;
 
@@ -87,18 +126,9 @@ pub(crate) async fn receive_message(
             return Err(bad("DoQ stream contains bytes after its DNS message"));
         }
         reads += 1;
-        if reads == READS_PER_YIELD {
+        if reads == IO_PER_YIELD {
             reads = 0;
-            let mut first = true;
-            poll_fn(|cx| {
-                if std::mem::take(&mut first) {
-                    cx.waker().wake_by_ref();
-                    Poll::Pending
-                } else {
-                    Poll::Ready(())
-                }
-            })
-            .await;
+            yield_to_runtime().await;
         }
     }
     if end != Some(frame.len()) {

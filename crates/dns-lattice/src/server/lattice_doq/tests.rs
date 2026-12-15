@@ -14,7 +14,8 @@ use async_lattice::io::{AsyncRead, AsyncWrite};
 use async_trait::async_trait;
 use dns_lattice_async::wire::encode_frame_with_id;
 use dns_lattice_model::{
-    Class, Header, Message, Name, Opcode, Question, RecordType, SplitDnsPolicy, UpstreamGroupId,
+    Class, Header, Message, Name, Opcode, Question, RData, RecordType, ResourceRecord,
+    SplitDnsPolicy, UpstreamGroupId,
 };
 use futures_util::FutureExt;
 use quic_lattice::{
@@ -206,6 +207,17 @@ impl UpstreamBackend for Counter {
         self.0.fetch_add(1, Ordering::SeqCst);
         let mut reply = query.clone();
         reply.header.qr = true;
+        if let Some(question) = query.questions.first()
+            && question.qtype == RecordType::Txt
+        {
+            reply.answers.push(ResourceRecord {
+                name: question.name.clone(),
+                rtype: RecordType::Txt,
+                class: Class::In,
+                ttl: 60,
+                rdata: RData::Txt(vec![vec![b'a'; 240], vec![b'b'; 240]]),
+            });
+        }
         Ok(reply)
     }
 }
@@ -314,6 +326,36 @@ fn incomplete_exchange_can_time_out_without_blocking_a_second_stream() {
     assert_eq!(log.reset, [(0, 3)]);
     assert_eq!(log.stop, [(0, 3)]);
     assert!(log.close.is_empty());
+}
+
+#[test]
+fn timing_out_a_partially_written_reply_does_not_close_the_connection() {
+    let (handler, calls) = handler();
+    let mut large = query("large.example");
+    large.questions[0].qtype = RecordType::Txt;
+    let next = query("small.example");
+    let conn = TestConnection::new([
+        (encode_frame_with_id(&large, 0).unwrap(), true),
+        (encode_frame_with_id(&next, 0).unwrap(), true),
+    ]);
+    let clock = TestClock::new();
+    let mut exchange = std::pin::pin!(handler.serve_lattice_doq_exchange(&conn, &clock, BUDGET));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(exchange.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(conn.journal.lock().unwrap().sent.is_empty());
+    assert_eq!(serve(&handler, &conn), Ok(true));
+    *clock.0.lock().unwrap() += BUDGET;
+    assert_eq!(
+        exchange.as_mut().poll(&mut cx),
+        Poll::Ready(Err(Error::Timeout))
+    );
+    let log = conn.journal.lock().unwrap();
+    assert_eq!(log.sent.len(), 1);
+    assert_eq!(log.sent[0].0, 4);
+    assert_eq!(decode(&log.sent[0].1).questions, next.questions);
+    assert_eq!(log.reset, [(0, 3)]);
+    assert!(log.stop.is_empty() && log.close.is_empty());
 }
 
 #[test]

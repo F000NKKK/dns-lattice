@@ -5,10 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use async_lattice::{
-    io::write_all,
-    runtime::timer::{Clock, TimeoutResult, timeout_at},
-};
+use async_lattice::runtime::timer::{Clock, TimeoutResult, timeout_at};
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::Message;
@@ -19,7 +16,7 @@ use quic_lattice::{
 
 use crate::doq::{
     Active, INTERNAL_ERROR, NO_ERROR, PROTOCOL_ERROR, REQUEST_CANCELLED, io_error,
-    is_zone_transfer, receive_message, reject_keepalive,
+    is_zone_transfer, receive_message, reject_keepalive, send_frame,
 };
 
 use super::{IdCheck, UpstreamBackend, validate_stream_response};
@@ -185,7 +182,7 @@ async fn exchange(
     if clock.now() >= deadline {
         return Err((REQUEST_CANCELLED, Error::Timeout));
     }
-    write_all(active.send.as_mut().unwrap(), &frame)
+    send_frame(active.send.as_mut().unwrap(), &frame)
         .await
         .map_err(local_io)?;
     if clock.now() >= deadline {

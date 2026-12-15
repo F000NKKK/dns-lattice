@@ -255,6 +255,53 @@ fn sends_zero_id_and_fin_then_restores_caller_id_after_fragmented_response() {
 }
 
 #[test]
+fn short_ready_writes_yield_and_keep_the_original_frame_order() {
+    let mut request = query();
+    let reply = response(&request, 0);
+    let mut edns = dns_lattice_model::Edns::new(1232);
+    edns.push_option(dns_lattice_model::EdnsOption::new(12, vec![0; 640]).unwrap());
+    request.set_edns(Some(edns));
+    let expected = encode_frame_with_id(&request, 0).unwrap();
+    for expire in [false, true] {
+        let (backend, journal) = setup(reply.clone(), true);
+        let mut exchange = std::pin::pin!(backend.resolve(&request));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(exchange.as_mut().poll(&mut cx).is_pending());
+        let prefix = {
+            let log = journal.lock().unwrap();
+            assert!(!log.writes.is_empty() && log.writes.len() < expected.len());
+            assert_eq!(log.writes, expected[..log.writes.len()]);
+            assert!(log.finishes.is_empty());
+            log.writes.len()
+        };
+        if expire {
+            *backend.clock.0.lock().unwrap() += backend.config.timeout;
+            assert_eq!(
+                exchange.as_mut().poll(&mut cx),
+                Poll::Ready(Err(Error::Timeout))
+            );
+            let log = journal.lock().unwrap();
+            assert_eq!(log.writes.len(), prefix);
+            assert_eq!(log.resets, [(0, 3)]);
+            assert!(log.finishes.is_empty());
+        } else {
+            let result = (0..10)
+                .find_map(|_| match exchange.as_mut().poll(&mut cx) {
+                    Poll::Ready(result) => Some(result),
+                    Poll::Pending => None,
+                })
+                .expect("fragmented query did not finish")
+                .unwrap();
+            assert_eq!(result.header.id, request.header.id);
+            let log = journal.lock().unwrap();
+            assert_eq!(log.writes, expected);
+            assert_eq!(log.finishes, [0]);
+            assert!(log.resets.is_empty());
+        }
+    }
+}
+
+#[test]
 fn rejects_id_mismatch_short_frame_trailing_data_or_unrelated_answer() {
     let request = query();
     let good = response(&request, 0);

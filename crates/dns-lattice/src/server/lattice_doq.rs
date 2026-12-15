@@ -2,10 +2,7 @@
 
 use std::time::Duration;
 
-use async_lattice::{
-    io::write_all,
-    runtime::timer::{Clock, TimeoutResult, timeout_at},
-};
+use async_lattice::runtime::timer::{Clock, TimeoutResult, timeout_at};
 use dns_lattice_async::wire::encode_frame_into_with_id;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::Rcode;
@@ -17,7 +14,7 @@ use quic_lattice::{
 use super::{RequestHandler, answer::local_response};
 use crate::doq::{
     Active, INTERNAL_ERROR, PROTOCOL_ERROR, REQUEST_CANCELLED, io_error, is_zone_transfer,
-    receive_message, reject_keepalive,
+    receive_message, reject_keepalive, send_frame,
 };
 
 impl RequestHandler {
@@ -100,7 +97,7 @@ impl RequestHandler {
             if clock.now() >= deadline {
                 return Err(Error::Timeout);
             }
-            write_all(active.send.as_mut().unwrap(), &frame)
+            send_frame(active.send.as_mut().unwrap(), &frame)
                 .await
                 .map_err(io_error)?;
             if clock.now() >= deadline {
