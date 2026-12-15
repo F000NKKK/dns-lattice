@@ -1214,3 +1214,6 @@ fn assert_native_doh_error_origin(close_before_tls: bool) {
 mod secure_composition;
 
 mod listener_deadline;
+
+#[cfg(feature = "lattice-http")]
+mod doh_http1_cancel;

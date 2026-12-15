@@ -49,6 +49,13 @@ and an independent trust root; the closure peer reads the first TLS write
 before closing. The TLS provider carries a typed cause through the HTTP
 layer without a backend dependency in the DNS classification logic.
 
+The native pooled DoH/1.1 client tests cancellation and timeout after a
+complete POST has reached the loopback TLS peer. The peer sends no reply
+on the first connection and observes client closure. The one available
+pool slot then serves a different query on a fresh TLS connection, without
+replaying the abandoned query. This does not claim that HTTP/2 or HTTP/3
+preserves the same connection after a stream is abandoned.
+
 The application-supplied DoH transport boundary checks the original query
 deadline for both successful and failed exchanges. A late I/O error is a
 timeout; a timely TLS error keeps its category. The native runtime fixture
