@@ -8,10 +8,13 @@ use crate::{Class, Name, RData, ResourceRecord};
 // Re-export the parent DNSSEC scope and the primitive imports above so the
 // child test modules can keep the same `use super::*;` style the inline
 // `mod tests` used.
-pub(crate) use super::{
-    CanonicalError, Dnskey, DnskeyAuthenticationError, Ds, Rrsig, SignatureError,
-};
-pub(crate) use crate::dnssec::crypto::{self};
+#[cfg(all(feature = "dnssec-ring", feature = "dnssec-sha2"))]
+pub(crate) use super::DnskeyAuthenticationError;
+#[cfg(feature = "dnssec-ring")]
+pub(crate) use super::SignatureError;
+pub(crate) use super::{CanonicalError, Dnskey, Ds, Rrsig};
+#[cfg(any(feature = "dnssec-ring", feature = "dnssec-sha2"))]
+pub(crate) use crate::dnssec::crypto;
 
 mod records;
 mod rrsig;

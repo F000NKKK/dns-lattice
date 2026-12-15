@@ -91,7 +91,7 @@ impl UpstreamBackend for BothStarted {
 }
 
 #[test]
-fn native_udp_listener_processes_two_requests_concurrently() {
+fn native_udp_listener_preserves_both_queries_when_receive_buffer_is_reused() {
     let mut runtime = Runtime::new().unwrap();
     let clock = runtime.handle();
     test_runtime::drive(&mut runtime, async {
@@ -114,20 +114,32 @@ fn native_udp_listener_processes_two_requests_concurrently() {
             });
         let requests = async {
             for (id, name) in [(21, "first.example"), (22, "second.example")] {
+                if id == 22 {
+                    client.send(&[0; 3]).await.unwrap();
+                }
                 client
                     .send(&query(id, name).encode().unwrap())
                     .await
                     .unwrap();
             }
-            let mut ids = Vec::new();
+            let mut responses = Vec::new();
             for _ in 0..2 {
                 let mut bytes = [0; 512];
                 let received = client.recv(&mut bytes).await.unwrap();
                 assert!(!received.truncated);
-                ids.push(Message::decode(&bytes[..received.len]).unwrap().header.id);
+                let response = Message::decode(&bytes[..received.len]).unwrap();
+                assert!(response.header.qr);
+                assert_eq!(response.header.rcode, Rcode::NoError);
+                responses.push((response.header.id, response.questions));
             }
-            ids.sort_unstable();
-            assert_eq!(ids, [21, 22]);
+            responses.sort_unstable_by_key(|(id, _)| *id);
+            assert_eq!(
+                responses,
+                [
+                    (21, query(21, "first.example").questions),
+                    (22, query(22, "second.example").questions),
+                ]
+            );
             stop.send(()).unwrap();
         };
         let (result, ()) = async_lattice::join!(serve, requests);

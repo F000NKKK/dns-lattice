@@ -41,7 +41,11 @@ impl RequestHandler {
     /// `None` and must be dropped by the listener.
     pub async fn handle_datagram(&self, payload: &[u8]) -> Option<Vec<u8>> {
         let query = Message::decode(payload).ok()?;
-        encode_udp_response(&query, &self.resolver, self.edns_max).await
+        self.answer_datagram(&query).await
+    }
+
+    pub(super) async fn answer_datagram(&self, query: &Message) -> Option<Vec<u8>> {
+        encode_udp_response(query, &self.resolver, self.edns_max).await
     }
 
     /// Handles one stream message without its transport-specific framing.

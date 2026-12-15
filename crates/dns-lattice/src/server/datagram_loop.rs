@@ -8,6 +8,7 @@ use std::{
 };
 
 use dns_lattice_core::{Error, Result};
+use dns_lattice_model::Message;
 use futures_util::{Stream, stream::FuturesUnordered};
 
 use super::{DatagramListener, RequestHandler};
@@ -29,7 +30,8 @@ impl RequestHandler {
         let mut shutdown = std::pin::pin!(shutdown);
         let mut in_flight = FuturesUnordered::new();
         // Only one receive is in progress. Keep its scratch buffer for the
-        // whole listener lifetime; concurrent tasks own only their payloads.
+        // whole listener lifetime. Decode into an owned DNS message before
+        // reusing the scratch buffer; in-flight work keeps no copy of UDP bytes.
         let mut buffer = vec![0; 65535];
         loop {
             let received = {
@@ -58,9 +60,11 @@ impl RequestHandler {
                     "invalid datagram length from listener".into(),
                 ));
             }
-            let payload = buffer[..length].to_vec();
+            let Ok(query) = Message::decode(&buffer[..length]) else {
+                continue;
+            };
             in_flight.push(async move {
-                if let Some(response) = self.handle_datagram(&payload).await {
+                if let Some(response) = self.answer_datagram(&query).await {
                     socket.send_to(&response, peer).await?;
                 }
                 Ok(())

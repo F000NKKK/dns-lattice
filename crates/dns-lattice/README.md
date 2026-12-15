@@ -62,8 +62,9 @@ modules; flat root aliases are intentionally not exposed:
   `serve_transport_doh_http2_until` requires h2 ALPN and accepts one request
   per authenticated connection via the same DNS policy and `NativeDohListenerSettings`.
   `serve_datagrams_until` and `serve_streams_until` poll bounded concurrent
-  requests and connections without spawning;
-  the application controls scheduling and shutdown. `Server` / `ServerBuilder` provide the existing Tokio-based inbound listeners over a shared
+  requests and connections without spawning. The UDP loop decodes directly
+  from its reusable receive buffer and retains only parsed messages.
+  The application controls scheduling and shutdown. `Server` / `ServerBuilder` provide the existing Tokio-based inbound listeners over a shared
   `Arc<Resolver>`, with `serve` and `serve_until`;
 - `fakeip`: `FakeIpPool` / `FakeIpPolicy`; `hooks`: the `RouteHook` dynamic route-selection
   hook; `observability`: the `ObservabilitySink` event sink.
