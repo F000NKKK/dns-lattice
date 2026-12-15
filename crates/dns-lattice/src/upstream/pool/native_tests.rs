@@ -201,6 +201,8 @@ impl TaskSpawner for ManualPoolRuntime {
 
 #[test]
 fn pool_respects_explicit_runtime_clock_and_scheduler() {
+    use crate::observability::PoolCloseReason;
+
     let mut runtime = Runtime::new().unwrap();
     let clock = ManualPoolRuntime::new(runtime.handle());
     let (closed, observed) = oneshot::channel();
@@ -209,23 +211,32 @@ fn pool_respects_explicit_runtime_clock_and_scheduler() {
         gate: Mutex::new(None),
         closed: Mutex::new(Some(closed)),
     });
+    let recorder = recorder::Recorder::new();
     crate::test_runtime::drive(&mut runtime, async {
         let pool = RuntimePool::with_runtime(
             PoolConfig::new()
                 .max_connections(1)
                 .max_in_flight(1)
-                .idle_timeout(Duration::from_secs(20)),
+                .idle_timeout(Duration::from_secs(20))
+                .observability_sink(recorder.clone()),
             Arc::clone(&connector),
             Duration::from_secs(5),
             "tcp",
             "192.0.2.1:53",
             Arc::clone(&clock),
         );
+        let weak = Arc::downgrade(&pool.shared);
+        recorder.check_with(move || {
+            weak.upgrade()
+                .is_none_or(|shared| shared.state.try_lock().is_ok())
+        });
+
         assert!(matches!(
             pool.acquire(clock.now()).await,
             Err(Error::Timeout)
         ));
         assert_eq!(clock.spawned.load(Ordering::SeqCst), 0);
+        assert!(recorder.events().is_empty());
         let lease = pool
             .acquire(clock.now() + Duration::from_secs(5))
             .await
@@ -238,11 +249,25 @@ fn pool_respects_explicit_runtime_clock_and_scheduler() {
         clock.advance(Duration::from_secs(19));
         pool.sweep();
         assert_eq!(pool.stats().connections_open(), 1);
+        assert!(recorder.closed().is_empty());
         clock.advance(Duration::from_secs(1));
         // Let the janitor wake itself: do not call sweep after this advance.
         assert_eq!(observed.await.unwrap(), 1);
         assert_eq!(pool.stats().connections_open(), 0);
         assert_eq!(pool.stats().closed_idle(), 1);
+        assert_eq!(recorder.closed(), [PoolCloseReason::Idle]);
+        assert_eq!(recorder.opened(), 1);
+        assert_eq!(recorder.checked(), [true; 2]);
+
+        let next = pool
+            .acquire(clock.now() + Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(**next.conn(), 2);
+        next.complete();
+        assert_eq!(recorder.opened(), 2);
+        assert_eq!(recorder.checked(), [true; 3]);
+        assert_eq!(pool.shared.admission.available_permits(), 1);
     });
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);

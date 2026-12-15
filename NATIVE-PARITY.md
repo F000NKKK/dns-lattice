@@ -60,7 +60,9 @@ a second waiter receives and reuses that same connection. This fixture uses
 a controlled connector, not a TCP socket. The explicit runtime contract also
 uses an injected logical clock on the native scheduler: an already expired
 request starts no task, and the janitor closes the idle connection at its
-logical deadline without an explicit sweep. Other legacy virtual-time
+logical deadline without an explicit sweep. The same test checks the
+single idle-close observation outside the pool lock, no early event at
+19 seconds, and a fresh connection after closure. Other legacy virtual-time
 idle/lifetime cases remain separate.
 The pool observer regression also runs without the Tokio runtime: emitted
 callbacks can panic without losing the only admission permit or preventing

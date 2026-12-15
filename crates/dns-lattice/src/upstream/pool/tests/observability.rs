@@ -54,24 +54,6 @@ async fn a_failed_connect_is_not_reported_as_opened() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_idle_close_is_reported_as_idle() {
-    let fake = Fake::new();
-    let (pool, recorder) = observed(config(1, 8).idle_timeout(Duration::from_secs(20)), &fake);
-    pool.acquire(deadline()).await.unwrap().complete();
-    settle().await;
-    tokio::time::advance(Duration::from_secs(19)).await;
-    settle().await;
-    assert!(
-        recorder.closed().is_empty(),
-        "still inside the idle timeout"
-    );
-    tokio::time::advance(Duration::from_secs(2)).await;
-    settle().await;
-    assert_eq!(recorder.closed(), vec![PoolCloseReason::Idle]);
-    assert_eq!(recorder.opened(), 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_failed_connection_is_reported_as_error_or_peer_closed() {
     let fake = Fake::new();
     let (pool, recorder) = observed(config(1, 8), &fake);

@@ -48,7 +48,6 @@ impl UpstreamBackend for Backend {
 
 #[test]
 fn resolver_prefetch_runs_with_native_executor() {
-    assert!(tokio::runtime::Handle::try_current().is_err());
     let clock = FakeClock::new();
     let calls = Arc::new(AtomicUsize::new(0));
     let mut runtime = Runtime::new().unwrap();

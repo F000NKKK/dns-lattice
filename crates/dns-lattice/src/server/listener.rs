@@ -130,41 +130,45 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn frame_buffer_is_reused_and_zero_budget_does_not_read() {
-        let mut stream = ScriptedStream {
-            reads: 0,
-            expire_after_prefix: false,
-        };
-        let mut payload = Vec::with_capacity(64);
-        let allocation = payload.as_ptr();
-        assert!(matches!(
-            read_frame(&mut stream, &mut payload, Duration::ZERO).await,
-            Err(Error::Timeout)
-        ));
-        assert_eq!(stream.reads, 0);
-        for _ in 0..2 {
-            read_frame(&mut stream, &mut payload, Duration::from_secs(2))
-                .await
-                .unwrap();
-            assert_eq!(payload, [7, 7, 7]);
-            assert_eq!(payload.as_ptr(), allocation);
-        }
-        assert_eq!(stream.reads, 4);
+    #[test]
+    fn frame_buffer_is_reused_and_zero_budget_does_not_read() {
+        crate::test_runtime::run(async {
+            let mut stream = ScriptedStream {
+                reads: 0,
+                expire_after_prefix: false,
+            };
+            let mut payload = Vec::with_capacity(64);
+            let allocation = payload.as_ptr();
+            assert!(matches!(
+                read_frame(&mut stream, &mut payload, Duration::ZERO).await,
+                Err(Error::Timeout)
+            ));
+            assert_eq!(stream.reads, 0);
+            for _ in 0..2 {
+                read_frame(&mut stream, &mut payload, Duration::from_secs(2))
+                    .await
+                    .unwrap();
+                assert_eq!(payload, [7, 7, 7]);
+                assert_eq!(payload.as_ptr(), allocation);
+            }
+            assert_eq!(stream.reads, 4);
+        });
     }
 
-    #[tokio::test]
-    async fn expired_prefix_budget_never_starts_body_read() {
-        let mut stream = ScriptedStream {
-            reads: 0,
-            expire_after_prefix: true,
-        };
-        let mut payload = Vec::new();
-        assert!(matches!(
-            read_frame(&mut stream, &mut payload, Duration::from_millis(50)).await,
-            Err(Error::Timeout)
-        ));
-        assert_eq!(stream.reads, 1);
-        assert!(payload.is_empty());
+    #[test]
+    fn expired_prefix_budget_never_starts_body_read() {
+        crate::test_runtime::run(async {
+            let mut stream = ScriptedStream {
+                reads: 0,
+                expire_after_prefix: true,
+            };
+            let mut payload = Vec::new();
+            assert!(matches!(
+                read_frame(&mut stream, &mut payload, Duration::from_millis(50)).await,
+                Err(Error::Timeout)
+            ));
+            assert_eq!(stream.reads, 1);
+            assert!(payload.is_empty());
+        });
     }
 }
