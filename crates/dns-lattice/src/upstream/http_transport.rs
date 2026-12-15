@@ -174,20 +174,22 @@ impl UpstreamBackend for HttpBackend {
         let exchange = self
             .transport
             .exchange_owned(wire, remaining, MAX_DNS_MESSAGE);
-        let response = if let Some(executor) = &self.executor {
+        let outcome = if let Some(executor) = &self.executor {
             let timer = executor.sleep(deadline.saturating_duration_since(Instant::now()));
             match timeout_at_with_timer(deadline, timer, exchange).await {
-                TimeoutResult::Value(result) => result?,
+                TimeoutResult::Value(result) => result,
                 TimeoutResult::Elapsed => return Err(Error::Timeout),
             }
         } else {
             // The original transport contract bounds its own I/O.
-            // Still reject results that arrive after our absolute deadline.
-            exchange.await?
+            exchange.await
         };
+        // Apply the absolute deadline before propagating either a response or
+        // a transport error. A late failure is still a missed query deadline.
         if Instant::now() >= deadline {
             return Err(Error::Timeout);
         }
+        let response = outcome?;
         if !(200..300).contains(&response.status) {
             return Err(Error::Transport(format!(
                 "DoH server returned HTTP status {}",

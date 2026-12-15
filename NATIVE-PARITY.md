@@ -35,6 +35,12 @@ correct hostname and an independent trust root. This covers the legacy
 `dot_backend_returns_transport_when_peer_closes_before_tls` and
 `dot_backend_returns_tls_error_on_untrusted_certificate` assertions.
 
+The application-supplied DoH transport boundary checks the original query
+deadline for both successful and failed exchanges. A late I/O error is a
+timeout; a timely TLS error keeps its category. The native runtime fixture
+deliberately delivers a late error without an outer timer. Without an injected
+executor the application transport still must bound or cancel its own I/O.
+
 The no-default-features pool suite runs connect ownership on Async Lattice:
 cancelling the first waiter releases its permit but not the pool's connect;
 a second waiter receives and reuses that same connection. This fixture uses

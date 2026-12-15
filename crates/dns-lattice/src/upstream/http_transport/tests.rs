@@ -226,3 +226,55 @@ fn outer_deadline_cancels_unresponsive_http_exchange() {
     ));
     assert!(cancelled.load(Ordering::Acquire));
 }
+
+#[test]
+fn overdue_http_transport_failure_is_reported_as_timeout_without_outer_timer() {
+    use async_lattice::{native::RuntimeHandle, runtime::timer::Clock};
+
+    struct Failed {
+        clock: RuntimeHandle,
+        late: bool,
+    }
+
+    #[async_trait]
+    impl DohTransport for Failed {
+        async fn exchange(&self, _: &[u8], remaining: Duration, _: usize) -> Result<DohResponse> {
+            if self.late {
+                self.clock
+                    .sleep_until(Instant::now() + remaining + Duration::from_millis(25))
+                    .await;
+            }
+            Err(Error::Tls("fixture handshake failure".into()))
+        }
+    }
+
+    let mut runtime = async_lattice::native::Runtime::new().unwrap();
+    // A timely error still retains its original category.
+    let timely = HttpBackend::new(
+        Arc::new(Failed {
+            clock: runtime.handle(),
+            late: false,
+        }),
+        Duration::from_secs(2),
+    );
+    let request = query();
+    assert!(matches!(
+        crate::test_runtime::drive(&mut runtime, timely.resolve(&request)),
+        Err(Error::Tls(_))
+    ));
+
+    let late = HttpBackend::new(
+        Arc::new(Failed {
+            clock: runtime.handle(),
+            late: true,
+        }),
+        Duration::from_millis(100),
+    );
+    let result = runtime
+        .block_on_until(
+            Instant::now() + Duration::from_secs(2),
+            late.resolve(&request),
+        )
+        .unwrap();
+    assert!(matches!(result, Err(Error::Timeout)), "{result:?}");
+}
