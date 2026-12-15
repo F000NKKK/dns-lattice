@@ -96,11 +96,7 @@ fn decode_candidate(
 
 // Encode directly into the exchange's reusable storage. An advertised EDNS
 // size requires only the empty OPT wire record, not a second Message owner.
-fn encode_query(
-    query: &Message,
-    advertise: Option<u16>,
-    buffer: &mut Vec<u8>,
-) -> Result<()> {
+fn encode_query(query: &Message, advertise: Option<u16>, buffer: &mut Vec<u8>) -> Result<()> {
     buffer.clear();
     query.encode_into(buffer)?;
     if let Some(size) = advertise {

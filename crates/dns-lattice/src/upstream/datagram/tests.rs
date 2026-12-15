@@ -18,7 +18,10 @@ struct MockSocket {
 #[async_trait]
 impl DatagramSocket for Arc<MockSocket> {
     async fn send(&self, bytes: &[u8], _: Duration) -> Result<()> {
-        self.send_buffers.lock().unwrap().push(bytes.as_ptr() as usize);
+        self.send_buffers
+            .lock()
+            .unwrap()
+            .push(bytes.as_ptr() as usize);
         self.sent.lock().unwrap().push(Message::decode(bytes)?);
         Ok(())
     }
