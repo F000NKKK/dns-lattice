@@ -87,38 +87,6 @@ async fn an_answer_with_an_unknown_id_is_dropped_and_the_query_times_out() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_answer_to_another_question_fails_only_that_caller() {
-    let wrong_question = script(|_, mut s| async move {
-        let mut first = true;
-        while let Some(q) = read_query(&mut s).await {
-            let mut answer = answer_to(&q);
-            if first {
-                first = false;
-                answer.questions[0].name = Name::from_ascii("other.example").unwrap();
-            }
-            write_message(&mut s, &answer).await;
-        }
-    });
-    let h = harness(PoolConfig::new(), wrong_question);
-    let err = h.ask("a.example").await.unwrap_err();
-    assert!(matches!(err, Error::Transport(_)), "{err:?}");
-    h.ask("b.example").await.expect("the connection is intact");
-    assert_eq!(h.stats().connections_opened(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_answer_without_the_qr_bit_is_rejected() {
-    let reflect = script(|_, mut s| async move {
-        while let Some(q) = read_query(&mut s).await {
-            write_message(&mut s, &q).await;
-        }
-    });
-    let h = harness(PoolConfig::new(), reflect);
-    let err = h.ask("a.example").await.unwrap_err();
-    assert!(matches!(err, Error::Transport(_)), "{err:?}");
-}
-
-#[tokio::test(start_paused = true)]
 async fn an_undecodable_answer_fails_only_its_query_with_a_transport_error_and_closes() {
     // The server echoes the wire id it received, with a body too short
     // to be a DNS message (a 5-byte frame).

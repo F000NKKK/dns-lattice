@@ -56,6 +56,31 @@ async fn read_message(reader: &mut impl AsyncRead, buffer: &mut Vec<u8>) -> Mess
 
 #[test]
 fn native_runtime_pipelines_two_dns_queries_on_one_tcp_connection() {
+    native_reversed_tcp_batch(&[41, 42], None);
+}
+
+#[test]
+fn native_tcp_demultiplexes_eight_reverse_order_answers_with_identical_client_ids() {
+    native_reversed_tcp_batch(&[11; 8], None);
+}
+
+#[test]
+fn native_tcp_wrong_question_fails_only_its_caller() {
+    native_reversed_tcp_batch(&[11; 2], Some(RejectedReply::WrongQuestion));
+}
+
+#[test]
+fn native_tcp_reflected_query_fails_only_its_caller() {
+    native_reversed_tcp_batch(&[11; 2], Some(RejectedReply::ReflectedQuery));
+}
+
+#[derive(Clone, Copy)]
+enum RejectedReply {
+    WrongQuestion,
+    ReflectedQuery,
+}
+
+fn native_reversed_tcp_batch(ids: &[u16], rejected: Option<RejectedReply>) {
     let mut runtime = Runtime::new().unwrap();
     let clock = Arc::new(runtime.handle());
     let timeout = Duration::from_secs(5);
@@ -67,7 +92,9 @@ fn native_runtime_pipelines_two_dns_queries_on_one_tcp_connection() {
                 .unwrap();
             let address = listener.local_addr().unwrap();
             let backend = PipelinedStreamBackend::new(
-                PoolConfig::new().max_connections(1).max_in_flight(2),
+                PoolConfig::new()
+                    .max_connections(1)
+                    .max_in_flight(ids.len()),
                 TransportTcpProvider::new(
                     provider,
                     Arc::clone(&clock),
@@ -84,29 +111,76 @@ fn native_runtime_pipelines_two_dns_queries_on_one_tcp_connection() {
                 Arc::clone(&clock),
             )
             .unwrap();
-            let first = query(41, "example.com");
-            let second = query(42, "other.example");
+            let requests: Vec<_> = ids
+                .iter()
+                .enumerate()
+                .map(|(i, &id)| query(id, &format!("q{i}.example")))
+                .collect();
             let (done, wait) = oneshot::channel();
             let server = async {
                 let (mut reader, mut writer) = listener.accept().await.unwrap().split();
                 let mut buffer = Vec::new();
-                let mut first = read_message(&mut reader, &mut buffer).await;
-                let mut second = read_message(&mut reader, &mut buffer).await;
-                first.header.qr = true;
-                second.header.qr = true;
-                write_all(&mut writer, &encode_frame(&second).unwrap())
-                    .await
-                    .unwrap();
-                write_all(&mut writer, &encode_frame(&first).unwrap())
-                    .await
-                    .unwrap();
+                let mut inflight = Vec::new();
+                let mut wire_ids = std::collections::HashSet::new();
+                for _ in ids {
+                    let request = read_message(&mut reader, &mut buffer).await;
+                    assert!(
+                        wire_ids.insert(request.header.id),
+                        "wire ids must be unique"
+                    );
+                    inflight.push(request);
+                }
+                for mut response in inflight.into_iter().rev() {
+                    let first_question = response.questions == requests[0].questions;
+                    response.header.qr = true;
+                    if first_question {
+                        match rejected {
+                            Some(RejectedReply::WrongQuestion) => {
+                                response.questions[0].name =
+                                    Name::from_ascii("unrelated.example").unwrap();
+                            }
+                            Some(RejectedReply::ReflectedQuery) => response.header.qr = false,
+                            None => {}
+                        }
+                    }
+                    write_all(&mut writer, &encode_frame(&response).unwrap())
+                        .await
+                        .unwrap();
+                }
+                if rejected.is_some() {
+                    let mut probe = read_message(&mut reader, &mut buffer).await;
+                    probe.header.qr = true;
+                    write_all(&mut writer, &encode_frame(&probe).unwrap())
+                        .await
+                        .unwrap();
+                }
                 wait.await.unwrap();
             };
             let client = async {
-                let (a, b) = async_lattice::join!(backend.query(&first), backend.query(&second));
-                assert_eq!(a.unwrap().header.id, 41);
-                assert_eq!(b.unwrap().header.id, 42);
-                assert_eq!(backend.stats().connections_opened(), 1);
+                let answers = futures_util::future::join_all(
+                    requests.iter().map(|request| backend.query(request)),
+                )
+                .await;
+                for (i, (request, answer)) in requests.iter().zip(answers).enumerate() {
+                    if i == 0 && rejected.is_some() {
+                        assert!(matches!(answer, Err(Error::Transport(_))), "{answer:?}");
+                    } else {
+                        let answer = answer.unwrap();
+                        assert_eq!(answer.header.id, request.header.id);
+                        assert_eq!(answer.questions, request.questions);
+                    }
+                }
+                if rejected.is_some() {
+                    let probe = query(81, "reuse.example");
+                    let answer = backend.query(&probe).await.unwrap();
+                    assert_eq!(answer.header.id, 81);
+                    assert_eq!(answer.questions, probe.questions);
+                }
+                let stats = backend.stats();
+                assert_eq!(stats.connections_opened(), 1);
+                assert_eq!(stats.unsolicited(), 0);
+                assert_eq!(stats.retries(), 0);
+                assert_eq!(stats.in_flight(), 0);
                 done.send(()).unwrap();
             };
             async_lattice::join!(server, client);

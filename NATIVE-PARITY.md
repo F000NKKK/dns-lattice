@@ -80,6 +80,13 @@ POST whose resolver stays pending. The server deadline drops that resolution
 exactly once and admits a second TLS client, which receives a valid GET
 answer. The first client cannot time out before the listener in these tests.
 
+The native TCP demultiplexing fixture pipelines eight requests with the same
+caller ID on one loopback connection. The peer checks that their wire IDs
+are distinct and replies in reverse order; each caller gets its own question
+and original ID. The wrong-question and reflected-query fixtures fail only
+the affected caller, then complete a follow-up query on the same connection
+without retrying.
+
 The native TCP cancellation fixture waits for the real loopback peer to read
 the cancelled query before dropping the caller. The peer sends its late reply
 after it receives the next request, on the same connection. It checks wire ID

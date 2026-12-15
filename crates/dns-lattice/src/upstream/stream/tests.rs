@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-
 use async_lattice::runtime::fifo;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -157,42 +155,6 @@ async fn sequential_queries_share_one_connection() {
     assert_eq!(stats.reused_queries(), 4);
     assert_eq!(stats.retries(), 0);
     assert_eq!(stats.in_flight(), 0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn out_of_order_answers_reach_their_own_callers_even_with_equal_client_ids() {
-    const N: usize = 8;
-    // Collects N queries, then answers them in reverse order.
-    let reversed = script(|_, mut s| async move {
-        let mut seen = VecDeque::new();
-        while seen.len() < N {
-            let Some(q) = read_query(&mut s).await else {
-                return;
-            };
-            seen.push_back(q);
-        }
-        while let Some(q) = seen.pop_back() {
-            write_message(&mut s, &answer_to(&q)).await;
-        }
-        while read_query(&mut s).await.is_some() {}
-    });
-    let h = harness(PoolConfig::new().max_connections(1), reversed);
-    let calls = (0..N).map(|i| {
-        let pool = Arc::clone(&h.pool);
-        tokio::spawn(async move {
-            // Every caller uses message id 11.
-            let name = format!("q{i}.example");
-            let answer = pool.query(&query_for(&name)).await.unwrap();
-            (name, answer)
-        })
-    });
-    for call in calls.collect::<Vec<_>>() {
-        let (name, answer) = call.await.unwrap();
-        assert_eq!(answer.questions, query_for(&name).questions);
-        assert_eq!(answer.header.id, 11);
-    }
-    assert_eq!(h.accepted.load(Ordering::SeqCst), 1);
-    assert_eq!(h.stats().unsolicited(), 0);
 }
 
 #[tokio::test(start_paused = true)]
