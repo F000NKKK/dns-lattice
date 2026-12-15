@@ -11,14 +11,14 @@ publish = false
 # Independent consumer workspace: these dependencies are never part of the
 # published DNS Lattice package or its normal workspace dependency graph.
 [dependencies]
-async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "2978c29561ec2804c4c0250a565d37c34df95af5", version = "0.1.0", features = ["native"] }
+async-lattice = { git = "https://github.com/F000NKKK/async-lattice", rev = "622e66f6cd1ae957a2ad5fba9d0c50a7dac15315", version = "0.1.0", features = ["native"] }
 dns-lattice = { path = "../../crates/dns-lattice", default-features = false, features = ["native-transport"] }
-net-lattice = { git = "https://github.com/F000NKKK/net-lattice", rev = "5e0b788d6b0770e27dca5ea795c59c4deccbe728", features = ["async"] }
-tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "8e57c23e489bc205def037d9bd2cfc3ab9fa7041", default-features = false }
+net-lattice = { git = "https://github.com/F000NKKK/net-lattice", rev = "985360a16330fd3d4691b11b12c5fccd33bec053", features = ["async"] }
+tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "a150fa9139378397ac7340938e3df8079ec2693e", default-features = false }
 
 [dev-dependencies]
 # Direct adapter access is intentional for the custom-backend composition tests.
-net-lattice-async = { git = "https://github.com/F000NKKK/net-lattice", rev = "5e0b788d6b0770e27dca5ea795c59c4deccbe728" }
-tunnel-lattice-async = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "8e57c23e489bc205def037d9bd2cfc3ab9fa7041" }
-tunnel-lattice-platform = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "8e57c23e489bc205def037d9bd2cfc3ab9fa7041", features = ["async"] }
+net-lattice-async = { git = "https://github.com/F000NKKK/net-lattice", rev = "985360a16330fd3d4691b11b12c5fccd33bec053" }
+tunnel-lattice-async = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "a150fa9139378397ac7340938e3df8079ec2693e" }
+tunnel-lattice-platform = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "a150fa9139378397ac7340938e3df8079ec2693e", features = ["async"] }
 futures-core = "0.3.34"
