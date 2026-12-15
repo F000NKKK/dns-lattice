@@ -93,6 +93,11 @@ The native DoH/1.1 and DoH/2 counterparts fill the only slot with a complete
 POST whose resolver stays pending. The server deadline drops that resolution
 exactly once and admits a second TLS client, which receives a valid GET
 answer. The first client cannot time out before the listener in these tests.
+The native TCP listener test
+`native_tcp_listener_releases_admission_when_a_served_peer_disconnects`
+keeps a served connection in its only slot, queues a request on a second
+loopback connection, then closes the first peer. The second client receives
+its own response without advancing the listener clock or restarting it.
 
 `TransportTcpBackend` supports both a pipelined pool and one-shot TCP without
 background tasks. The native UDP backend uses the same implementation for
