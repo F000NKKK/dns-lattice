@@ -16,6 +16,7 @@ pub mod matcher;
 pub mod message;
 pub mod policy;
 pub mod record;
+mod wire_questions;
 
 pub use edns::{Edns, EdnsOption};
 pub use matcher::{DomainMatcher, DomainPattern};

@@ -560,7 +560,7 @@ fn borrowed_question_filter_accepts_compression_and_case_without_materializing_n
     let mut compressed = wire[..second].to_vec();
     compressed[2] |= 0x80;
     compressed.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1]);
-    assert!(matches_questions(&sent, &compressed));
+    assert!(sent.matches_wire_questions(&compressed));
     assert!(decode_candidate(&sent, &compressed, Message::decode).is_some());
 
     for bad in [
@@ -577,15 +577,17 @@ fn borrowed_question_filter_accepts_compression_and_case_without_materializing_n
         .is_none());
     }
     compressed.truncate(second + 1);
-    assert!(!matches_questions(&sent, &compressed));
+    assert!(!sent.matches_wire_questions(&compressed));
 }
 
 #[test]
 fn borrowed_name_filter_terminates_label_pointer_cycles() {
-    let name = Name::from_ascii("a.a.a.a").unwrap();
-    let data = [1, b'a', 0xc0, 0];
-    let mut position = 0;
-    assert!(!matches_name(&data, &mut position, &name));
+    let mut sent = query();
+    sent.questions[0].name = Name::from_ascii("a.a.a.a").unwrap();
+    let mut data = sent.encode().unwrap();
+    data.truncate(12);
+    data.extend_from_slice(&[1, b'a', 0xc0, 12, 0, 1, 0, 1]);
+    assert!(!sent.matches_wire_questions(&data));
 }
 
 #[test]

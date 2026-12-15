@@ -10,7 +10,7 @@ use crate::executor::{
 };
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
-use dns_lattice_model::{Message, Name, RData};
+use dns_lattice_model::{Message, RData};
 use std::{
     future::poll_fn,
     net::SocketAddr,
@@ -74,71 +74,6 @@ pub(super) async fn yield_after_discard() {
     .await;
 }
 
-// Compare an expanded wire name directly against borrowed model labels.
-// Backward-only pointers plus a finite expected label iterator bound the
-// traversal, including cycles that contain ordinary labels.
-fn matches_name(data: &[u8], position: &mut usize, expected: &Name) -> bool {
-    let mut cursor = *position;
-    let mut end = None;
-    let mut labels = expected.labels();
-    loop {
-        let Some(&length) = data.get(cursor) else {
-            return false;
-        };
-        match length {
-            0 => {
-                *position = end.unwrap_or(cursor + 1);
-                return labels.next().is_none();
-            }
-            0xc0..=0xff => {
-                let Some(&low) = data.get(cursor + 1) else {
-                    return false;
-                };
-                let pointer = (usize::from(length & 0x3f) << 8) | usize::from(low);
-                if pointer >= cursor {
-                    return false;
-                }
-                end.get_or_insert(cursor + 2);
-                cursor = pointer;
-            }
-            1..=63 => {
-                let start = cursor + 1;
-                let next = start + usize::from(length);
-                let Some(label) = data.get(start..next) else {
-                    return false;
-                };
-                if !labels
-                    .next()
-                    .is_some_and(|expected| expected.eq_ignore_ascii_case(label))
-                {
-                    return false;
-                }
-                cursor = next;
-            }
-            _ => return false,
-        }
-    }
-}
-
-fn matches_questions(sent: &Message, data: &[u8]) -> bool {
-    let mut position = 12;
-    for question in &sent.questions {
-        if !matches_name(data, &mut position, &question.name) {
-            return false;
-        }
-        let Some(fields) = data.get(position..position + 4) else {
-            return false;
-        };
-        if fields[..2] != question.qtype.to_u16().to_be_bytes()
-            || fields[2..] != question.qclass.to_u16().to_be_bytes()
-        {
-            return false;
-        }
-        position += 4;
-    }
-    true
-}
-
 fn decode_candidate(
     sent: &Message,
     data: &[u8],
@@ -150,8 +85,7 @@ fn decode_candidate(
     if data.len() < DNS_HEADER_LEN
         || data[..2] != sent.header.id.to_be_bytes()
         || data[2] & 0x80 == 0
-        || usize::from(u16::from_be_bytes([data[4], data[5]])) != sent.questions.len()
-        || !matches_questions(sent, data)
+        || !sent.matches_wire_questions(data)
     {
         return None;
     }
