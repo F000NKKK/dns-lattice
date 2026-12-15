@@ -2999,17 +2999,19 @@ mod tests {
             }),
         )
         .await;
-        let backend = server.backend(
-            DohMethod::Post,
-            Duration::from_millis(400),
-            PoolConfig::new(),
-        );
+        // Give the successful TLS/HTTP2 setup and recovery their usual
+        // fixture budget. Only the deliberately stalled stream should
+        // have a 400 ms deadline.
+        let normal_budget = Duration::from_secs(5);
+        let mut backend = server.backend(DohMethod::Post, normal_budget, PoolConfig::new());
         ask(&backend, "one.example.com").await.unwrap();
+        backend.config.timeout = Duration::from_millis(400);
         let started = Instant::now();
         let err = ask(&backend, "stuck.example.com").await.unwrap_err();
         assert_eq!(err, Error::Timeout);
         assert!(started.elapsed() < Duration::from_millis(1500));
         assert_eq!(backend.pool_stats().retries(), 0);
+        backend.config.timeout = normal_budget;
         ask(&backend, "three.example.com").await.unwrap();
         assert_eq!(server.accepts(), 1, "a timeout leaves the connection alone");
         assert_eq!(backend.pool_stats().in_flight(), 0);
