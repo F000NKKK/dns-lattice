@@ -566,7 +566,7 @@ fn to_u16_count(len: usize) -> Result<u16> {
     u16::try_from(len).map_err(|_| Error::MessageTooLong)
 }
 
-fn decode_header(buf: &[u8], pos: &mut usize) -> Result<(Header, u16, u16, u16, u16)> {
+pub(crate) fn decode_header(buf: &[u8], pos: &mut usize) -> Result<(Header, u16, u16, u16, u16)> {
     let id = read_u16(buf, pos)?;
     let flags = read_u16(buf, pos)?;
     let qdcount = read_u16(buf, pos)?;
@@ -709,50 +709,11 @@ fn encode_rr(rr: &ResourceRecord, buf: &mut impl WireWrite) -> Result<()> {
 /// involving ordinary labels between compression pointers.
 pub(crate) fn decode_name(buf: &[u8], pos: &mut usize) -> Result<Name> {
     let mut builder = NameBuilder::new();
-    let mut cur = *pos;
-    let mut jumped = false;
-    let mut real_end = 0usize;
-
-    loop {
-        if cur >= buf.len() {
-            return Err(Error::Truncated { len: buf.len() });
-        }
-        let len_byte = buf[cur];
-        if len_byte & 0xC0 == 0xC0 {
-            if cur + 1 >= buf.len() {
-                return Err(Error::Truncated { len: buf.len() });
-            }
-            let pointer = (((len_byte as usize) & 0x3F) << 8) | buf[cur + 1] as usize;
-            if !jumped {
-                real_end = cur + 2;
-                jumped = true;
-            }
-            if pointer >= cur {
-                return Err(Error::BadNamePointer { offset: cur });
-            }
-            cur = pointer;
-            continue;
-        }
-        if len_byte & 0xC0 != 0 {
-            return Err(Error::BadNamePointer { offset: cur });
-        }
-        if len_byte == 0 {
-            cur += 1;
-            break;
-        }
-        let len = len_byte as usize;
-        if len > 63 {
-            return Err(Error::LabelTooLong { offset: cur });
-        }
-        cur += 1;
-        if cur + len > buf.len() {
-            return Err(Error::Truncated { len: buf.len() });
-        }
-        builder.push(&buf[cur..cur + len])?;
-        cur += len;
+    let mut cursor = crate::wire_name::NameCursor::new(buf, *pos);
+    while let Some(label) = cursor.next_label()? {
+        builder.push(label)?;
     }
-
-    *pos = if jumped { real_end } else { cur };
+    *pos = cursor.end();
     Ok(builder.finish())
 }
 

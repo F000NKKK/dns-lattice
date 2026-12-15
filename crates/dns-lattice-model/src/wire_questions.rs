@@ -2,48 +2,26 @@
 
 use crate::{Class, Message, Name, RecordType};
 
-// Compare an expanded wire name directly against borrowed model labels.
-// Backward-only pointers plus a finite expected label iterator bound the
-// traversal, including cycles that contain ordinary labels.
+use crate::wire_name::NameCursor;
+
 fn matches_name(data: &[u8], position: &mut usize, expected: &Name) -> bool {
-    let mut cursor = *position;
-    let mut end = None;
+    let mut cursor = NameCursor::new(data, *position);
     let mut labels = expected.labels();
     loop {
-        let Some(&length) = data.get(cursor) else {
-            return false;
-        };
-        match length {
-            0 => {
-                *position = end.unwrap_or(cursor + 1);
-                return labels.next().is_none();
-            }
-            0xc0..=0xff => {
-                let Some(&low) = data.get(cursor + 1) else {
-                    return false;
-                };
-                let pointer = (usize::from(length & 0x3f) << 8) | usize::from(low);
-                if pointer >= cursor {
-                    return false;
-                }
-                end.get_or_insert(cursor + 2);
-                cursor = pointer;
-            }
-            1..=63 => {
-                let start = cursor + 1;
-                let next = start + usize::from(length);
-                let Some(label) = data.get(start..next) else {
-                    return false;
-                };
+        match cursor.next_label() {
+            Ok(Some(label)) => {
                 if !labels
                     .next()
                     .is_some_and(|expected| expected.eq_ignore_ascii_case(label))
                 {
                     return false;
                 }
-                cursor = next;
             }
-            _ => return false,
+            Ok(None) => {
+                *position = cursor.end();
+                return labels.next().is_none();
+            }
+            Err(_) => return false,
         }
     }
 }

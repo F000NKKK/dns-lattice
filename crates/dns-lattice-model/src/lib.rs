@@ -16,6 +16,8 @@ pub mod matcher;
 pub mod message;
 pub mod policy;
 pub mod record;
+pub mod wire;
+mod wire_name;
 mod wire_questions;
 mod wire_writer;
 
@@ -24,3 +26,4 @@ pub use matcher::{DomainMatcher, DomainPattern};
 pub use message::{Header, Message, Name, Opcode, Question, Rcode, ResourceRecord};
 pub use policy::{SplitDnsPolicy, SplitDnsPolicyBuilder, UpstreamGroupId};
 pub use record::{CaaRdata, Class, RData, RecordType, SvcParam, SvcbRdata, TlsaRdata};
+pub use wire::{MessageRef, NameRef, QuestionRef, RecordRef};
