@@ -348,3 +348,31 @@ fn zone_transfer_returns_not_implemented_without_calling_resolver() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(log.close.is_empty());
 }
+
+#[test]
+fn ready_fragmented_exchange_yields_before_consuming_all_input() {
+    use dns_lattice_model::{Edns, EdnsOption};
+
+    let (handler, calls) = handler();
+    let mut request = query("fragmented.example");
+    let mut edns = Edns::new(1232);
+    edns.push_option(EdnsOption::new(12, vec![0; 320]).unwrap());
+    request.set_edns(Some(edns));
+    let conn = TestConnection::new([(encode_frame_with_id(&request, 0).unwrap(), true)]);
+    let clock = TestClock::new();
+    let mut exchange = std::pin::pin!(handler.serve_lattice_doq_exchange(&conn, &clock, BUDGET));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(exchange.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    for _ in 0..10 {
+        if let Poll::Ready(result) = exchange.as_mut().poll(&mut cx) {
+            assert_eq!(result, Ok(true));
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            let log = conn.journal.lock().unwrap();
+            assert_eq!(log.sent.len(), 1);
+            assert_eq!(decode(&log.sent[0].1).questions, request.questions);
+            return;
+        }
+    }
+    panic!("fragmented exchange did not resume");
+}

@@ -1,6 +1,6 @@
 //! Shared DoQ message framing, transport errors and EDNS policy.
 
-use std::io;
+use std::{future::poll_fn, io, task::Poll};
 
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, RecordType};
@@ -11,6 +11,10 @@ pub(crate) const INTERNAL_ERROR: ApplicationErrorCode = ApplicationErrorCode::ne
 pub(crate) const PROTOCOL_ERROR: ApplicationErrorCode = ApplicationErrorCode::new(2).unwrap();
 pub(crate) const REQUEST_CANCELLED: ApplicationErrorCode = ApplicationErrorCode::new(3).unwrap();
 const DNS_HEADER: usize = 12;
+// Bound synchronous fragment processing per poll, without affecting replies
+// received in a handful of reads.
+const READS_PER_YIELD: usize = 64;
+
 pub(crate) const TCP_KEEPALIVE: u16 = 11;
 
 pub(crate) fn is_zone_transfer(query: &Message) -> bool {
@@ -27,6 +31,7 @@ pub(crate) async fn receive_message(
     debug_assert!(frame.is_empty());
     let bad = |message: &str| (PROTOCOL_ERROR, Error::Transport(message.into()));
     let mut end = None;
+    let mut reads = 0;
     loop {
         // Once the length is known, reserve enough for the payload and one
         // byte to distinguish a clean FIN from a second message.
@@ -60,6 +65,20 @@ pub(crate) async fn receive_message(
         }
         if end.is_some_and(|end| frame.len() > end) {
             return Err(bad("DoQ stream contains bytes after its DNS message"));
+        }
+        reads += 1;
+        if reads == READS_PER_YIELD {
+            reads = 0;
+            let mut first = true;
+            poll_fn(|cx| {
+                if std::mem::take(&mut first) {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                } else {
+                    Poll::Ready(())
+                }
+            })
+            .await;
         }
     }
     if end != Some(frame.len()) {
