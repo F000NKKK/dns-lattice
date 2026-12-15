@@ -14,6 +14,7 @@ MODEL = FACADE + "-model"
 COORD = FACADE + "-async"
 FOUNDATION = CORE
 ASYNC = "async-lattice"
+MATERIA = "mem-materia"
 TRANSPORT = "transport-lattice"
 TLS = "tls-lattice"
 HTTP = "http-lattice"
@@ -31,7 +32,7 @@ POLICY = {
     CORE: set(),
     MODEL: {edge(CORE), edge("sha2", optional=True), edge("ring", optional=True)},
     COORD: {edge(ASYNC), edge(CORE), edge(MODEL), edge(ASYNC, kind="dev")},
-    FACADE: {*(edge(name) for name in (ASYNC, COORD, CORE, MODEL, "async-trait", "futures-util")),
+    FACADE: {*(edge(name) for name in (ASYNC, MATERIA, COORD, CORE, MODEL, "async-trait", "futures-util")),
              *(edge(name, optional=True) for name in LEGACY | {TRANSPORT, TLS, HTTP}),
              *(edge(name, kind="dev") for name in (ASYNC, "event-listener", "tokio", "rcgen", "ring"))},
 }
@@ -65,6 +66,7 @@ DEP_FEATURES = {
     (COORD, edge(ASYNC, kind="dev")): {"native"},
     (FACADE, edge(ASYNC, kind="dev")): {"native"},
     (FACADE, edge("futures-util")): {"std"},
+    (FACADE, edge(MATERIA)): {"native"},
     (FACADE, edge("tokio", optional=True)): TOKIO_FEATURES,
     (FACADE, edge("tokio", kind="dev")): TOKIO_FEATURES | {"rt-multi-thread", "test-util"},
     (FACADE, edge("rustls", optional=True)): {"tls12", "std"},
@@ -75,7 +77,8 @@ DEP_FEATURES = {
     (FACADE, edge("quinn", optional=True)): {"runtime-tokio"},
 }
 NO_DEFAULTS = {
-    (FACADE, edge("futures-util")), (FACADE, edge("tokio", kind="dev")),
+    (FACADE, edge("futures-util")), (FACADE, edge(MATERIA)),
+    (FACADE, edge("tokio", kind="dev")),
     *((FACADE, edge(name, optional=True)) for name in
       (TRANSPORT, TLS, HTTP, "tokio", "rustls", "tokio-rustls", "hyper-util", "hyper-rustls", "quinn")),
 }
@@ -196,6 +199,10 @@ class BoundaryTests(unittest.TestCase):
     def test_native_http_no_legacy(self):
         self.package(FACADE)["features"]["lattice-http"].append("doh")
         self.assertTrue(any("feature 'lattice-http'" in e for e in violations(self.data)))
+
+    def test_materia_boundary(self):
+        self.dependency(FACADE, MATERIA)["features"] = ["runtime-dispatch"]
+        self.assertTrue(any("feature requests" in e for e in violations(self.data)))
 
     def test_model_dnssec_optional(self):
         self.dependency(MODEL, "ring")["optional"] = False

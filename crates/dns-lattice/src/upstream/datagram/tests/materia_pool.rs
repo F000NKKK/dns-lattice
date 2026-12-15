@@ -38,10 +38,7 @@ fn pooled_udp_reuses_the_materia_slot_for_send_receive_retry_and_next_query() {
             crate::test_runtime::run(backend.resolve(&query)).unwrap(),
             answer
         );
-        assert_eq!(
-            pool.try_borrow().unwrap().as_ref().as_ptr() as usize,
-            address
-        );
+        assert_eq!(pool.try_borrow().unwrap().as_ref().as_ptr() as usize, address);
     }
     assert_eq!(*socket.send_buffers.lock().unwrap(), [address; 3]);
     assert_eq!(*socket.receive_buffers.lock().unwrap(), [address; 3]);

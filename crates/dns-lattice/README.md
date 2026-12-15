@@ -244,6 +244,14 @@ caller's id).
   `DatagramProvider` and stream fallback. The provider supplies sockets and a
   cancellation-safe `sleep` timer. A single timeout covers setup, UDP I/O,
   optional EDNS retry and stream fallback; expiry cancels the pending operation.
+  For pooled packet storage, pass a `mem_materia::native::SlabPool` from the
+  canonical `mem-materia = "=0.2.0"` dependency (feature `native`) to
+  `DatagramBackend::with_buffer_pool`. Each slot must hold at least 65535
+  bytes. One borrowed lease spans send, receive and EDNS retry; exhaustion
+  fails before socket setup without a heap fallback. The slot is released on
+  cancellation, error, success and before TCP fallback. The compatibility
+  constructor still allocates a per-query wire buffer; decoded responses are
+  still owned.
 - **TCP** (default): `TcpBackend` / `tcp_addr`, RFC 1035 framing.
   Shared executor contracts, timers and semaphores are provided by
   `async-lattice`, re-exported under the existing DNS Lattice paths.

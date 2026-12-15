@@ -9,6 +9,8 @@
 > `DatagramBackend::with_transport` constructor composes the UDP provider
 > and bounded TCP fallback without Tokio or async-io. Socket setup, EDNS
 > retry and TCP fallback share one deadline from the injected runtime clock.
+> `with_buffer_pool` accepts a caller-owned Materia slab for one borrowed
+> packet slot across UDP send, receive and EDNS retry; exhaustion is explicit.
 > Older examples using
 > the legacy UdpBackend/ServerBuilder require explicit `tokio-runtime`.
 

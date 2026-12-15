@@ -220,9 +220,13 @@ The UDP exchange encodes directly into one initialized byte region, sends
 only the written range, then receives and retries EDNS using that region.
 `Message::encode_into_slice` shares the existing wire encoder, with bounded
 writes and no staging allocation. Wrong questions are rejected against
-borrowed wire labels before owned decoding. Storage still uses a per-query
-`Vec`; Materia pool leasing and borrowed response decoding remain work in
-progress, so this is not an end-to-end zero-copy claim.
+borrowed wire labels before owned decoding. `with_buffer_pool` accepts an
+application-owned Mem Materia 0.2.0 slab with slots of at least 65535 bytes.
+The exchange borrows one slot without incrementing its shared owner count;
+exhaustion returns an error before socket setup, with no heap fallback.
+Cancellation and completion release the slot, including before TCP fallback.
+The compatibility constructor still uses a per-query `Vec`; owned response
+decoding also remains, so this is not an end-to-end zero-copy claim.
 Shared executor contracts, timers, task ownership and semaphores come from
 `async-lattice`; DNS Lattice re-exports the same types.
 Cache flight completion, connection establishment and stream closure also
@@ -755,7 +759,7 @@ The four-crate graph is checked by [scripts/check_architecture.py](scripts/check
 using Cargo metadata without resolving external packages. Core is independent;
 Model uses Core and optional DNSSEC primitives. Async coordination uses the
 shared Async Lattice contracts, Core and Model. The facade composes these
-layers and optional Transport, TLS and HTTP integrations.
+layers, Mem Materia packet storage, and optional Transport, TLS and HTTP integrations.
 
 The existing opt-in Tokio/DoT/DoH/DoQ compatibility declarations and test
 edges are explicitly inventoried as migration debt, not a target runtime
