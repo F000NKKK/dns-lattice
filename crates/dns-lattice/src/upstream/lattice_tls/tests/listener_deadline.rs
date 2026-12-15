@@ -137,3 +137,101 @@ fn native_dot_resolution_timeout_releases_its_connection_slot() {
     runtime.shutdown();
     assert_eq!(runtime.task_count(), 0);
 }
+
+#[cfg(feature = "lattice-http2")]
+#[test]
+fn native_doh_http2_resolution_timeout_releases_its_connection_slot() {
+    use crate::{
+        server::NativeDohListenerSettings,
+        upstream::{DohMethod, HttpBackend, LatticeDohTransport},
+    };
+    use http_lattice::http1::TlsProvider;
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = runtime.handle();
+    let (mut server_config, mut client_config) = configs();
+    Arc::get_mut(&mut server_config).unwrap().alpn_protocols = vec![b"h2".to_vec()];
+    Arc::get_mut(&mut client_config).unwrap().alpn_protocols = vec![b"h2".to_vec()];
+    runtime
+        .block_on_until(Instant::now() + Duration::from_secs(8), async {
+            let provider = NativeProvider::new(clock.reactor().clone());
+            let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+            let address = listener.local_addr().unwrap();
+            let (started, observed) = oneshot::channel();
+            let dropped = Arc::new(AtomicUsize::new(0));
+            let mut stalled = query();
+            stalled.questions[0].name = Name::from_ascii("pending.example").unwrap();
+            let group = UpstreamGroupId::new("doh-listener-deadline");
+            let policy = SplitDnsPolicy::builder()
+                .default_group(group.clone())
+                .build();
+            let handler = RequestHandler::new(Arc::new(
+                Resolver::builder(policy)
+                    .backend(
+                        group,
+                        StalledQuery {
+                            name: stalled.questions[0].name.clone(),
+                            started: Mutex::new(Some(started)),
+                            dropped: Arc::clone(&dropped),
+                        },
+                    )
+                    .build(),
+            ));
+            let server = RustlsServer::new(server_config);
+            let settings = NativeDohListenerSettings {
+                path: "/dns-query".into(),
+                max_connections: NonZeroUsize::MIN,
+                timeouts: TlsListenerTimeouts {
+                    handshake: Duration::from_secs(2),
+                    io: Duration::from_millis(750),
+                },
+            };
+            let (stop, wait) = oneshot::channel();
+            let serve = handler.serve_transport_doh_http2_until(
+                &listener,
+                &server,
+                &clock,
+                &settings,
+                async { wait.await.unwrap() },
+            );
+            let client = |method| {
+                let tls = TlsProvider::new(
+                    provider.clone(),
+                    address,
+                    RustlsClient::new(Arc::clone(&client_config), "localhost".try_into().unwrap()),
+                );
+                let transport =
+                    LatticeDohTransport::new_http2(tls, clock.clone(), "localhost", "/dns-query")
+                        .unwrap()
+                        .with_method(method);
+                // The client cannot time out first and release the server slot.
+                HttpBackend::new(Arc::new(transport), Duration::from_secs(30))
+            };
+            let first = client(DohMethod::Post);
+            let next = client(DohMethod::Get);
+            let successor = async {
+                observed.await.unwrap();
+                assert_eq!(dropped.load(Ordering::SeqCst), 0);
+                let request = query();
+                let response = next
+                    .resolve(&request)
+                    .await
+                    .expect("the stalled query must release the only DoH/2 slot");
+                validate_response(&request, &response, IdCheck::Match).unwrap();
+                assert_eq!(response.header.rcode, Rcode::NoError);
+                assert_eq!(dropped.load(Ordering::SeqCst), 1);
+            };
+            let requests = async {
+                let (failed, ()) = async_lattice::join!(first.resolve(&stalled), successor);
+                assert!(failed.is_err(), "the expired request must not get a reply");
+                stop.send(()).unwrap();
+            };
+            let (result, ()) = async_lattice::join!(serve, requests);
+            result.unwrap();
+        })
+        .unwrap();
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}

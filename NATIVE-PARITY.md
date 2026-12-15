@@ -65,6 +65,10 @@ a separate caller-configured deadline. A DoT loopback fixture first fills
 the only connection slot with a fully received query whose backend does not
 respond. Its resolution expires and releases the slot; a second client
 authenticates and receives an answer without restarting the listener.
+The native DoH/2 counterpart fills the only slot with a complete POST
+whose resolver stays pending. The server deadline drops that resolution
+exactly once and admits a second TLS client, which receives a valid GET
+answer. The first client cannot time out before the listener in this test.
 
 The native TCP cancellation fixture waits for the real loopback peer to read
 the cancelled query before dropping the caller. The peer sends its late reply
