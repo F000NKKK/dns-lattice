@@ -125,6 +125,23 @@ Keep third-party dependencies only where needed; crypto providers may use
 audited implementations rather than duplicating cryptography. Reference
 benchmarks can still build upstream Hickory in a separate unpublished workspace.
 
+To check the resolved production graph (including build dependencies), run
+the following for each provider (`ring`, `aws-lc`) and target
+(`x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`,
+`aarch64-apple-darwin`):
+
+```sh
+cargo tree -p dns-lattice --target "$target" --no-default-features \
+  --features "native-transport,lattice-http2,lattice-tls-$provider" \
+  --edges normal,build --prefix none --format '{p}'
+```
+
+These six graphs have no Tokio, async-io, Hyper, Quinn or h3 packages.
+This does not cover test dependencies or opt-in legacy profiles: test
+fixtures still depend on Tokio, `dot` still selects Tokio and Tokio Rustls,
+`doh` still selects Tokio/Hyper/Quinn/h3, and `doq` still selects Tokio/Quinn.
+Graph inspection is not evidence that a protocol runs natively on that target.
+
 ## Hickory conformance
 
 Use the exact upstream version for each imported test catalog, starting with
