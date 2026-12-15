@@ -1975,7 +1975,6 @@ mod tests {
     use dns_lattice_model::{
         Class, DomainPattern, Header, Name, Opcode, Question, Rcode, RecordType,
     };
-    use tokio::runtime::Handle;
 
     #[test]
     fn disabled_observability_does_not_build_events() {
@@ -1986,11 +1985,12 @@ mod tests {
             .emit_cache(|| panic!("no cache observation sink"));
     }
 
-    #[tokio::test]
-    async fn an_ambient_tokio_runtime_is_not_an_implicit_resolver_executor() {
-        assert!(Handle::try_current().is_ok());
-        let resolver = Resolver::builder(SplitDnsPolicy::builder().build()).build();
-        assert!(resolver.inner.executor.is_none());
+    #[test]
+    fn running_on_async_lattice_does_not_install_a_resolver_executor() {
+        crate::test_runtime::run(async {
+            let resolver = Resolver::builder(SplitDnsPolicy::builder().build()).build();
+            assert!(resolver.inner.executor.is_none());
+        });
     }
 
     /// A minimal test-only fake [`UpstreamBackend`] that always returns a
@@ -2511,479 +2511,509 @@ mod tests {
         (resolver, calls)
     }
 
-    #[tokio::test]
-    async fn cache_hit_does_not_call_backend_again() {
-        let policy = SplitDnsPolicy::builder()
-            .default_group(UpstreamGroupId::new("g"))
-            .build();
-        let (resolver, calls) = resolver_with_counting_backend(
-            policy,
-            "g",
-            a_answer("example.com", 300),
-            FakeClock::new(),
-        );
-
-        let first = resolver
-            .resolve(&query_for("example.com"))
-            .await
-            .expect("first resolve populates cache");
-        let second = resolver
-            .resolve(&query_for("example.com"))
-            .await
-            .expect("second resolve served from cache");
-
-        assert_eq!(first, second);
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "backend called only once");
-    }
-
-    #[tokio::test]
-    async fn observability_reports_ordered_cache_miss_and_hit_without_affecting_resolution() {
-        let sink = Arc::new(RecordingSink::default());
-        let policy = SplitDnsPolicy::builder()
-            .default_group(UpstreamGroupId::new("g"))
-            .build();
-        let (base, calls) = resolver_with_counting_backend(
-            policy,
-            "g",
-            a_answer("example.com", 300),
-            FakeClock::new(),
-        );
-        let base = Arc::try_unwrap(base.inner)
-            .ok()
-            .expect("the resolver is not shared");
-        let resolver = ResolverBuilder {
-            policy: base.policy,
-            backends: base.backends,
-            clock: base.clock,
-            executor: base.executor,
-            cache: CacheConfig::new(),
-            fake_ip_https_svcb_nodata: base
-                .fake_ip
-                .as_ref()
-                .is_some_and(|config| config.https_svcb_nodata),
-            fake_ip: base.fake_ip,
-            route_hook: base.route_hook,
-            observability_sink: Some(sink.clone()),
-        }
-        .build();
-
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-        let events = sink.0.lock().unwrap().clone();
-        assert!(matches!(
-            events[0],
-            ObserveEvent::QueryReceived {
-                correlation_id: 1,
-                ..
-            }
-        ));
-        assert!(matches!(
-            events[1],
-            ObserveEvent::StaticRoute {
-                correlation_id: 1,
-                ..
-            }
-        ));
-        assert!(matches!(
-            events[2],
-            ObserveEvent::CacheMiss {
-                correlation_id: 1,
-                ..
-            }
-        ));
-        assert!(matches!(
-            events[3],
-            ObserveEvent::UpstreamAttempt {
-                correlation_id: 1,
-                backend_index: 0,
-                ..
-            }
-        ));
-        assert!(matches!(
-            events[4],
-            ObserveEvent::UpstreamOutcome {
-                correlation_id: 1,
-                outcome: UpstreamObserveOutcome::Success,
-                ..
-            }
-        ));
-        assert!(matches!(
-            events[5],
-            ObserveEvent::Completed {
-                correlation_id: 1,
-                ..
-            }
-        ));
-        assert!(matches!(
-            events[6],
-            ObserveEvent::QueryReceived {
-                correlation_id: 2,
-                ..
-            }
-        ));
-        assert!(matches!(
-            events[7],
-            ObserveEvent::StaticRoute {
-                correlation_id: 2,
-                ..
-            }
-        ));
-        assert!(matches!(
-            events[8],
-            ObserveEvent::CacheHit {
-                correlation_id: 2,
-                ..
-            }
-        ));
-        assert!(matches!(
-            events[9],
-            ObserveEvent::Completed {
-                correlation_id: 2,
-                ..
-            }
-        ));
-    }
-
-    #[tokio::test]
-    async fn panicking_observability_sink_is_non_authoritative() {
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
+    #[test]
+    fn cache_hit_does_not_call_backend_again() {
+        crate::test_runtime::run(async {
+            let policy = SplitDnsPolicy::builder()
                 .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .backend(
-            UpstreamGroupId::new("g"),
-            fixed_backend(a_answer("example.com", 300)),
-        )
-        .observability_sink(Arc::new(PanickingSink))
-        .build();
+                .build();
+            let (resolver, calls) = resolver_with_counting_backend(
+                policy,
+                "g",
+                a_answer("example.com", 300),
+                FakeClock::new(),
+            );
 
-        assert!(resolver.resolve(&query_for("example.com")).await.is_ok());
+            let first = resolver
+                .resolve(&query_for("example.com"))
+                .await
+                .expect("first resolve populates cache");
+            let second = resolver
+                .resolve(&query_for("example.com"))
+                .await
+                .expect("second resolve served from cache");
+
+            assert_eq!(first, second);
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "backend called only once");
+        });
     }
 
-    #[tokio::test]
-    async fn observability_starts_empty_queries_before_no_route_failure() {
-        let sink = Arc::new(RecordingSink::default());
-        let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
-            .observability_sink(sink.clone())
+    #[test]
+    fn observability_reports_ordered_cache_miss_and_hit_without_affecting_resolution() {
+        crate::test_runtime::run(async {
+            let sink = Arc::new(RecordingSink::default());
+            let policy = SplitDnsPolicy::builder()
+                .default_group(UpstreamGroupId::new("g"))
+                .build();
+            let (base, calls) = resolver_with_counting_backend(
+                policy,
+                "g",
+                a_answer("example.com", 300),
+                FakeClock::new(),
+            );
+            let base = Arc::try_unwrap(base.inner)
+                .ok()
+                .expect("the resolver is not shared");
+            let resolver = ResolverBuilder {
+                policy: base.policy,
+                backends: base.backends,
+                clock: base.clock,
+                executor: base.executor,
+                cache: CacheConfig::new(),
+                fake_ip_https_svcb_nodata: base
+                    .fake_ip
+                    .as_ref()
+                    .is_some_and(|config| config.https_svcb_nodata),
+                fake_ip: base.fake_ip,
+                route_hook: base.route_hook,
+                observability_sink: Some(sink.clone()),
+            }
             .build();
-        let mut query = query_for("example.com");
-        query.questions.clear();
 
-        assert_eq!(resolver.resolve(&query).await, Err(Error::NoRoute));
-        assert!(matches!(
-            sink.0.lock().unwrap().as_slice(),
-            [
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+            let events = sink.0.lock().unwrap().clone();
+            assert!(matches!(
+                events[0],
                 ObserveEvent::QueryReceived {
-                    name: None,
-                    rtype: None,
-                    class: None,
+                    correlation_id: 1,
                     ..
-                },
-                ObserveEvent::Failed {
-                    failure: ObserveFailure::NoRoute,
+                }
+            ));
+            assert!(matches!(
+                events[1],
+                ObserveEvent::StaticRoute {
+                    correlation_id: 1,
                     ..
-                },
-            ]
-        ));
+                }
+            ));
+            assert!(matches!(
+                events[2],
+                ObserveEvent::CacheMiss {
+                    correlation_id: 1,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                events[3],
+                ObserveEvent::UpstreamAttempt {
+                    correlation_id: 1,
+                    backend_index: 0,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                events[4],
+                ObserveEvent::UpstreamOutcome {
+                    correlation_id: 1,
+                    outcome: UpstreamObserveOutcome::Success,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                events[5],
+                ObserveEvent::Completed {
+                    correlation_id: 1,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                events[6],
+                ObserveEvent::QueryReceived {
+                    correlation_id: 2,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                events[7],
+                ObserveEvent::StaticRoute {
+                    correlation_id: 2,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                events[8],
+                ObserveEvent::CacheHit {
+                    correlation_id: 2,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                events[9],
+                ObserveEvent::Completed {
+                    correlation_id: 2,
+                    ..
+                }
+            ));
+        });
     }
 
-    #[tokio::test]
-    async fn observability_marks_fake_ip_terminal_before_cache_or_upstream() {
-        let sink = Arc::new(RecordingSink::default());
-        let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
-            .fake_ip(
-                fake_ip_pool(PoolClock::new()),
-                fake_ip_policy("example.com"),
+    #[test]
+    fn panicking_observability_sink_is_non_authoritative() {
+        crate::test_runtime::run(async {
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
             )
+            .backend(
+                UpstreamGroupId::new("g"),
+                fixed_backend(a_answer("example.com", 300)),
+            )
+            .observability_sink(Arc::new(PanickingSink))
+            .build();
+
+            assert!(resolver.resolve(&query_for("example.com")).await.is_ok());
+        });
+    }
+
+    #[test]
+    fn observability_starts_empty_queries_before_no_route_failure() {
+        crate::test_runtime::run(async {
+            let sink = Arc::new(RecordingSink::default());
+            let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
+                .observability_sink(sink.clone())
+                .build();
+            let mut query = query_for("example.com");
+            query.questions.clear();
+
+            assert_eq!(resolver.resolve(&query).await, Err(Error::NoRoute));
+            assert!(matches!(
+                sink.0.lock().unwrap().as_slice(),
+                [
+                    ObserveEvent::QueryReceived {
+                        name: None,
+                        rtype: None,
+                        class: None,
+                        ..
+                    },
+                    ObserveEvent::Failed {
+                        failure: ObserveFailure::NoRoute,
+                        ..
+                    },
+                ]
+            ));
+        });
+    }
+
+    #[test]
+    fn observability_marks_fake_ip_terminal_before_cache_or_upstream() {
+        crate::test_runtime::run(async {
+            let sink = Arc::new(RecordingSink::default());
+            let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
+                .fake_ip(
+                    fake_ip_pool(PoolClock::new()),
+                    fake_ip_policy("example.com"),
+                )
+                .observability_sink(sink.clone())
+                .build();
+
+            resolver.resolve(&query_for("example.com")).await.unwrap();
+            assert!(matches!(
+                sink.0.lock().unwrap().as_slice(),
+                [
+                    ObserveEvent::QueryReceived { .. },
+                    ObserveEvent::FakeIpTerminal { .. },
+                    ObserveEvent::Completed { .. },
+                ]
+            ));
+        });
+    }
+
+    #[test]
+    fn observability_records_hook_and_timeout_failures_in_order() {
+        crate::test_runtime::run(async {
+            let sink = Arc::new(RecordingSink::default());
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
+            )
+            .route_hook(FixedHook {
+                decision: Err(RouteHookError::new("denied")),
+                calls: Arc::new(AtomicUsize::new(0)),
+            })
             .observability_sink(sink.clone())
             .build();
+            assert!(matches!(
+                resolver.resolve(&query_for("example.com")).await,
+                Err(Error::Hook(_))
+            ));
+            assert!(matches!(
+                sink.0.lock().unwrap().as_slice(),
+                [
+                    ObserveEvent::QueryReceived { .. },
+                    ObserveEvent::StaticRoute { .. },
+                    ObserveEvent::HookDecision {
+                        decision: HookObserveDecision::Failed,
+                        ..
+                    },
+                    ObserveEvent::Failed {
+                        failure: ObserveFailure::Hook,
+                        ..
+                    },
+                ]
+            ));
 
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert!(matches!(
-            sink.0.lock().unwrap().as_slice(),
-            [
-                ObserveEvent::QueryReceived { .. },
-                ObserveEvent::FakeIpTerminal { .. },
-                ObserveEvent::Completed { .. },
-            ]
-        ));
-    }
-
-    #[tokio::test]
-    async fn observability_records_hook_and_timeout_failures_in_order() {
-        let sink = Arc::new(RecordingSink::default());
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .route_hook(FixedHook {
-            decision: Err(RouteHookError::new("denied")),
-            calls: Arc::new(AtomicUsize::new(0)),
-        })
-        .observability_sink(sink.clone())
-        .build();
-        assert!(matches!(
-            resolver.resolve(&query_for("example.com")).await,
-            Err(Error::Hook(_))
-        ));
-        assert!(matches!(
-            sink.0.lock().unwrap().as_slice(),
-            [
-                ObserveEvent::QueryReceived { .. },
-                ObserveEvent::StaticRoute { .. },
-                ObserveEvent::HookDecision {
-                    decision: HookObserveDecision::Failed,
-                    ..
-                },
-                ObserveEvent::Failed {
-                    failure: ObserveFailure::Hook,
-                    ..
-                },
-            ]
-        ));
-
-        sink.0.lock().unwrap().clear();
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .backend(UpstreamGroupId::new("g"), FailingBackend(Error::Timeout))
-        .observability_sink(sink.clone())
-        .build();
-        assert_eq!(
-            resolver.resolve(&query_for("example.com")).await,
-            Err(Error::Timeout)
-        );
-        assert!(matches!(
-            sink.0.lock().unwrap().as_slice(),
-            [
-                ObserveEvent::QueryReceived { .. },
-                ObserveEvent::StaticRoute { .. },
-                ObserveEvent::CacheMiss { .. },
-                ObserveEvent::UpstreamAttempt { .. },
-                ObserveEvent::UpstreamOutcome {
-                    outcome: UpstreamObserveOutcome::RetryableFailure,
-                    ..
-                },
-                ObserveEvent::Failed {
-                    failure: ObserveFailure::Timeout,
-                    ..
-                },
-            ]
-        ));
-    }
-
-    #[tokio::test]
-    async fn cache_hit_preserves_the_current_query_identity_and_questions() {
-        let policy = SplitDnsPolicy::builder()
-            .default_group(UpstreamGroupId::new("g"))
+            sink.0.lock().unwrap().clear();
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
+            )
+            .backend(UpstreamGroupId::new("g"), FailingBackend(Error::Timeout))
+            .observability_sink(sink.clone())
             .build();
-        let (resolver, calls) = resolver_with_counting_backend(
-            policy,
-            "g",
-            a_answer("example.com", 300),
-            FakeClock::new(),
-        );
-        let first = query_for_type("example.com", RecordType::A, Class::In, 91);
-        // Names match case-insensitively, but the response must echo the
-        // current query's own spelling.
-        let second = query_for_type("ExAmPlE.CoM", RecordType::A, Class::In, 92);
-
-        resolver
-            .resolve(&first)
-            .await
-            .expect("first resolve populates cache");
-        let cached = resolver
-            .resolve(&second)
-            .await
-            .expect("second resolve is served from cache");
-
-        assert_eq!(cached.header.id, 92);
-        assert_eq!(cached.questions, second.questions);
-        assert_eq!(cached.questions[0].name.to_string(), "ExAmPlE.CoM.");
-        assert_eq!(
-            cached.answers[0].rdata,
-            RData::A(Ipv4Addr::new(203, 0, 113, 1))
-        );
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            1,
-            "second query is a cache hit"
-        );
+            assert_eq!(
+                resolver.resolve(&query_for("example.com")).await,
+                Err(Error::Timeout)
+            );
+            assert!(matches!(
+                sink.0.lock().unwrap().as_slice(),
+                [
+                    ObserveEvent::QueryReceived { .. },
+                    ObserveEvent::StaticRoute { .. },
+                    ObserveEvent::CacheMiss { .. },
+                    ObserveEvent::UpstreamAttempt { .. },
+                    ObserveEvent::UpstreamOutcome {
+                        outcome: UpstreamObserveOutcome::RetryableFailure,
+                        ..
+                    },
+                    ObserveEvent::Failed {
+                        failure: ObserveFailure::Timeout,
+                        ..
+                    },
+                ]
+            ));
+        });
     }
 
-    #[tokio::test]
-    async fn cache_identity_separates_generated_question_type_and_class_pairs() {
-        let policy = SplitDnsPolicy::builder()
-            .default_group(UpstreamGroupId::new("g"))
-            .build();
-        let (resolver, calls) = resolver_with_counting_backend(
-            policy,
-            "g",
-            a_answer("example.com", 300),
-            FakeClock::new(),
-        );
+    #[test]
+    fn cache_hit_preserves_the_current_query_identity_and_questions() {
+        crate::test_runtime::run(async {
+            let policy = SplitDnsPolicy::builder()
+                .default_group(UpstreamGroupId::new("g"))
+                .build();
+            let (resolver, calls) = resolver_with_counting_backend(
+                policy,
+                "g",
+                a_answer("example.com", 300),
+                FakeClock::new(),
+            );
+            let first = query_for_type("example.com", RecordType::A, Class::In, 91);
+            // Names match case-insensitively, but the response must echo the
+            // current query's own spelling.
+            let second = query_for_type("ExAmPlE.CoM", RecordType::A, Class::In, 92);
 
-        let cases = [
-            (RecordType::A, Class::In, 1),
-            (RecordType::Aaaa, Class::In, 2),
-            (RecordType::A, Class::Ch, 3),
-            (RecordType::Other(65280), Class::Other(65280), 4),
-        ];
-
-        for (rtype, class, id) in cases {
             resolver
-                .resolve(&query_for_type("example.com", rtype, class, id))
+                .resolve(&first)
                 .await
-                .expect("each distinct cache identity resolves");
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), cases.len());
-
-        for (rtype, class, id) in cases {
+                .expect("first resolve populates cache");
             let cached = resolver
-                .resolve(&query_for_type("example.com", rtype, class, id + 10))
+                .resolve(&second)
                 .await
-                .expect("same type/class pair is cached");
-            assert_eq!(cached.header.id, id + 10);
-            assert_eq!(cached.questions[0].qtype, rtype);
-            assert_eq!(cached.questions[0].qclass, class);
-        }
-        assert_eq!(calls.load(Ordering::SeqCst), cases.len());
+                .expect("second resolve is served from cache");
+
+            assert_eq!(cached.header.id, 92);
+            assert_eq!(cached.questions, second.questions);
+            assert_eq!(cached.questions[0].name.to_string(), "ExAmPlE.CoM.");
+            assert_eq!(
+                cached.answers[0].rdata,
+                RData::A(Ipv4Addr::new(203, 0, 113, 1))
+            );
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "second query is a cache hit"
+            );
+        });
     }
 
-    #[tokio::test]
-    async fn cache_entry_still_hit_just_before_ttl_elapses() {
-        let policy = SplitDnsPolicy::builder()
-            .default_group(UpstreamGroupId::new("g"))
-            .build();
-        let clock = FakeClock::new();
-        let (resolver, calls) = resolver_with_counting_backend(
-            policy,
-            "g",
-            a_answer("example.com", 300),
-            clock.clone(),
-        );
+    #[test]
+    fn cache_identity_separates_generated_question_type_and_class_pairs() {
+        crate::test_runtime::run(async {
+            let policy = SplitDnsPolicy::builder()
+                .default_group(UpstreamGroupId::new("g"))
+                .build();
+            let (resolver, calls) = resolver_with_counting_backend(
+                policy,
+                "g",
+                a_answer("example.com", 300),
+                FakeClock::new(),
+            );
 
-        resolver
-            .resolve(&query_for("example.com"))
-            .await
-            .expect("first resolve populates cache");
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+            let cases = [
+                (RecordType::A, Class::In, 1),
+                (RecordType::Aaaa, Class::In, 2),
+                (RecordType::A, Class::Ch, 3),
+                (RecordType::Other(65280), Class::Other(65280), 4),
+            ];
 
-        clock.advance(Duration::from_secs(299));
+            for (rtype, class, id) in cases {
+                resolver
+                    .resolve(&query_for_type("example.com", rtype, class, id))
+                    .await
+                    .expect("each distinct cache identity resolves");
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), cases.len());
 
-        resolver
-            .resolve(&query_for("example.com"))
-            .await
-            .expect("still cached before ttl elapses");
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "cache hit before expiry");
+            for (rtype, class, id) in cases {
+                let cached = resolver
+                    .resolve(&query_for_type("example.com", rtype, class, id + 10))
+                    .await
+                    .expect("same type/class pair is cached");
+                assert_eq!(cached.header.id, id + 10);
+                assert_eq!(cached.questions[0].qtype, rtype);
+                assert_eq!(cached.questions[0].qclass, class);
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), cases.len());
+        });
     }
 
-    #[tokio::test]
-    async fn negative_answer_is_cached_with_soa_minimum_ttl() {
-        let policy = SplitDnsPolicy::builder()
-            .default_group(UpstreamGroupId::new("g"))
-            .build();
-        let (resolver, calls) = resolver_with_counting_backend(
-            policy,
-            "g",
-            nxdomain_answer("missing.example.com", Some(300)),
-            FakeClock::new(),
-        );
+    #[test]
+    fn cache_entry_still_hit_just_before_ttl_elapses() {
+        crate::test_runtime::run(async {
+            let policy = SplitDnsPolicy::builder()
+                .default_group(UpstreamGroupId::new("g"))
+                .build();
+            let clock = FakeClock::new();
+            let (resolver, calls) = resolver_with_counting_backend(
+                policy,
+                "g",
+                a_answer("example.com", 300),
+                clock.clone(),
+            );
 
-        let first = resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .expect("nxdomain is Ok(Message), not Err");
-        assert_eq!(first.header.rcode, Rcode::NxDomain);
-        resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .expect("served from negative cache");
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "negative answer cached");
+            resolver
+                .resolve(&query_for("example.com"))
+                .await
+                .expect("first resolve populates cache");
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+            clock.advance(Duration::from_secs(299));
+
+            resolver
+                .resolve(&query_for("example.com"))
+                .await
+                .expect("still cached before ttl elapses");
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "cache hit before expiry");
+        });
     }
 
-    #[tokio::test]
-    async fn negative_answer_without_soa_uses_fixed_floor_ttl() {
-        let policy = SplitDnsPolicy::builder()
-            .default_group(UpstreamGroupId::new("g"))
-            .build();
-        let (resolver, calls) = resolver_with_counting_backend(
-            policy,
-            "g",
-            nxdomain_answer("missing.example.com", None),
-            FakeClock::new(),
-        );
+    #[test]
+    fn negative_answer_is_cached_with_soa_minimum_ttl() {
+        crate::test_runtime::run(async {
+            let policy = SplitDnsPolicy::builder()
+                .default_group(UpstreamGroupId::new("g"))
+                .build();
+            let (resolver, calls) = resolver_with_counting_backend(
+                policy,
+                "g",
+                nxdomain_answer("missing.example.com", Some(300)),
+                FakeClock::new(),
+            );
 
-        resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .expect("nxdomain without soa still Ok");
-        resolver
-            .resolve(&query_for("missing.example.com"))
-            .await
-            .expect("served from cache using the fixed floor ttl");
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            1,
-            "negative answer cached via floor"
-        );
+            let first = resolver
+                .resolve(&query_for("missing.example.com"))
+                .await
+                .expect("nxdomain is Ok(Message), not Err");
+            assert_eq!(first.header.rcode, Rcode::NxDomain);
+            resolver
+                .resolve(&query_for("missing.example.com"))
+                .await
+                .expect("served from negative cache");
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "negative answer cached");
+        });
     }
 
-    #[tokio::test]
-    async fn nodata_answer_is_cached_as_negative() {
-        let policy = SplitDnsPolicy::builder()
-            .default_group(UpstreamGroupId::new("g"))
-            .build();
-        let (resolver, calls) = resolver_with_counting_backend(
-            policy,
-            "g",
-            nodata_answer("empty.example.com"),
-            FakeClock::new(),
-        );
+    #[test]
+    fn negative_answer_without_soa_uses_fixed_floor_ttl() {
+        crate::test_runtime::run(async {
+            let policy = SplitDnsPolicy::builder()
+                .default_group(UpstreamGroupId::new("g"))
+                .build();
+            let (resolver, calls) = resolver_with_counting_backend(
+                policy,
+                "g",
+                nxdomain_answer("missing.example.com", None),
+                FakeClock::new(),
+            );
 
-        resolver
-            .resolve(&query_for("empty.example.com"))
-            .await
-            .expect("nodata is Ok(Message)");
-        resolver
-            .resolve(&query_for("empty.example.com"))
-            .await
-            .expect("served from cache");
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "nodata answer cached");
+            resolver
+                .resolve(&query_for("missing.example.com"))
+                .await
+                .expect("nxdomain without soa still Ok");
+            resolver
+                .resolve(&query_for("missing.example.com"))
+                .await
+                .expect("served from cache using the fixed floor ttl");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "negative answer cached via floor"
+            );
+        });
     }
 
-    #[tokio::test]
-    async fn expired_cache_entry_triggers_a_fresh_backend_call() {
-        let policy = SplitDnsPolicy::builder()
-            .default_group(UpstreamGroupId::new("g"))
-            .build();
-        let clock = FakeClock::new();
-        let (resolver, calls) =
-            resolver_with_counting_backend(policy, "g", a_answer("example.com", 10), clock.clone());
+    #[test]
+    fn nodata_answer_is_cached_as_negative() {
+        crate::test_runtime::run(async {
+            let policy = SplitDnsPolicy::builder()
+                .default_group(UpstreamGroupId::new("g"))
+                .build();
+            let (resolver, calls) = resolver_with_counting_backend(
+                policy,
+                "g",
+                nodata_answer("empty.example.com"),
+                FakeClock::new(),
+            );
 
-        resolver
-            .resolve(&query_for("example.com"))
-            .await
-            .expect("first resolve populates cache");
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+            resolver
+                .resolve(&query_for("empty.example.com"))
+                .await
+                .expect("nodata is Ok(Message)");
+            resolver
+                .resolve(&query_for("empty.example.com"))
+                .await
+                .expect("served from cache");
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "nodata answer cached");
+        });
+    }
 
-        clock.advance(Duration::from_secs(11));
+    #[test]
+    fn expired_cache_entry_triggers_a_fresh_backend_call() {
+        crate::test_runtime::run(async {
+            let policy = SplitDnsPolicy::builder()
+                .default_group(UpstreamGroupId::new("g"))
+                .build();
+            let clock = FakeClock::new();
+            let (resolver, calls) = resolver_with_counting_backend(
+                policy,
+                "g",
+                a_answer("example.com", 10),
+                clock.clone(),
+            );
 
-        resolver
-            .resolve(&query_for("example.com"))
-            .await
-            .expect("expired entry re-queries the backend");
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            2,
-            "ttl-expired entry is not served from cache"
-        );
+            resolver
+                .resolve(&query_for("example.com"))
+                .await
+                .expect("first resolve populates cache");
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+            clock.advance(Duration::from_secs(11));
+
+            resolver
+                .resolve(&query_for("example.com"))
+                .await
+                .expect("expired entry re-queries the backend");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                2,
+                "ttl-expired entry is not served from cache"
+            );
+        });
     }
 
     #[test]
@@ -5853,61 +5883,63 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn dnssec_header_flags_reach_upstream_without_cross_cache_reuse() {
-        struct RecordingBackend(Arc<Mutex<Vec<(bool, bool)>>>);
+    #[test]
+    fn dnssec_header_flags_reach_upstream_without_cross_cache_reuse() {
+        crate::test_runtime::run(async {
+            struct RecordingBackend(Arc<Mutex<Vec<(bool, bool)>>>);
 
-        #[async_trait]
-        impl UpstreamBackend for RecordingBackend {
-            async fn resolve(&self, query: &Message) -> Result<Message> {
-                self.0.lock().unwrap().push((
-                    query.header.authenticated_data,
-                    query.header.checking_disabled,
-                ));
-                let mut answer = a_answer("example.com", 300);
-                answer.header.authenticated_data = true;
-                answer.header.checking_disabled = query.header.checking_disabled;
-                Ok(answer)
+            #[async_trait]
+            impl UpstreamBackend for RecordingBackend {
+                async fn resolve(&self, query: &Message) -> Result<Message> {
+                    self.0.lock().unwrap().push((
+                        query.header.authenticated_data,
+                        query.header.checking_disabled,
+                    ));
+                    let mut answer = a_answer("example.com", 300);
+                    answer.header.authenticated_data = true;
+                    answer.header.checking_disabled = query.header.checking_disabled;
+                    Ok(answer)
+                }
             }
-        }
 
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let resolver = Resolver::builder(
-            SplitDnsPolicy::builder()
-                .default_group(UpstreamGroupId::new("g"))
-                .build(),
-        )
-        .backend(UpstreamGroupId::new("g"), RecordingBackend(seen.clone()))
-        .build();
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let resolver = Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(UpstreamGroupId::new("g"))
+                    .build(),
+            )
+            .backend(UpstreamGroupId::new("g"), RecordingBackend(seen.clone()))
+            .build();
 
-        for (ad, cd) in [(false, false), (true, false), (false, true), (true, true)] {
-            let mut query = query_for("example.com");
-            query.header.authenticated_data = ad;
-            query.header.checking_disabled = cd;
-            let query = Message::decode(&query.encode().unwrap()).unwrap();
-            let first = resolver.resolve(&query).await.unwrap();
-            let second = resolver.resolve(&query).await.unwrap();
-            assert!(first.header.authenticated_data);
-            assert_eq!(second.header.authenticated_data, ad || cd);
-            assert_eq!(first.header.checking_disabled, cd);
-            assert_eq!(second.header.checking_disabled, cd);
-            let decoded = Message::decode(&second.encode().unwrap()).unwrap();
-            assert_eq!(decoded.header.authenticated_data, ad || cd);
-            assert_eq!(decoded.header.checking_disabled, cd);
-        }
+            for (ad, cd) in [(false, false), (true, false), (false, true), (true, true)] {
+                let mut query = query_for("example.com");
+                query.header.authenticated_data = ad;
+                query.header.checking_disabled = cd;
+                let query = Message::decode(&query.encode().unwrap()).unwrap();
+                let first = resolver.resolve(&query).await.unwrap();
+                let second = resolver.resolve(&query).await.unwrap();
+                assert!(first.header.authenticated_data);
+                assert_eq!(second.header.authenticated_data, ad || cd);
+                assert_eq!(first.header.checking_disabled, cd);
+                assert_eq!(second.header.checking_disabled, cd);
+                let decoded = Message::decode(&second.encode().unwrap()).unwrap();
+                assert_eq!(decoded.header.authenticated_data, ad || cd);
+                assert_eq!(decoded.header.checking_disabled, cd);
+            }
 
-        assert_eq!(
-            *seen.lock().unwrap(),
-            [
-                (false, false),
-                (true, false),
-                (true, false),
-                (false, true),
-                (false, true),
-                (true, true),
-                (true, true)
-            ]
-        );
+            assert_eq!(
+                *seen.lock().unwrap(),
+                [
+                    (false, false),
+                    (true, false),
+                    (true, false),
+                    (false, true),
+                    (false, true),
+                    (true, true),
+                    (true, true)
+                ]
+            );
+        });
     }
 
     #[test]
@@ -5963,159 +5995,171 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn clear_cache_removes_everything_and_the_next_query_goes_upstream() {
-        let (resolver, calls, _clock) =
-            configured_resolver(CacheConfig::new(), a_answer("example.com", 300));
-        warm(&resolver, &["a.example.com", "b.example.com", "c.net"]).await;
-        assert_eq!(cache_len(&resolver), 3);
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    #[test]
+    fn clear_cache_removes_everything_and_the_next_query_goes_upstream() {
+        crate::test_runtime::run(async {
+            let (resolver, calls, _clock) =
+                configured_resolver(CacheConfig::new(), a_answer("example.com", 300));
+            warm(&resolver, &["a.example.com", "b.example.com", "c.net"]).await;
+            assert_eq!(cache_len(&resolver), 3);
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
 
-        assert_eq!(resolver.clear_cache(), 3);
-        assert_eq!(cache_len(&resolver), 0);
-        assert_eq!(resolver.clear_cache(), 0, "nothing left to remove");
-        assert_eq!(resolver.cache_stats().entries(), 0);
-        assert_eq!(resolver.cache_stats().bytes(), 0);
+            assert_eq!(resolver.clear_cache(), 3);
+            assert_eq!(cache_len(&resolver), 0);
+            assert_eq!(resolver.clear_cache(), 0, "nothing left to remove");
+            assert_eq!(resolver.cache_stats().entries(), 0);
+            assert_eq!(resolver.cache_stats().bytes(), 0);
 
-        warm(&resolver, &["a.example.com"]).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 4, "refetched after the flush");
-        assert_eq!(cache_len(&resolver), 1);
-        assert!(resolver.inner.cache.as_ref().unwrap().all_unlocked());
+            warm(&resolver, &["a.example.com"]).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 4, "refetched after the flush");
+            assert_eq!(cache_len(&resolver), 1);
+            assert!(resolver.inner.cache.as_ref().unwrap().all_unlocked());
+        });
     }
 
-    #[tokio::test]
-    async fn flushes_on_a_disabled_store_remove_nothing_and_do_not_panic() {
-        let (resolver, calls, _clock) =
-            configured_resolver(CacheConfig::disabled(), a_answer("example.com", 300));
-        warm(&resolver, &["example.com"]).await;
-        assert_eq!(resolver.clear_cache(), 0);
-        assert_eq!(resolver.purge(&n("example.com"), None), 0);
-        assert_eq!(resolver.purge_subtree(&n("example.com")), 0);
-        let stats = resolver.cache_stats();
-        assert_eq!(
-            (stats.entries(), stats.bytes(), stats.capacity_bytes()),
-            (0, 0, 0)
-        );
-        assert_eq!((stats.hits(), stats.misses()), (0, 1));
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    #[test]
+    fn flushes_on_a_disabled_store_remove_nothing_and_do_not_panic() {
+        crate::test_runtime::run(async {
+            let (resolver, calls, _clock) =
+                configured_resolver(CacheConfig::disabled(), a_answer("example.com", 300));
+            warm(&resolver, &["example.com"]).await;
+            assert_eq!(resolver.clear_cache(), 0);
+            assert_eq!(resolver.purge(&n("example.com"), None), 0);
+            assert_eq!(resolver.purge_subtree(&n("example.com")), 0);
+            let stats = resolver.cache_stats();
+            assert_eq!(
+                (stats.entries(), stats.bytes(), stats.capacity_bytes()),
+                (0, 0, 0)
+            );
+            assert_eq!((stats.hits(), stats.misses()), (0, 1));
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        });
     }
 
-    #[tokio::test]
-    async fn purge_removes_one_name_across_types_classes_and_shapes() {
-        let (resolver, calls, _clock) =
-            configured_resolver(CacheConfig::new(), a_answer("example.com", 300));
-        let mut no_rd = query_for("example.com");
-        no_rd.header.recursion_desired = false;
-        let queries = [
-            query_for("example.com"),
-            no_rd,
-            edns_query_for("EXAMPLE.com", 1232, true),
-            query_for_type("example.com", RecordType::Aaaa, Class::In, 1),
-            query_for_type("example.com", RecordType::A, Class::Ch, 1),
-            query_for("www.example.com"),
-            query_for("example.org"),
-        ];
-        for query in &queries {
-            resolver.resolve(query).await.unwrap();
-        }
-        let total = cache_len(&resolver);
-        assert_eq!(total, 7);
+    #[test]
+    fn purge_removes_one_name_across_types_classes_and_shapes() {
+        crate::test_runtime::run(async {
+            let (resolver, calls, _clock) =
+                configured_resolver(CacheConfig::new(), a_answer("example.com", 300));
+            let mut no_rd = query_for("example.com");
+            no_rd.header.recursion_desired = false;
+            let queries = [
+                query_for("example.com"),
+                no_rd,
+                edns_query_for("EXAMPLE.com", 1232, true),
+                query_for_type("example.com", RecordType::Aaaa, Class::In, 1),
+                query_for_type("example.com", RecordType::A, Class::Ch, 1),
+                query_for("www.example.com"),
+                query_for("example.org"),
+            ];
+            for query in &queries {
+                resolver.resolve(query).await.unwrap();
+            }
+            let total = cache_len(&resolver);
+            assert_eq!(total, 7);
 
-        // One type only: the A entries of every shape and class... A in IN
-        // with RD, without RD, with DO, and A in CH.
-        assert_eq!(resolver.purge(&n("Example.Com."), Some(RecordType::A)), 4);
-        assert_eq!(cache_len(&resolver), 3);
-        // The AAAA entry, the subdomain and the other zone survive.
-        let before = calls.load(Ordering::SeqCst);
-        resolver
-            .resolve(&query_for_type(
-                "example.com",
-                RecordType::Aaaa,
-                Class::In,
-                1,
-            ))
-            .await
-            .unwrap();
-        resolver
-            .resolve(&query_for("www.example.com"))
-            .await
-            .unwrap();
-        resolver.resolve(&query_for("example.org")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), before, "still cached");
+            // One type only: the A entries of every shape and class... A in IN
+            // with RD, without RD, with DO, and A in CH.
+            assert_eq!(resolver.purge(&n("Example.Com."), Some(RecordType::A)), 4);
+            assert_eq!(cache_len(&resolver), 3);
+            // The AAAA entry, the subdomain and the other zone survive.
+            let before = calls.load(Ordering::SeqCst);
+            resolver
+                .resolve(&query_for_type(
+                    "example.com",
+                    RecordType::Aaaa,
+                    Class::In,
+                    1,
+                ))
+                .await
+                .unwrap();
+            resolver
+                .resolve(&query_for("www.example.com"))
+                .await
+                .unwrap();
+            resolver.resolve(&query_for("example.org")).await.unwrap();
+            assert_eq!(calls.load(Ordering::SeqCst), before, "still cached");
 
-        // Every type of the name.
-        assert_eq!(resolver.purge(&n("example.com"), None), 1);
-        assert_eq!(cache_len(&resolver), 2);
-        assert_eq!(resolver.purge(&n("example.com"), None), 0, "already gone");
-        assert_eq!(resolver.purge(&n("absent.example"), None), 0);
+            // Every type of the name.
+            assert_eq!(resolver.purge(&n("example.com"), None), 1);
+            assert_eq!(cache_len(&resolver), 2);
+            assert_eq!(resolver.purge(&n("example.com"), None), 0, "already gone");
+            assert_eq!(resolver.purge(&n("absent.example"), None), 0);
+        });
     }
 
-    #[tokio::test]
-    async fn purge_covers_every_upstream_group() {
-        let group_g = UpstreamGroupId::new("g");
-        let group_h = UpstreamGroupId::new("h");
-        let calls = Arc::new(AtomicUsize::new(0));
-        let backend = |calls: &Arc<AtomicUsize>| CountingBackend {
-            answer: a_answer("example.com", 300),
-            calls: calls.clone(),
-        };
-        let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
-            .clock(FakeClock::new())
-            .route_hook(SequencedHook {
-                decisions: Mutex::new(vec![
-                    RouteDecision::Use(group_g.clone()),
-                    RouteDecision::Use(group_h.clone()),
-                    RouteDecision::Use(group_g),
-                ]),
-            })
-            .backend(UpstreamGroupId::new("g"), backend(&calls))
-            .backend(group_h, backend(&calls))
-            .build();
-        for _ in 0..2 {
+    #[test]
+    fn purge_covers_every_upstream_group() {
+        crate::test_runtime::run(async {
+            let group_g = UpstreamGroupId::new("g");
+            let group_h = UpstreamGroupId::new("h");
+            let calls = Arc::new(AtomicUsize::new(0));
+            let backend = |calls: &Arc<AtomicUsize>| CountingBackend {
+                answer: a_answer("example.com", 300),
+                calls: calls.clone(),
+            };
+            let resolver = Resolver::builder(SplitDnsPolicy::builder().build())
+                .clock(FakeClock::new())
+                .route_hook(SequencedHook {
+                    decisions: Mutex::new(vec![
+                        RouteDecision::Use(group_g.clone()),
+                        RouteDecision::Use(group_h.clone()),
+                        RouteDecision::Use(group_g),
+                    ]),
+                })
+                .backend(UpstreamGroupId::new("g"), backend(&calls))
+                .backend(group_h, backend(&calls))
+                .build();
+            for _ in 0..2 {
+                resolver.resolve(&query_for("example.com")).await.unwrap();
+            }
+            assert_eq!(cache_len(&resolver), 2, "one entry per group");
+
+            assert_eq!(resolver.purge(&n("example.com"), None), 2);
+            assert_eq!(cache_len(&resolver), 0);
             resolver.resolve(&query_for("example.com")).await.unwrap();
-        }
-        assert_eq!(cache_len(&resolver), 2, "one entry per group");
-
-        assert_eq!(resolver.purge(&n("example.com"), None), 2);
-        assert_eq!(cache_len(&resolver), 0);
-        resolver.resolve(&query_for("example.com")).await.unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+        });
     }
 
-    #[tokio::test]
-    async fn purge_subtree_respects_label_boundaries() {
-        let (resolver, _calls, _clock) =
-            configured_resolver(CacheConfig::new(), a_answer("example.com", 300));
-        let names = [
-            "ample.com",
-            "www.ample.com",
-            "deep.www.ample.com",
-            "example.com",
-            "www.example.com",
-            "ample.com.evil.org",
-            "com",
-        ];
-        warm(&resolver, &names).await;
-        assert_eq!(cache_len(&resolver), names.len());
+    #[test]
+    fn purge_subtree_respects_label_boundaries() {
+        crate::test_runtime::run(async {
+            let (resolver, _calls, _clock) =
+                configured_resolver(CacheConfig::new(), a_answer("example.com", 300));
+            let names = [
+                "ample.com",
+                "www.ample.com",
+                "deep.www.ample.com",
+                "example.com",
+                "www.example.com",
+                "ample.com.evil.org",
+                "com",
+            ];
+            warm(&resolver, &names).await;
+            assert_eq!(cache_len(&resolver), names.len());
 
-        assert_eq!(resolver.purge_subtree(&n("AMPLE.com")), 3);
-        assert_eq!(cache_len(&resolver), 4);
-        // `example.com` and `www.example.com` were not touched by `ample.com`.
-        assert_eq!(resolver.purge_subtree(&n("example.com")), 2);
-        assert_eq!(resolver.purge_subtree(&n("com")), 1, "the apex itself");
-        assert_eq!(resolver.purge_subtree(&n("ample.com")), 0);
-        assert_eq!(cache_len(&resolver), 1);
-        assert_eq!(resolver.purge_subtree(&n("org")), 1);
-        assert_eq!(cache_len(&resolver), 0);
+            assert_eq!(resolver.purge_subtree(&n("AMPLE.com")), 3);
+            assert_eq!(cache_len(&resolver), 4);
+            // `example.com` and `www.example.com` were not touched by `ample.com`.
+            assert_eq!(resolver.purge_subtree(&n("example.com")), 2);
+            assert_eq!(resolver.purge_subtree(&n("com")), 1, "the apex itself");
+            assert_eq!(resolver.purge_subtree(&n("ample.com")), 0);
+            assert_eq!(cache_len(&resolver), 1);
+            assert_eq!(resolver.purge_subtree(&n("org")), 1);
+            assert_eq!(cache_len(&resolver), 0);
+        });
     }
 
-    #[tokio::test]
-    async fn purging_the_root_removes_everything() {
-        let (resolver, _calls, _clock) =
-            configured_resolver(CacheConfig::new(), a_answer("example.com", 300));
-        warm(&resolver, &["a.example.com", "b.net", "c.org"]).await;
-        assert_eq!(resolver.purge_subtree(&Name::root()), 3);
-        assert_eq!(cache_len(&resolver), 0);
+    #[test]
+    fn purging_the_root_removes_everything() {
+        crate::test_runtime::run(async {
+            let (resolver, _calls, _clock) =
+                configured_resolver(CacheConfig::new(), a_answer("example.com", 300));
+            warm(&resolver, &["a.example.com", "b.net", "c.org"]).await;
+            assert_eq!(resolver.purge_subtree(&Name::root()), 3);
+            assert_eq!(cache_len(&resolver), 0);
+        });
     }
 
     #[test]
@@ -6163,77 +6207,81 @@ mod tests {
         });
     }
 
-    #[tokio::test]
-    async fn cache_stats_count_hits_misses_inserts_and_expirations() {
-        let (resolver, _calls, clock) =
-            configured_resolver(CacheConfig::new().shards(1), a_answer("example.com", 300));
-        let capacity = resolver.cache_stats().capacity_bytes();
-        assert_eq!(capacity, 16 * 1024 * 1024);
-        assert_eq!(
-            resolver.cache_stats(),
-            CacheStats {
-                capacity_bytes: capacity,
-                ..CacheStats::default()
-            },
-            "a new resolver has empty counters"
-        );
+    #[test]
+    fn cache_stats_count_hits_misses_inserts_and_expirations() {
+        crate::test_runtime::run(async {
+            let (resolver, _calls, clock) =
+                configured_resolver(CacheConfig::new().shards(1), a_answer("example.com", 300));
+            let capacity = resolver.cache_stats().capacity_bytes();
+            assert_eq!(capacity, 16 * 1024 * 1024);
+            assert_eq!(
+                resolver.cache_stats(),
+                CacheStats {
+                    capacity_bytes: capacity,
+                    ..CacheStats::default()
+                },
+                "a new resolver has empty counters"
+            );
 
-        warm(&resolver, &["example.com"]).await; // miss + insert
-        warm(&resolver, &["example.com"]).await; // hit
-        warm(&resolver, &["example.com"]).await; // hit
-        let stats = resolver.cache_stats();
-        assert_eq!((stats.hits(), stats.misses(), stats.inserts()), (2, 1, 1));
-        assert_eq!(stats.entries(), 1);
-        assert!(stats.bytes() > 0 && stats.bytes() <= capacity);
-        assert_eq!(stats.capacity_bytes(), capacity);
-        assert_eq!((stats.evictions(), stats.expirations()), (0, 0));
+            warm(&resolver, &["example.com"]).await; // miss + insert
+            warm(&resolver, &["example.com"]).await; // hit
+            warm(&resolver, &["example.com"]).await; // hit
+            let stats = resolver.cache_stats();
+            assert_eq!((stats.hits(), stats.misses(), stats.inserts()), (2, 1, 1));
+            assert_eq!(stats.entries(), 1);
+            assert!(stats.bytes() > 0 && stats.bytes() <= capacity);
+            assert_eq!(stats.capacity_bytes(), capacity);
+            assert_eq!((stats.evictions(), stats.expirations()), (0, 0));
 
-        clock.advance(Duration::from_secs(300));
-        warm(&resolver, &["example.com"]).await; // expired: miss + insert
-        let stats = resolver.cache_stats();
-        assert_eq!((stats.hits(), stats.misses(), stats.inserts()), (2, 2, 2));
-        assert_eq!(stats.expirations(), 1);
-        assert_eq!(stats.entries(), 1);
+            clock.advance(Duration::from_secs(300));
+            warm(&resolver, &["example.com"]).await; // expired: miss + insert
+            let stats = resolver.cache_stats();
+            assert_eq!((stats.hits(), stats.misses(), stats.inserts()), (2, 2, 2));
+            assert_eq!(stats.expirations(), 1);
+            assert_eq!(stats.entries(), 1);
 
-        // A flush empties the content but keeps the history.
-        assert_eq!(resolver.clear_cache(), 1);
-        let stats = resolver.cache_stats();
-        assert_eq!((stats.entries(), stats.bytes()), (0, 0));
-        assert_eq!((stats.hits(), stats.misses(), stats.inserts()), (2, 2, 2));
+            // A flush empties the content but keeps the history.
+            assert_eq!(resolver.clear_cache(), 1);
+            let stats = resolver.cache_stats();
+            assert_eq!((stats.entries(), stats.bytes()), (0, 0));
+            assert_eq!((stats.hits(), stats.misses(), stats.inserts()), (2, 2, 2));
+        });
     }
 
-    #[tokio::test]
-    async fn cache_stats_count_evictions_and_oversized_answers() {
-        let bound = 64 * 1024;
-        let (resolver, _calls, _clock) = configured_resolver(
-            CacheConfig::new().max_bytes(bound).shards(1),
-            a_answer("example.com", 300),
-        );
-        for i in 0..500 {
+    #[test]
+    fn cache_stats_count_evictions_and_oversized_answers() {
+        crate::test_runtime::run(async {
+            let bound = 64 * 1024;
+            let (resolver, _calls, _clock) = configured_resolver(
+                CacheConfig::new().max_bytes(bound).shards(1),
+                a_answer("example.com", 300),
+            );
+            for i in 0..500 {
+                resolver
+                    .resolve(&query_for(&format!("host{i}.example.com")))
+                    .await
+                    .unwrap();
+            }
+            let stats = resolver.cache_stats();
+            assert_eq!(stats.inserts(), 500);
+            assert!(stats.evictions() > 0);
+            assert_eq!(stats.inserts(), stats.entries() + stats.evictions());
+            assert!(stats.bytes() <= stats.capacity_bytes());
+            assert_eq!(stats.oversized_rejected(), 0);
+
+            // An answer far above an eighth of the bound is returned, not stored.
+            let mut big = a_answer("big.example.com", 300);
+            big.answers[0].rdata = RData::Txt(vec![vec![b'x'; 255]; 200]);
+            let (resolver, _calls, _clock) =
+                configured_resolver(CacheConfig::new().max_bytes(bound).shards(1), big);
             resolver
-                .resolve(&query_for(&format!("host{i}.example.com")))
+                .resolve(&query_for("big.example.com"))
                 .await
                 .unwrap();
-        }
-        let stats = resolver.cache_stats();
-        assert_eq!(stats.inserts(), 500);
-        assert!(stats.evictions() > 0);
-        assert_eq!(stats.inserts(), stats.entries() + stats.evictions());
-        assert!(stats.bytes() <= stats.capacity_bytes());
-        assert_eq!(stats.oversized_rejected(), 0);
-
-        // An answer far above an eighth of the bound is returned, not stored.
-        let mut big = a_answer("big.example.com", 300);
-        big.answers[0].rdata = RData::Txt(vec![vec![b'x'; 255]; 200]);
-        let (resolver, _calls, _clock) =
-            configured_resolver(CacheConfig::new().max_bytes(bound).shards(1), big);
-        resolver
-            .resolve(&query_for("big.example.com"))
-            .await
-            .unwrap();
-        let stats = resolver.cache_stats();
-        assert_eq!(stats.oversized_rejected(), 1);
-        assert_eq!((stats.entries(), stats.inserts()), (0, 0));
+            let stats = resolver.cache_stats();
+            assert_eq!(stats.oversized_rejected(), 1);
+            assert_eq!((stats.entries(), stats.inserts()), (0, 0));
+        });
     }
 
     #[test]
@@ -6254,19 +6302,21 @@ mod tests {
         });
     }
 
-    #[tokio::test]
-    async fn bypassing_queries_count_as_misses() {
-        let (resolver, calls, _clock) =
-            configured_resolver(CacheConfig::new(), a_answer("example.com", 300));
-        for _ in 0..2 {
-            resolver
-                .resolve(&query_with_option("example.com", 1, 8))
-                .await
-                .unwrap();
-        }
-        let stats = resolver.cache_stats();
-        assert_eq!((stats.hits(), stats.misses(), stats.entries()), (0, 2, 0));
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    #[test]
+    fn bypassing_queries_count_as_misses() {
+        crate::test_runtime::run(async {
+            let (resolver, calls, _clock) =
+                configured_resolver(CacheConfig::new(), a_answer("example.com", 300));
+            for _ in 0..2 {
+                resolver
+                    .resolve(&query_with_option("example.com", 1, 8))
+                    .await
+                    .unwrap();
+            }
+            let stats = resolver.cache_stats();
+            assert_eq!((stats.hits(), stats.misses(), stats.entries()), (0, 2, 0));
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        });
     }
 
     // --- Prefetch. -----------------------------------------------------------
@@ -6611,7 +6661,6 @@ mod tests {
 
     #[test]
     fn without_a_runtime_a_due_hit_neither_panics_nor_refreshes() {
-        assert!(Handle::try_current().is_err(), "no runtime on this thread");
         let (resolver, calls, clock) = configured_resolver(
             CacheConfig::new().prefetch(Some(Prefetch::new().min_hits(1))),
             a_answer("example.com", 100),

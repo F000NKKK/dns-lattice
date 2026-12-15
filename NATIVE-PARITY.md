@@ -132,6 +132,11 @@ opened spare never receives a lease and still closes at the idle deadline.
 There is no new query or lease release to wake maintenance after it opens.
 Other legacy virtual-time tests remain for their exact clock and pool assertions.
 
+Resolver tests for routing observations, Fake IP, cache identity, TTL and
+negative answers, cache invalidation and DNSSEC flag isolation run on
+Async Lattice. Background refresh scenarios using Tokio's paused timer
+remain separate; this does not change cache or resolver behavior.
+
 Remove Tokio/async-io, Hyper and Quinn from the resulting production DNS
 profiles once their behavior has a passing native replacement, not before.
 Check resolved normal, build and test dependencies for the native profiles.
