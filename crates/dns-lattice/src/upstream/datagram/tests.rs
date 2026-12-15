@@ -13,10 +13,12 @@ struct MockSocket {
     received: Mutex<VecDeque<Vec<u8>>>,
     sent: Mutex<Vec<Message>>,
     receive_buffers: Mutex<Vec<usize>>,
+    send_buffers: Mutex<Vec<usize>>,
 }
 #[async_trait]
 impl DatagramSocket for Arc<MockSocket> {
     async fn send(&self, bytes: &[u8], _: Duration) -> Result<()> {
+        self.send_buffers.lock().unwrap().push(bytes.as_ptr() as usize);
         self.sent.lock().unwrap().push(Message::decode(bytes)?);
         Ok(())
     }
@@ -171,6 +173,7 @@ fn immediately_ready_invalid_datagrams_yield_between_receives() {
     let buffers = socket.receive_buffers.lock().unwrap();
     assert_eq!(buffers.len(), 3);
     assert!(buffers.iter().all(|&address| address == buffers[0]));
+    assert_eq!(*socket.send_buffers.lock().unwrap(), [buffers[0]]);
 }
 
 #[test]
@@ -201,6 +204,10 @@ fn retries_without_added_edns_on_formerr() {
     let buffers = socket.receive_buffers.lock().unwrap();
     assert_eq!(buffers.len(), 2);
     assert_eq!(buffers[0], buffers[1]);
+    assert_eq!(*socket.send_buffers.lock().unwrap(), [buffers[0]; 2]);
+    assert_eq!(sent[1], query);
+    assert_eq!(sent[0].edns().unwrap().unwrap().udp_payload_size(), 1232);
+    assert_eq!(query.edns().unwrap(), None);
 }
 
 #[test]
@@ -519,4 +526,19 @@ fn rejects_impossible_udp_candidates_without_calling_the_dns_decoder() {
         assert_eq!(got.is_some(), accepted);
     }
     assert_eq!(calls.get(), 2);
+}
+
+#[test]
+fn empty_edns_advertisement_matches_wire_model_without_reallocating() {
+    let request = query();
+    let mut buffer = Vec::with_capacity(UDP_RECV_BUFFER_LEN);
+    let address = buffer.as_ptr();
+    encode_query(&request, Some(1232), &mut buffer).unwrap();
+    let mut expected = query();
+    expected.set_edns(Some(dns_lattice_model::Edns::new(1232)));
+    assert_eq!(buffer, expected.encode().unwrap());
+    assert_eq!(buffer.as_ptr(), address);
+    encode_query(&request, None, &mut buffer).unwrap();
+    assert_eq!(buffer, request.encode().unwrap());
+    assert_eq!(buffer.as_ptr(), address);
 }

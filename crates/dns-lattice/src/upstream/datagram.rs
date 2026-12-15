@@ -10,7 +10,7 @@ use crate::executor::{
 };
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
-use dns_lattice_model::{Edns, Message};
+use dns_lattice_model::{Message, RData};
 use std::{
     future::poll_fn,
     net::SocketAddr,
@@ -94,6 +94,31 @@ fn decode_candidate(
     Some(response)
 }
 
+// Encode directly into the exchange's reusable storage. An advertised EDNS
+// size requires only the empty OPT wire record, not a second Message owner.
+fn encode_query(
+    query: &Message,
+    advertise: Option<u16>,
+    buffer: &mut Vec<u8>,
+) -> Result<()> {
+    buffer.clear();
+    query.encode_into(buffer)?;
+    if let Some(size) = advertise {
+        const EMPTY_OPT_LEN: usize = 11;
+        if buffer.len() > UDP_RECV_BUFFER_LEN - EMPTY_OPT_LEN {
+            return Err(Error::MessageTooLong);
+        }
+        let count = u16::from_be_bytes([buffer[10], buffer[11]])
+            .checked_add(1)
+            .ok_or(Error::MessageTooLong)?;
+        buffer[10..12].copy_from_slice(&count.to_be_bytes());
+        let [high, low] = size.to_be_bytes();
+        // Root owner, TYPE OPT (41), CLASS payload size, zero TTL/RDLENGTH.
+        buffer.extend_from_slice(&[0, 0, 41, high, low, 0, 0, 0, 0, 0, 0]);
+    }
+    Ok(())
+}
+
 /// Runtime-independent UDP DNS backend with an application-provided driver.
 ///
 /// Truncated responses are sent to `fallback`, which must address the same
@@ -133,16 +158,21 @@ impl DatagramBackend {
         &self,
         socket: &dyn DatagramSocket,
         sent: &Message,
+        advertise: Option<u16>,
         deadline: Instant,
         buffer: &mut Vec<u8>,
     ) -> Result<Message> {
+        if self.provider.now() >= deadline {
+            return Err(Error::Timeout);
+        }
+        encode_query(sent, advertise, buffer)?;
         let remaining = deadline.saturating_duration_since(self.provider.now());
         if remaining.is_zero() {
             return Err(Error::Timeout);
         }
-        socket.send(&sent.encode()?, remaining).await?;
-        // Allocate only after sending, then retain the same storage for an
-        // optional EDNS retry under the original request deadline.
+        socket.send(buffer, remaining).await?;
+        // The send has completed. Reuse its allocation for receiving the
+        // answer and for any subsequent EDNS retry.
         buffer.resize(UDP_RECV_BUFFER_LEN, 0);
         loop {
             if self.provider.now() >= deadline {
@@ -171,22 +201,23 @@ impl DatagramBackend {
             .provider
             .connect(local, self.config.server, remaining)
             .await?;
-        let with_opt = match (self.edns_udp_payload_size, query.edns()) {
-            (Some(size), Ok(None)) => {
-                let mut copy = query.clone();
-                copy.set_edns(Some(Edns::new(size)));
-                Some(copy)
-            }
-            _ => None,
-        };
-        let mut buffer = Vec::new();
-        let response = match &with_opt {
-            Some(sent) => {
+        // A pre-existing OPT (including malformed or duplicate OPTs) must
+        // pass through unchanged. Inspect the record type without parsing or
+        // allocating its options.
+        let advertise = self.edns_udp_payload_size.filter(|_| {
+            !query
+                .additionals
+                .iter()
+                .any(|record| matches!(&record.rdata, RData::Unknown { rtype: 41, .. }))
+        });
+        let mut buffer = Vec::with_capacity(UDP_RECV_BUFFER_LEN);
+        let response = match advertise {
+            Some(size) => {
                 let first = self
-                    .exchange(socket.as_ref(), sent, deadline, &mut buffer)
+                    .exchange(socket.as_ref(), query, Some(size), deadline, &mut buffer)
                     .await?;
                 if rejects_edns(&first) {
-                    self.exchange(socket.as_ref(), query, deadline, &mut buffer)
+                    self.exchange(socket.as_ref(), query, None, deadline, &mut buffer)
                         .await?
                 } else {
                     let mut answer = first;
@@ -203,14 +234,13 @@ impl DatagramBackend {
                 }
             }
             None => {
-                self.exchange(socket.as_ref(), query, deadline, &mut buffer)
+                self.exchange(socket.as_ref(), query, None, deadline, &mut buffer)
                     .await?
             }
         };
         // Do not retain UDP resources throughout a potentially long TCP fallback.
         drop(buffer);
         drop(socket);
-        drop(with_opt);
         if response.header.truncated {
             if self.provider.now() >= deadline {
                 return Err(Error::Timeout);
