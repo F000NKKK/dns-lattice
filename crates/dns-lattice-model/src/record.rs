@@ -361,7 +361,9 @@ impl RData {
             RData::Txt(strings) => {
                 for s in strings {
                     if s.len() > 255 {
-                        return Err(Error::LabelTooLong { offset: buf.position() });
+                        return Err(Error::LabelTooLong {
+                            offset: buf.position(),
+                        });
                     }
                     buf.put_byte(s.len() as u8)?;
                     buf.put(s)?;

@@ -571,16 +571,18 @@ fn borrowed_question_filter_accepts_compression_and_case_without_materializing_n
 
     for bad in [
         [0xc0, second as u8, 0, 1, 0, 1], // self pointer
-        [0xc0, 0xff, 0, 1, 0, 1],          // forward pointer
-        [0x40, 0, 0, 1, 0, 1],             // reserved label type
-        [0xc0, 12, 0, 28, 0, 1],           // wrong record type
-        [0xc0, 12, 0, 1, 0, 3],            // wrong class
+        [0xc0, 0xff, 0, 1, 0, 1],         // forward pointer
+        [0x40, 0, 0, 1, 0, 1],            // reserved label type
+        [0xc0, 12, 0, 28, 0, 1],          // wrong record type
+        [0xc0, 12, 0, 1, 0, 3],           // wrong class
     ] {
         compressed[second..].copy_from_slice(&bad);
-        assert!(decode_candidate(&sent, &compressed, |_| {
-            panic!("invalid question must not reach owned decoder")
-        })
-        .is_none());
+        assert!(
+            decode_candidate(&sent, &compressed, |_| {
+                panic!("invalid question must not reach owned decoder")
+            })
+            .is_none()
+        );
     }
     compressed.truncate(second + 1);
     assert!(!sent.matches_wire_questions(&compressed));

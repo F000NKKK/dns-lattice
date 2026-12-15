@@ -261,8 +261,7 @@ fn svcb_invalid_rdata_reports_the_actual_rtype() {
         let err = Message::decode(&raw_answer_message(record_type, &out_of_order)).unwrap_err();
         assert_eq!(err, Error::InvalidRData { rtype: wire });
         // A truncated value is a length error, not an RTYPE-specific one.
-        let err =
-            Message::decode(&raw_answer_message(record_type, &truncated_value)).unwrap_err();
+        let err = Message::decode(&raw_answer_message(record_type, &truncated_value)).unwrap_err();
         assert!(matches!(err, Error::RDataLengthMismatch { .. }));
         // Encoding an out-of-order HTTPS record reports 65, not 64.
         let message = single(

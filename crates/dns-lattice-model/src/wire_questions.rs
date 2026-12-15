@@ -68,8 +68,7 @@ impl Message {
             let Some(fields) = data.get(position..position + 4) else {
                 return false;
             };
-            if RecordType::from_u16(u16::from_be_bytes([fields[0], fields[1]]))
-                != question.qtype
+            if RecordType::from_u16(u16::from_be_bytes([fields[0], fields[1]])) != question.qtype
                 || Class::from_u16(u16::from_be_bytes([fields[2], fields[3]]))
                     != Ok(question.qclass)
             {
