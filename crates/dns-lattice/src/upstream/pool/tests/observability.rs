@@ -72,24 +72,6 @@ async fn an_idle_close_is_reported_as_idle() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_rotated_connection_is_reported_as_lifetime() {
-    let fake = Fake::new();
-    let (pool, recorder) = observed(
-        config(1, 8).max_lifetime(Some(Duration::from_secs(60))),
-        &fake,
-    );
-    let old = pool.acquire(deadline()).await.unwrap();
-    tokio::time::advance(Duration::from_secs(61)).await;
-    settle().await;
-    assert!(recorder.closed().is_empty(), "still draining");
-    let next = pool.acquire(deadline()).await.unwrap();
-    drop(old);
-    assert_eq!(recorder.closed(), vec![PoolCloseReason::Lifetime]);
-    assert_eq!(recorder.opened(), 2);
-    drop(next);
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_failed_connection_is_reported_as_error_or_peer_closed() {
     let fake = Fake::new();
     let (pool, recorder) = observed(config(1, 8), &fake);

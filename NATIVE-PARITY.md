@@ -110,6 +110,10 @@ The native TCP lifetime fixture maps
 `an_old_connection_drains_and_a_new_one_takes_over` to two real sockets:
 the new query uses a replacement while the old query still gets its answer;
 the old socket closes once its last lease ends, without replay or idle expiry.
+A separate no-default-features pool fixture advances the logical clock
+from 59 to exactly 60 seconds: new leases switch from the old connection
+to its replacement at the boundary, and only completion of the old
+lease produces the lifetime-close event. This uses a controlled connector.
 The native TCP test
 `native_tcp_closes_an_unanswered_request_after_the_capped_drain_grace`
 covers `a_draining_connection_is_hard_closed_after_the_grace_period` and

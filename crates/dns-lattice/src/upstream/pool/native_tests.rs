@@ -159,6 +159,15 @@ struct ManualPoolRuntime {
 }
 
 impl ManualPoolRuntime {
+    fn new(executor: RuntimeHandle) -> Arc<Self> {
+        Arc::new(Self {
+            executor,
+            now: Mutex::new(Instant::now() + Duration::from_secs(100)),
+            changed: ChangeSignal::new(),
+            spawned: AtomicUsize::new(0),
+        })
+    }
+
     fn advance(&self, elapsed: Duration) {
         *lock(&self.now) += elapsed;
         self.changed.notify();
@@ -193,12 +202,7 @@ impl TaskSpawner for ManualPoolRuntime {
 #[test]
 fn pool_respects_explicit_runtime_clock_and_scheduler() {
     let mut runtime = Runtime::new().unwrap();
-    let clock = Arc::new(ManualPoolRuntime {
-        executor: runtime.handle(),
-        now: Mutex::new(Instant::now() + Duration::from_secs(100)),
-        changed: ChangeSignal::new(),
-        spawned: AtomicUsize::new(0),
-    });
+    let clock = ManualPoolRuntime::new(runtime.handle());
     let (closed, observed) = oneshot::channel();
     let connector = Arc::new(GatedConnector {
         attempts: AtomicUsize::new(0),
@@ -296,6 +300,66 @@ fn native_pool_contains_observer_panics_and_reuses_admission() {
         assert_eq!(recorder.opened(), 2);
         assert_eq!(recorder.checked(), [true; 4]);
         assert_eq!(pool.shared.admission.available_permits(), 1);
+    });
+    drop(pool);
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}
+
+#[test]
+fn native_pool_rotates_at_the_lifetime_without_closing_an_active_lease() {
+    use crate::observability::PoolCloseReason;
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = ManualPoolRuntime::new(runtime.handle());
+    let (closed, observed) = oneshot::channel();
+    let connector = Arc::new(GatedConnector {
+        attempts: AtomicUsize::new(0),
+        gate: Mutex::new(None),
+        closed: Mutex::new(Some(closed)),
+    });
+    let recorder = recorder::Recorder::new();
+    let pool = RuntimePool::with_runtime(
+        PoolConfig::new()
+            .max_connections(1)
+            .max_in_flight(2)
+            .max_lifetime(Some(Duration::from_secs(60)))
+            .observability_sink(recorder.clone()),
+        Arc::clone(&connector),
+        Duration::from_secs(5),
+        "tcp",
+        "192.0.2.1:53",
+        Arc::clone(&clock),
+    );
+    let deadline = || clock.now() + Duration::from_secs(3);
+    crate::test_runtime::drive(&mut runtime, async {
+        pool.acquire(deadline()).await.unwrap().complete();
+        let old = pool.acquire(deadline()).await.unwrap();
+        assert!(old.is_reused());
+        assert_eq!(**old.conn(), 1);
+        clock.advance(Duration::from_secs(59));
+        let before = pool.acquire(deadline()).await.unwrap();
+        assert!(before.is_reused());
+        assert_eq!(**before.conn(), 1);
+        before.complete();
+        assert_eq!(recorder.opened(), 1);
+        assert!(recorder.closed().is_empty());
+
+        clock.advance(Duration::from_secs(1));
+        let replacement = pool.acquire(deadline()).await.unwrap();
+        assert_eq!(**replacement.conn(), 2);
+        assert_eq!(**old.conn(), 1);
+        assert_eq!(recorder.opened(), 2);
+        assert!(
+            recorder.closed().is_empty(),
+            "old connection is still draining"
+        );
+        old.complete();
+        assert_eq!(observed.await.unwrap(), 1);
+        assert_eq!(recorder.closed(), [PoolCloseReason::Lifetime]);
+        assert_eq!(pool.stats().closed_lifetime(), 1);
+        replacement.complete();
+        assert_eq!(pool.shared.admission.available_permits(), 2);
     });
     drop(pool);
     runtime.shutdown();
