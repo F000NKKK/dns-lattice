@@ -15,7 +15,8 @@ gate.
 | DoT upstream and listener | TLS Lattice client/server and bounded sessions | Verify certificate failures, deadlines, pool reuse, concurrent handshakes and separate Ring/AWS-LC profiles. |
 | DoH over HTTP/1.1 upstream and listener | Native GET/POST client and TLS listener via the shared HTTP Lattice HTTP/1.1 codec; one authenticated connection covers GET, POST and HTTP policy errors | Verify admission, deadlines and shutdown on all native platforms; compare malformed HTTP behavior against 1.2. |
 | DoH over HTTP/2 upstream and listener | Native GET/POST client and TLS listener via HTTP Lattice, with required h2 ALPN and one exchange per connection | Add connection reuse and multiplexing. Verify deadlines, bounded bodies, and cancellation on each native platform. |
-| DoH over HTTP/3 and DoQ, upstream and listener | Native QUIC primitives are not a complete transport | Use QUIC Lattice for connection/stream I/O, authentication and loss recovery; preserve HTTP/3 and DoQ framing, session behavior and shutdown. |
+| DoH over HTTP/3, upstream and listener | Native QUIC primitives are not a complete transport | Wire the DNS HTTP/3 client and listener to a production QUIC endpoint and verify live interoperability. |
+| DoQ, upstream and listener | `lattice-doq`: one client exchange over an injected QUIC Lattice endpoint; scripted stream tests | Wire an authenticated native socket endpoint, reuse connections, add the listener and verify live interoperability. |
 | Integrated inbound server | Native UDP and TCP share a handler; stopping UDP drops its pending query without closing TCP. Native DoT and each of DoH/1.1 and DoH/2 can share a resolver: stopping DoT drops only its pending query, while DoH still serves both cached and fresh answers. | Verify mixed secure-listener admission, timeouts, failure isolation and simultaneous shutdown on all platforms. |
 
 Run the native DoT and DoH/2 loopback suites separately with

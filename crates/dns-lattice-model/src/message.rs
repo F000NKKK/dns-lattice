@@ -394,6 +394,15 @@ pub struct Message {
 impl Message {
     /// Decodes a message from its wire representation.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
+        Self::decode_inner(bytes, false)
+    }
+
+    /// Decodes a DNS message and rejects bytes after the declared sections.
+    pub fn decode_exact(bytes: &[u8]) -> Result<Self> {
+        Self::decode_inner(bytes, true)
+    }
+
+    fn decode_inner(bytes: &[u8], exact: bool) -> Result<Self> {
         let mut pos = 0;
         let (header, qc, ac, nsc, arc) = decode_header(bytes, &mut pos)?;
 
@@ -415,6 +424,10 @@ impl Message {
         let mut additionals = Vec::with_capacity(usize::from(arc).min((bytes.len() - pos) / 11));
         for _ in 0..arc {
             additionals.push(decode_rr(bytes, &mut pos)?);
+        }
+
+        if exact && pos != bytes.len() {
+            return Err(Error::CountMismatch);
         }
 
         Ok(Message {
@@ -516,6 +529,26 @@ impl Message {
         found
             .map(|(record, data)| Edns::from_record(record, data))
             .transpose()
+    }
+
+    /// Checks for an EDNS option without allocating or copying its payload.
+    /// The OPT owner and option framing are validated as in [Self::edns].
+    pub fn has_edns_option(&self, code: u16) -> Result<bool> {
+        let mut opt = false;
+        let mut present = false;
+        for record in &self.additionals {
+            if let Some(data) = opt_data(&record.rdata) {
+                if opt {
+                    return Err(Error::CountMismatch);
+                }
+                opt = true;
+                if !record.name.is_root() {
+                    return Err(Error::InvalidName);
+                }
+                crate::edns::visit_options(data, |current, _| present |= current == code)?;
+            }
+        }
+        Ok(present)
     }
 
     /// Replaces the EDNS(0) OPT pseudo-record in the additional section.

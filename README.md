@@ -225,6 +225,7 @@ dns-lattice = { version = "1.2.0", features = ["dot", "doh", "doq"] }
 - `dot` — DNS-over-TLS;
 - `doh` — DNS-over-HTTPS over HTTP/1.1, HTTP/2, and HTTP/3;
 - `lattice-http2` — native client and server DoH GET/POST over HTTP Lattice with required h2 ALPN; one request per connection, no HTTP/1.1 fallback;
+- `lattice-doq` — DoQ client framing over a caller-supplied QUIC Lattice endpoint (ALPN `doq`, TLS 1.3, no early data). No Tokio or Quinn in this profile. A native socket endpoint, connection reuse and the listener are not yet provided.
 - `doq` — DNS-over-QUIC.
 
 Implementing `RouteHook` or `UpstreamBackend` also needs

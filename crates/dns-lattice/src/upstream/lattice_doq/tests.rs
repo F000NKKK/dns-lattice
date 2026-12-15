@@ -1,0 +1,345 @@
+use std::{
+    future::pending,
+    sync::{Arc, Mutex},
+    task::{Context, Poll, Waker},
+    time::Instant,
+};
+
+use async_lattice::io::{AsyncRead, AsyncWrite};
+use dns_lattice_async::wire::encode_frame_with_id;
+use dns_lattice_model::{Class, Header, Name, Opcode, Question, Rcode};
+use futures_util::FutureExt;
+use quic_lattice::{model::StreamId, platform::Bidirectional};
+
+use super::*;
+
+struct ManualClock(Arc<Mutex<Instant>>);
+
+impl Clock for ManualClock {
+    fn now(&self) -> Instant {
+        *self.0.lock().unwrap()
+    }
+
+    async fn sleep_until(&self, deadline: Instant) {
+        std::future::poll_fn(|_| {
+            if self.now() >= deadline {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
+    }
+}
+
+#[derive(Default)]
+struct Observations {
+    writes: Vec<u8>,
+    finishes: u8,
+    connects: u8,
+    closes: Vec<u64>,
+}
+
+type Journal = Arc<Mutex<Observations>>;
+
+struct Endpoint {
+    journal: Journal,
+    reply: Vec<u8>,
+    fin: bool,
+}
+
+struct Conn {
+    journal: Journal,
+    receiver: Mutex<Option<Receiver>>,
+}
+
+struct Sender(Journal);
+
+struct Receiver {
+    journal: Journal,
+    reply: Vec<u8>,
+    at: usize,
+    fin: bool,
+}
+
+impl ClientEndpoint for Endpoint {
+    type Connection = Conn;
+
+    async fn connect(
+        &self,
+        remote: SocketAddr,
+        expected_name: &str,
+        _: Instant,
+    ) -> io::Result<Conn> {
+        assert_eq!(remote, "[::1]:853".parse().unwrap());
+        assert_eq!(expected_name, "resolver.example");
+        self.journal.lock().unwrap().connects += 1;
+        Ok(Conn {
+            journal: Arc::clone(&self.journal),
+            receiver: Mutex::new(Some(Receiver {
+                journal: Arc::clone(&self.journal),
+                reply: self.reply.clone(),
+                at: 0,
+                fin: self.fin,
+            })),
+        })
+    }
+}
+
+impl Connection for Conn {
+    type Send = Sender;
+    type Receive = Receiver;
+
+    async fn open_bi(&self, _: Instant) -> io::Result<Bidirectional<Sender, Receiver>> {
+        Ok((
+            Sender(Arc::clone(&self.journal)),
+            self.receiver.lock().unwrap().take().unwrap(),
+        ))
+    }
+
+    async fn accept_bi(&self, _: Instant) -> io::Result<Option<Bidirectional<Sender, Receiver>>> {
+        unreachable!()
+    }
+
+    async fn open_uni(&self, _: Instant) -> io::Result<Sender> {
+        unreachable!()
+    }
+
+    async fn accept_uni(&self, _: Instant) -> io::Result<Option<Receiver>> {
+        unreachable!()
+    }
+
+    fn close(&self, code: ApplicationErrorCode) -> io::Result<()> {
+        self.journal.lock().unwrap().closes.push(code.get());
+        Ok(())
+    }
+}
+
+impl AsyncWrite for Sender {
+    async fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let n = 3.min(data.len());
+        self.0.lock().unwrap().writes.extend_from_slice(&data[..n]);
+        Ok(n)
+    }
+
+    async fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl SendStream for Sender {
+    fn id(&self) -> StreamId {
+        StreamId::new(0).unwrap()
+    }
+
+    async fn finish(self) -> io::Result<()> {
+        self.0.lock().unwrap().finishes += 1;
+        Ok(())
+    }
+
+    fn reset(self, _: ApplicationErrorCode) -> io::Result<()> {
+        unreachable!()
+    }
+}
+
+impl AsyncRead for Receiver {
+    async fn read_append(&mut self, into: &mut Vec<u8>) -> io::Result<usize> {
+        assert_eq!(self.journal.lock().unwrap().finishes, 1);
+        let chunk = usize::from(self.at != 0) + 1;
+        let n = (self.reply.len() - self.at)
+            .min(chunk)
+            .min(into.capacity() - into.len());
+        if n == 0 && !self.fin {
+            return pending().await;
+        }
+        into.extend_from_slice(&self.reply[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
+}
+
+impl ReceiveStream for Receiver {
+    fn id(&self) -> StreamId {
+        StreamId::new(0).unwrap()
+    }
+
+    fn stop(self, _: ApplicationErrorCode) -> io::Result<()> {
+        unreachable!()
+    }
+}
+
+fn query() -> Message {
+    Message {
+        header: Header {
+            id: 912,
+            qr: false,
+            opcode: Opcode::Query,
+            authoritative: false,
+            truncated: false,
+            recursion_desired: true,
+            recursion_available: false,
+            authenticated_data: false,
+            checking_disabled: false,
+            rcode: Rcode::NoError,
+        },
+        questions: vec![Question {
+            name: Name::from_ascii("example.test").unwrap(),
+            qtype: RecordType::A,
+            qclass: Class::In,
+        }],
+        answers: vec![],
+        authorities: vec![],
+        additionals: vec![],
+    }
+}
+
+fn response(query: &Message, id: u16) -> Vec<u8> {
+    let mut reply = query.clone();
+    reply.header.qr = true;
+    encode_frame_with_id(&reply, id).unwrap()
+}
+
+fn setup(reply: Vec<u8>, fin: bool) -> (LatticeDoqBackend<Endpoint, ManualClock>, Journal) {
+    let journal = Journal::default();
+    let endpoint = Endpoint {
+        reply,
+        fin,
+        journal: Arc::clone(&journal),
+    };
+    let clock = ManualClock(Arc::new(Mutex::new(Instant::now())));
+    (
+        LatticeDoqBackend::new(
+            endpoint,
+            clock,
+            LatticeDoqConfig {
+                server: "[::1]:853".parse().unwrap(),
+                server_name: "resolver.example".into(),
+                timeout: Duration::from_secs(3),
+            },
+        ),
+        journal,
+    )
+}
+
+#[test]
+fn sends_zero_id_and_fin_then_restores_caller_id_after_fragmented_response() {
+    let request = query();
+    let (backend, journal) = setup(response(&request, 0), true);
+    let response = backend.resolve(&request).now_or_never().unwrap().unwrap();
+    assert_eq!(response.header.id, 912);
+    let journal = journal.lock().unwrap();
+    assert_eq!(journal.writes, encode_frame_with_id(&request, 0).unwrap());
+    assert_eq!(journal.finishes, 1);
+    assert_eq!(journal.connects, 1);
+    assert_eq!(journal.closes, [0]);
+}
+
+#[test]
+fn rejects_id_mismatch_short_frame_trailing_data_or_unrelated_answer() {
+    let request = query();
+    let good = response(&request, 0);
+    let mut other = query();
+    other.questions[0].name = Name::from_ascii("unrelated.test").unwrap();
+    let mut inside = good.clone();
+    inside[1] += 1;
+    inside.push(0);
+    let mut truncated = request.clone();
+    truncated.header.truncated = true;
+    for wire in [
+        response(&request, 1),
+        good[..good.len() - 1].to_vec(),
+        [good.as_slice(), &[0u8]].concat(),
+        [good.as_slice(), good.as_slice()].concat(),
+        inside,
+        response(&other, 0),
+        response(&truncated, 0),
+        vec![0, 0],
+    ] {
+        let (backend, journal) = setup(wire, true);
+        assert!(matches!(
+            backend.resolve(&request).now_or_never().unwrap(),
+            Err(Error::Transport(_))
+        ));
+        let journal = journal.lock().unwrap();
+        assert_eq!(journal.connects, 1);
+        assert_eq!(journal.closes, [2]);
+    }
+}
+
+#[test]
+fn complete_payload_without_fin_cannot_escape_deadline() {
+    let request = query();
+    let (backend, journal) = setup(response(&request, 0), false);
+    let mut future = backend.resolve(&request);
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(future.as_mut().poll(&mut cx).is_pending());
+    assert!(journal.lock().unwrap().closes.is_empty());
+    *backend.clock.0.lock().unwrap() += backend.config.timeout;
+    assert!(matches!(
+        future.as_mut().poll(&mut cx),
+        Poll::Ready(Err(Error::Timeout))
+    ));
+    assert_eq!(journal.lock().unwrap().closes, [3]);
+}
+
+#[test]
+fn dropping_exchange_closes_pending_connection_once() {
+    let request = query();
+    let (backend, journal) = setup(response(&request, 0), false);
+    let mut future = backend.resolve(&request);
+    assert!(
+        future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    drop(future);
+    assert_eq!(journal.lock().unwrap().closes, [3]);
+}
+
+#[test]
+fn rejects_zone_transfers_and_zero_budget_without_connecting() {
+    let mut request = query();
+    let (mut backend, journal) = setup(vec![], true);
+    for id in [251, 252] {
+        request.questions[0].qtype = RecordType::Other(id);
+        assert!(matches!(
+            backend.resolve(&request).now_or_never().unwrap(),
+            Err(Error::Transport(_))
+        ));
+    }
+    request.questions[0].qtype = RecordType::A;
+    backend.config.timeout = Duration::ZERO;
+    assert!(matches!(
+        backend.resolve(&request).now_or_never().unwrap(),
+        Err(Error::Timeout)
+    ));
+    assert_eq!(journal.lock().unwrap().connects, 0);
+}
+
+#[test]
+fn rejects_tcp_keepalive_in_both_directions_without_rejecting_other_edns_options() {
+    use dns_lattice_model::{Edns, EdnsOption};
+
+    let request = query();
+    let mut with_opt = request.clone();
+    let mut edns = Edns::new(1232);
+    edns.push_option(EdnsOption::new(12, vec![0; 8]).unwrap());
+    with_opt.set_edns(Some(edns.clone()));
+    let (backend, _) = setup(response(&with_opt, 0), true);
+    assert!(backend.resolve(&with_opt).now_or_never().unwrap().is_ok());
+
+    edns.push_option(EdnsOption::new(TCP_KEEPALIVE, vec![]).unwrap());
+    with_opt.set_edns(Some(edns.clone()));
+    let (backend, journal) = setup(response(&with_opt, 0), true);
+    assert!(matches!(
+        backend.resolve(&with_opt).now_or_never().unwrap(),
+        Err(Error::Transport(_))
+    ));
+    assert_eq!(journal.lock().unwrap().connects, 0);
+    assert!(matches!(
+        backend.resolve(&request).now_or_never().unwrap(),
+        Err(Error::Transport(_))
+    ));
+    assert_eq!(journal.lock().unwrap().closes, [2]);
+}

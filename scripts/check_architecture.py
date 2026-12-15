@@ -18,6 +18,7 @@ MATERIA = "mem-materia"
 TRANSPORT = "transport-lattice"
 TLS = "tls-lattice"
 HTTP = "http-lattice"
+QUIC = "quic-lattice"
 PLATFORMS = ("linux", "windows", "macos")
 
 
@@ -33,14 +34,14 @@ POLICY = {
     MODEL: {edge(CORE), edge("sha2", optional=True), edge("ring", optional=True)},
     COORD: {edge(ASYNC), edge(CORE), edge(MODEL), edge(ASYNC, kind="dev")},
     FACADE: {*(edge(name) for name in (ASYNC, MATERIA, COORD, CORE, MODEL, "async-trait", "futures-util")),
-             *(edge(name, optional=True) for name in LEGACY | {TRANSPORT, TLS, HTTP}),
+             *(edge(name, optional=True) for name in LEGACY | {TRANSPORT, TLS, HTTP, QUIC}),
              *(edge(name, kind="dev") for name in (ASYNC, "event-listener", "tokio", "rcgen", "ring"))},
 }
 FEATURES = {
     MODEL: {"dnssec-sha2": {"dep:sha2"}, "dnssec-ring": {"dep:ring"},
             "dnssec-validation": {"dnssec-sha2", "dnssec-ring"}},
     FACADE: {
-        **{os: {f"{ASYNC}/{os}", f"{TRANSPORT}?/{os}", f"{TLS}?/{os}", f"{HTTP}?/{os}"}
+        **{os: {f"{ASYNC}/{os}", f"{TRANSPORT}?/{os}", f"{TLS}?/{os}", f"{HTTP}?/{os}", f"{QUIC}?/{os}"}
            for os in PLATFORMS},
         **{name: {f"{MODEL}/{name}"} for name in
            ("dnssec-sha2", "dnssec-ring", "dnssec-validation")},
@@ -50,6 +51,7 @@ FEATURES = {
         "lattice-tls-ring": {"lattice-tls", f"{TLS}/rustls-ring"},
         "lattice-tls-aws-lc": {"lattice-tls", f"{TLS}/rustls-aws-lc"},
         "lattice-http": {"lattice-tls", f"dep:{HTTP}", f"{HTTP}/tls"},
+        "lattice-doq": {f"dep:{QUIC}"},
         "lattice-http2": {"lattice-http", f"{HTTP}/http2-server"},
         # Legacy profiles remain isolated and may be removed by coordinated migration.
         "tokio-runtime": {"dep:tokio"},
@@ -80,7 +82,7 @@ NO_DEFAULTS = {
     (FACADE, edge("futures-util")), (FACADE, edge(MATERIA)),
     (FACADE, edge("tokio", kind="dev")),
     *((FACADE, edge(name, optional=True)) for name in
-      (TRANSPORT, TLS, HTTP, "tokio", "rustls", "tokio-rustls", "hyper-util", "hyper-rustls", "quinn")),
+      (TRANSPORT, TLS, HTTP, QUIC, "tokio", "rustls", "tokio-rustls", "hyper-util", "hyper-rustls", "quinn")),
 }
 
 

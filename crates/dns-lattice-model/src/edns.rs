@@ -141,25 +141,13 @@ impl Edns {
         if !record.name.is_root() {
             return Err(Error::InvalidName);
         }
-        let declared = u16::try_from(data.len()).unwrap_or(u16::MAX);
         let mut options = Vec::new();
-        let mut pos = 0;
-        while pos < data.len() {
-            if data.len() - pos < 4 {
-                return Err(Error::RDataLengthMismatch { declared });
-            }
-            let code = u16::from_be_bytes([data[pos], data[pos + 1]]);
-            let len = u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
-            pos += 4;
-            if data.len() - pos < len {
-                return Err(Error::RDataLengthMismatch { declared });
-            }
+        visit_options(data, |code, bytes| {
             options.push(EdnsOption {
                 code,
-                data: data[pos..pos + len].to_vec(),
-            });
-            pos += len;
-        }
+                data: bytes.to_vec(),
+            })
+        })?;
 
         let ttl = record.ttl;
         Ok(Edns {
@@ -210,6 +198,24 @@ pub(crate) fn opt_data(rdata: &RData) -> Option<&[u8]> {
         RData::Unknown { rtype, data } if *rtype == OPT_RTYPE => Some(data),
         _ => None,
     }
+}
+
+/// Visits each option without copying its payload.
+pub(crate) fn visit_options(mut data: &[u8], mut visit: impl FnMut(u16, &[u8])) -> Result<()> {
+    let declared = u16::try_from(data.len()).unwrap_or(u16::MAX);
+    while !data.is_empty() {
+        let Some([hi, lo, len_hi, len_lo]) = data.first_chunk::<4>() else {
+            return Err(Error::RDataLengthMismatch { declared });
+        };
+        let code = u16::from_be_bytes([*hi, *lo]);
+        let len = usize::from(u16::from_be_bytes([*len_hi, *len_lo]));
+        let Some((payload, rest)) = data[4..].split_at_checked(len) else {
+            return Err(Error::RDataLengthMismatch { declared });
+        };
+        visit(code, payload);
+        data = rest;
+    }
+    Ok(())
 }
 
 /// One EDNS option (RFC 6891 §6.1.2): an option code and its raw data.

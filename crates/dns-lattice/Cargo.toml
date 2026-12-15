@@ -13,9 +13,9 @@ description = "Programmable Rust DNS control plane for the Lattice networking st
 readme = "README.md"
 
 [features]
-linux = ["async-lattice/linux", "transport-lattice?/linux", "tls-lattice?/linux", "http-lattice?/linux"]
-windows = ["async-lattice/windows", "transport-lattice?/windows", "tls-lattice?/windows", "http-lattice?/windows"]
-macos = ["async-lattice/macos", "transport-lattice?/macos", "tls-lattice?/macos", "http-lattice?/macos"]
+linux = ["async-lattice/linux", "transport-lattice?/linux", "tls-lattice?/linux", "http-lattice?/linux", "quic-lattice?/linux"]
+windows = ["async-lattice/windows", "transport-lattice?/windows", "tls-lattice?/windows", "http-lattice?/windows", "quic-lattice?/windows"]
+macos = ["async-lattice/macos", "transport-lattice?/macos", "tls-lattice?/macos", "http-lattice?/macos", "quic-lattice?/macos"]
 default = []
 tokio-runtime = ["dep:tokio"]
 # DNSSEC helper selection: SHA-256/SHA-384 DS digests and the ring
@@ -34,6 +34,7 @@ lattice-tls = ["lattice-transport", "dep:tls-lattice"]
 lattice-tls-ring = ["lattice-tls", "tls-lattice/rustls-ring"]
 lattice-tls-aws-lc = ["lattice-tls", "tls-lattice/rustls-aws-lc"]
 lattice-http = ["lattice-tls", "dep:http-lattice", "http-lattice/tls"]
+lattice-doq = ["dep:quic-lattice"]
 lattice-http2 = ["lattice-http", "http-lattice/http2-server"]
 tls-aws-lc = ["rustls?/aws-lc-rs", "hyper-rustls?/aws-lc-rs", "quinn?/rustls-aws-lc-rs"]
 # Enables rustls's ring provider for caller-supplied TLS configurations.
@@ -71,6 +72,7 @@ mem-materia = { workspace = true, features = ["native"] }
 transport-lattice = { workspace = true, optional = true }
 tls-lattice = { workspace = true, optional = true }
 http-lattice = { workspace = true, optional = true }
+quic-lattice = { workspace = true, optional = true }
 dns-lattice-async.workspace = true
 dns-lattice-core = { workspace = true }
 dns-lattice-model = { workspace = true }

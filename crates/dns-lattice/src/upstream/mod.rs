@@ -112,6 +112,11 @@ use tokio::time::{Instant, timeout, timeout_at};
 mod pool;
 pub use pool::{PoolConfig, PoolStats};
 mod http_transport;
+#[cfg(feature = "lattice-doq")]
+mod lattice_doq;
+#[cfg(feature = "lattice-doq")]
+pub use lattice_doq::{LatticeDoqBackend, LatticeDoqConfig};
+
 #[cfg(feature = "lattice-http")]
 mod lattice_http;
 pub use http_transport::{
