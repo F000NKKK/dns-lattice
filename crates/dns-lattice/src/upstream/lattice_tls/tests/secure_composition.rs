@@ -10,7 +10,7 @@ use std::{
 
 use async_lattice::{native::RuntimeHandle, runtime::oneshot};
 use dns_lattice_model::{RData, ResourceRecord, SplitDnsPolicy, UpstreamGroupId};
-use http_lattice::http1::TlsProvider;
+use http_lattice::http1::{Http1Client, TlsProvider};
 
 use crate::{
     engine::Resolver,
@@ -19,6 +19,21 @@ use crate::{
 };
 
 use super::*;
+
+#[derive(Clone, Copy)]
+enum DohVersion {
+    Http1,
+    Http2,
+}
+
+impl DohVersion {
+    fn alpn(self) -> &'static [u8] {
+        match self {
+            Self::Http1 => b"http/1.1",
+            Self::Http2 => b"h2",
+        }
+    }
+}
 
 struct PendingDot {
     started: Mutex<Option<oneshot::Sender<()>>>,
@@ -66,15 +81,25 @@ fn doh_client(
     config: &Arc<ClientConfig>,
     method: DohMethod,
     timeout: Duration,
+    version: DohVersion,
 ) -> HttpBackend {
     let tls = TlsProvider::new(
         provider.clone(),
         address,
         RustlsClient::new(Arc::clone(config), "localhost".try_into().unwrap()),
     );
-    let transport = LatticeDohTransport::new_http2(tls, clock.clone(), "localhost", "/dns-query")
-        .unwrap()
-        .with_method(method);
+    let transport = match version {
+        DohVersion::Http1 => LatticeDohTransport::new(
+            Http1Client::new(tls, clock.clone()),
+            "localhost",
+            "/dns-query",
+        ),
+        DohVersion::Http2 => {
+            LatticeDohTransport::new_http2(tls, clock.clone(), "localhost", "/dns-query")
+        }
+    }
+    .unwrap()
+    .with_method(method);
     HttpBackend::new(Arc::new(transport), timeout)
 }
 
@@ -94,7 +119,8 @@ struct SecureRequester<'a> {
     dot_addr: SocketAddr,
     doh_addr: SocketAddr,
     dot_client: Arc<ClientConfig>,
-    h2_client: Arc<ClientConfig>,
+    doh_config: Arc<ClientConfig>,
+    version: DohVersion,
     pending: Message,
     timeout: Duration,
     observed: oneshot::Receiver<()>,
@@ -136,9 +162,10 @@ impl SecureRequester<'_> {
             self.provider,
             self.clock,
             self.doh_addr,
-            &self.h2_client,
+            &self.doh_config,
             DohMethod::Get,
             self.timeout,
+            self.version,
         )
         .resolve(&first)
         .await
@@ -156,9 +183,10 @@ impl SecureRequester<'_> {
             self.provider,
             self.clock,
             self.doh_addr,
-            &self.h2_client,
+            &self.doh_config,
             DohMethod::Post,
             self.timeout,
+            self.version,
         )
         .resolve(&first)
         .await
@@ -166,21 +194,50 @@ impl SecureRequester<'_> {
         validate_response(&first, &after, IdCheck::Match).unwrap();
         assert_eq!(after.answers[0].rdata, received.answers[0].rdata);
         assert_eq!(self.answers.load(Ordering::SeqCst), 1);
+
+        let mut uncached = first;
+        uncached.header.id += 1;
+        uncached.questions[0].name = Name::from_ascii("fresh.example").unwrap();
+        let fresh = doh_client(
+            self.provider,
+            self.clock,
+            self.doh_addr,
+            &self.doh_config,
+            DohMethod::Post,
+            self.timeout,
+            self.version,
+        )
+        .resolve(&uncached)
+        .await
+        .unwrap();
+        validate_response(&uncached, &fresh, IdCheck::Match).unwrap();
+        assert_eq!(fresh.answers[0].name, uncached.questions[0].name);
+        assert_eq!(fresh.answers[0].rdata, received.answers[0].rdata);
+        assert_eq!(self.answers.load(Ordering::SeqCst), 2);
         self.stop_doh.send(()).unwrap();
     }
 }
 
 #[test]
-fn shared_secure_handler_preserves_doh_and_cache_after_dot_stops() {
+fn shared_secure_handler_preserves_doh_http1_and_cache_after_dot_stops() {
+    assert_shared_secure_handler_survives_dot_shutdown(DohVersion::Http1);
+}
+
+#[test]
+fn shared_secure_handler_preserves_doh_http2_and_cache_after_dot_stops() {
+    assert_shared_secure_handler_survives_dot_shutdown(DohVersion::Http2);
+}
+
+fn assert_shared_secure_handler_survives_dot_shutdown(version: DohVersion) {
     let mut runtime = Runtime::new().unwrap();
     let clock = runtime.handle();
     let timeout = Duration::from_secs(3);
     let (dot_server, dot_client) = configs();
-    let mut h2_server = (*dot_server).clone();
-    h2_server.alpn_protocols = vec![b"h2".to_vec()];
-    let mut h2_client = (*dot_client).clone();
-    h2_client.alpn_protocols = vec![b"h2".to_vec()];
-    let h2_client = Arc::new(h2_client);
+    let mut doh_server = (*dot_server).clone();
+    doh_server.alpn_protocols = vec![version.alpn().to_vec()];
+    let mut doh_config = (*dot_client).clone();
+    doh_config.alpn_protocols = vec![version.alpn().to_vec()];
+    let doh_config = Arc::new(doh_config);
 
     runtime
         .block_on_until(Instant::now() + Duration::from_secs(8), async {
@@ -189,7 +246,7 @@ fn shared_secure_handler_preserves_doh_and_cache_after_dot_stops() {
             let dot = TcpBind::bind(&provider, target).await.unwrap();
             let doh = TcpBind::bind(&provider, target).await.unwrap();
             let dot_server = RustlsServer::new(dot_server);
-            let h2_server = RustlsServer::new(Arc::new(h2_server));
+            let doh_server = RustlsServer::new(Arc::new(doh_server));
             let (started, observed) = oneshot::channel();
             let dropped = Arc::new(AtomicUsize::new(0));
             let answers = Arc::new(AtomicUsize::new(0));
@@ -220,7 +277,10 @@ fn shared_secure_handler_preserves_doh_and_cache_after_dot_stops() {
                         &dot_server,
                         &clock,
                         NonZeroUsize::MIN,
-                        timeouts,
+                        TlsListenerTimeouts {
+                            handshake: timeout,
+                            io: Duration::from_secs(30),
+                        },
                         async {
                             wait_dot.await.unwrap();
                         },
@@ -229,22 +289,41 @@ fn shared_secure_handler_preserves_doh_and_cache_after_dot_stops() {
                     .unwrap();
                 dot_finished.send(()).unwrap();
             };
-            let doh_task = shared.serve_transport_doh_http2_until(
-                &doh,
-                &h2_server,
-                &clock,
-                &settings,
-                async {
-                    wait_doh.await.unwrap();
-                },
-            );
+            let doh_task = async {
+                let shutdown = async { wait_doh.await.unwrap() };
+                match version {
+                    DohVersion::Http1 => {
+                        shared
+                            .serve_transport_doh_http1_until(
+                                &doh,
+                                &doh_server,
+                                &clock,
+                                &settings,
+                                shutdown,
+                            )
+                            .await
+                    }
+                    DohVersion::Http2 => {
+                        shared
+                            .serve_transport_doh_http2_until(
+                                &doh,
+                                &doh_server,
+                                &clock,
+                                &settings,
+                                shutdown,
+                            )
+                            .await
+                    }
+                }
+            };
             let client = SecureRequester {
                 provider: &provider,
                 clock: &clock,
                 dot_addr: dot.local_addr().unwrap(),
                 doh_addr: doh.local_addr().unwrap(),
                 dot_client,
-                h2_client,
+                doh_config,
+                version,
                 pending,
                 timeout,
                 observed,
