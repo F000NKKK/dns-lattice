@@ -230,6 +230,13 @@ fixtures still depend on Tokio, `dot` still selects Tokio and Tokio Rustls,
 `doh` still selects Tokio/Hyper/Quinn/h3, and `doq` still selects Tokio/Quinn.
 Graph inspection is not evidence that a protocol runs natively on that target.
 
+Run `bash scripts/verify_lattice_doq.sh` to check `lattice-doq` alone
+with default features disabled. The check rejects compatibility stacks in
+normal and build dependencies, confirms that both stream-I/O regression
+tests are discovered, and runs the scripted DoQ suite. Pass
+`--graph-only <target>` to inspect another platform without running tests.
+This does not validate interoperability over a production QUIC endpoint.
+
 ## Hickory conformance
 
 Use the exact upstream version for each imported test catalog, starting with

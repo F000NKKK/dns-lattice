@@ -186,6 +186,10 @@ jobs:
       - name: cargo test --workspace --all-features
         run: cargo test --workspace --all-features
 
+      - name: Verify the standalone Lattice DoQ profile
+        shell: bash
+        run: bash scripts/verify_lattice_doq.sh
+
       - name: cargo doc --no-deps --workspace --all-features
         run: cargo doc --no-deps --workspace --all-features
 
