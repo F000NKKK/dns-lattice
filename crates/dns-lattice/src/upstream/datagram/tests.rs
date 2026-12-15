@@ -534,16 +534,22 @@ fn rejects_impossible_udp_candidates_without_calling_the_dns_decoder() {
 #[test]
 fn empty_edns_advertisement_matches_wire_model_without_reallocating() {
     let request = query();
-    let mut buffer = Vec::with_capacity(UDP_RECV_BUFFER_LEN);
+    let mut buffer = vec![0xa5; UDP_RECV_BUFFER_LEN];
     let address = buffer.as_ptr();
-    encode_query(&request, Some(1232), &mut buffer).unwrap();
+    let len = encode_query(&request, Some(1232), &mut buffer).unwrap();
     let mut expected = query();
     expected.set_edns(Some(dns_lattice_model::Edns::new(1232)));
-    assert_eq!(buffer, expected.encode().unwrap());
+    assert_eq!(&buffer[..len], expected.encode().unwrap());
+    assert_eq!(buffer[len], 0xa5);
     assert_eq!(buffer.as_ptr(), address);
-    encode_query(&request, None, &mut buffer).unwrap();
-    assert_eq!(buffer, request.encode().unwrap());
+    let retry_len = encode_query(&request, None, &mut buffer).unwrap();
+    assert_eq!(&buffer[..retry_len], request.encode().unwrap());
+    assert_eq!(len - retry_len, 11);
     assert_eq!(buffer.as_ptr(), address);
+    assert_eq!(
+        encode_query(&request, Some(1232), &mut buffer[..len - 1]),
+        Err(Error::MessageTooLong)
+    );
 }
 
 #[test]

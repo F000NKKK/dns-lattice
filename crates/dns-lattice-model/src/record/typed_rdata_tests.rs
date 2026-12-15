@@ -1,5 +1,7 @@
 use super::*;
-use crate::message::{Header, Message, Opcode, Question, Rcode, ResourceRecord, write_u16, write_u32};
+use crate::message::{
+    Header, Message, Opcode, Question, Rcode, ResourceRecord, write_u16, write_u32,
+};
 
 fn single(rtype: RecordType, rdata: RData) -> Message {
     let message = Message {

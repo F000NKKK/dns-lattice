@@ -589,7 +589,11 @@ fn decode_header(buf: &[u8], pos: &mut usize) -> Result<(Header, u16, u16, u16, 
     Ok((header, qdcount, ancount, nscount, arcount))
 }
 
-fn encode_header(header: &Header, counts: (u16, u16, u16, u16), buf: &mut impl WireWrite) -> Result<()> {
+fn encode_header(
+    header: &Header,
+    counts: (u16, u16, u16, u16),
+    buf: &mut impl WireWrite,
+) -> Result<()> {
     let mut flags: u16 = 0;
     if header.qr {
         flags |= 0x8000;

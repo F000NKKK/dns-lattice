@@ -96,12 +96,12 @@ fn decode_candidate(
 
 // Encode directly into the exchange's reusable storage. An advertised EDNS
 // size requires only the empty OPT wire record, not a second Message owner.
-fn encode_query(query: &Message, advertise: Option<u16>, buffer: &mut Vec<u8>) -> Result<()> {
-    buffer.clear();
-    query.encode_into(buffer)?;
+fn encode_query(query: &Message, advertise: Option<u16>, buffer: &mut [u8]) -> Result<usize> {
+    let len = query.encode_into_slice(buffer)?;
     if let Some(size) = advertise {
         const EMPTY_OPT_LEN: usize = 11;
-        if buffer.len() > UDP_RECV_BUFFER_LEN - EMPTY_OPT_LEN {
+        let end = len + EMPTY_OPT_LEN;
+        if end > buffer.len().min(UDP_RECV_BUFFER_LEN) {
             return Err(Error::MessageTooLong);
         }
         let count = u16::from_be_bytes([buffer[10], buffer[11]])
@@ -110,9 +110,10 @@ fn encode_query(query: &Message, advertise: Option<u16>, buffer: &mut Vec<u8>) -
         buffer[10..12].copy_from_slice(&count.to_be_bytes());
         let [high, low] = size.to_be_bytes();
         // Root owner, TYPE OPT (41), CLASS payload size, zero TTL/RDLENGTH.
-        buffer.extend_from_slice(&[0, 0, 41, high, low, 0, 0, 0, 0, 0, 0]);
+        buffer[len..end].copy_from_slice(&[0, 0, 41, high, low, 0, 0, 0, 0, 0, 0]);
+        return Ok(end);
     }
-    Ok(())
+    Ok(len)
 }
 
 /// Runtime-independent UDP DNS backend with an application-provided driver.
@@ -156,20 +157,20 @@ impl DatagramBackend {
         sent: &Message,
         advertise: Option<u16>,
         deadline: Instant,
-        buffer: &mut Vec<u8>,
+        buffer: &mut [u8],
     ) -> Result<Message> {
         if self.provider.now() >= deadline {
             return Err(Error::Timeout);
         }
-        encode_query(sent, advertise, buffer)?;
+        let len = encode_query(sent, advertise, buffer)?;
         let remaining = deadline.saturating_duration_since(self.provider.now());
         if remaining.is_zero() {
             return Err(Error::Timeout);
         }
-        socket.send(buffer, remaining).await?;
-        // The send has completed. Reuse its allocation for receiving the
-        // answer and for any subsequent EDNS retry.
-        buffer.resize(UDP_RECV_BUFFER_LEN, 0);
+        socket.send(&buffer[..len], remaining).await?;
+        // The send has completed. Reuse the same initialized storage for
+        // receiving the answer and for any subsequent EDNS retry. Only
+        // the length reported by recv belongs to the new packet.
         loop {
             if self.provider.now() >= deadline {
                 return Err(Error::Timeout);
@@ -206,7 +207,7 @@ impl DatagramBackend {
                 .iter()
                 .any(|record| matches!(&record.rdata, RData::Unknown { rtype: 41, .. }))
         });
-        let mut buffer = Vec::with_capacity(UDP_RECV_BUFFER_LEN);
+        let mut buffer = vec![0; UDP_RECV_BUFFER_LEN];
         let response = match advertise {
             Some(size) => {
                 let first = self
