@@ -143,6 +143,14 @@ covers the earlier-idle-deadline behavior of
 Two unanswered requests stay on the original connection; the proactively
 opened spare never receives a lease and still closes at the idle deadline.
 There is no new query or lease release to wake maintenance after it opens.
+The native TCP test
+`native_tcp_retires_only_after_three_consecutive_timeouts_without_replay`
+replaces `a_timeout_is_not_retried_and_keeps_the_connection` and
+`three_timeouts_in_a_row_mark_the_connection_dead`. It uses real sockets
+and an injected clock: each unanswered query ends at its original read
+deadline, a successful answer resets the timeout streak, and only the
+third consecutive timeout closes the working connection. The next query
+uses a new connection without replaying any timed-out request.
 Other legacy virtual-time tests remain for their exact clock and pool assertions.
 
 Resolver tests for routing observations, Fake IP, cache identity, TTL and

@@ -1,49 +1,5 @@
 use super::*;
 
-/// Answers the first query, then reads and ignores everything.
-fn blackhole_after_one() -> Script {
-    script(|_, mut s| async move {
-        if let Some(q) = read_query(&mut s).await {
-            write_message(&mut s, &answer_to(&q)).await;
-        }
-        while read_query(&mut s).await.is_some() {}
-    })
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_timeout_is_not_retried_and_keeps_the_connection() {
-    let h = harness(PoolConfig::new(), blackhole_after_one());
-    h.ask("a.example").await.unwrap();
-    let started = Instant::now();
-    let err = h.ask("b.example").await.unwrap_err();
-    assert_eq!(err, Error::Timeout);
-    assert_eq!(
-        started.elapsed(),
-        READ_TIMEOUT,
-        "one read timeout, as before"
-    );
-    let stats = h.stats();
-    assert_eq!(stats.retries(), 0);
-    assert_eq!(stats.connections_opened(), 1);
-    assert_eq!(stats.connections_open(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn three_timeouts_in_a_row_mark_the_connection_dead() {
-    let h = harness(PoolConfig::new(), blackhole_after_one());
-    h.ask("a.example").await.unwrap();
-    for _ in 0..3 {
-        assert_eq!(h.ask("x.example").await.unwrap_err(), Error::Timeout);
-    }
-    let stats = h.stats();
-    assert_eq!(stats.closed_error(), 1);
-    assert_eq!(stats.connections_open(), 0);
-    // The next query gets a new connection (which blackholes after one
-    // answer, so it succeeds exactly once).
-    h.ask("y.example").await.unwrap();
-    assert_eq!(h.stats().connections_opened(), 2);
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_connect_that_never_completes_times_out_at_the_deadline() {
     struct Hang;
