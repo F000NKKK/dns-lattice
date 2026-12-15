@@ -128,6 +128,14 @@ where
         } else {
             None
         };
+        // Reject unencodable local messages before touching an idle session
+        // or establishing a new connection. Admission still bounds memory
+        // for concurrent exchanges, and encoding consumes the total budget.
+        let bytes = query.encode();
+        if self.clock.now() >= total_end {
+            return Err(Error::Timeout);
+        }
+        let bytes = bytes?;
         let mut connection = match self.pool.take_at(self.clock.now()) {
             Some(connection) => connection,
             None => {
@@ -150,7 +158,6 @@ where
             .ok_or_else(|| Error::Transport("TLS exchange deadline exceeds clock range".into()))?
             .min(total_end);
         let result = match timeout_at(self.clock.as_ref(), exchange_end, async {
-            let bytes = query.encode()?;
             write_frame(&mut connection.stream, &bytes).await?;
             let response = decode_upstream_response(
                 connection
