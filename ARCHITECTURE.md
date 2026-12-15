@@ -735,3 +735,30 @@ version bump.
 
 After `1.0.0`, ordinary SemVer compatibility requirements apply to the frozen
 public contract.
+
+## Executable dependency boundaries and migration debt
+
+The four-crate graph is checked by [scripts/check_architecture.py](scripts/check_architecture.py)
+using Cargo metadata without resolving external packages. Core is independent;
+Model uses Core and optional DNSSEC primitives. Async coordination uses the
+shared Async Lattice contracts, Core and Model. The facade composes these
+layers and optional Transport, TLS and HTTP integrations.
+
+The existing opt-in Tokio/DoT/DoH/DoQ compatibility declarations and test
+edges are explicitly inventoried as migration debt, not a target runtime
+architecture. The default feature set remains empty. Native Lattice profiles
+must not activate legacy profiles or their optional dependencies; removal of
+legacy declarations is a coordinated policy update, not automatic acceptance
+of new runtime dependencies. Existing resolved dependency-tree and feature
+matrix checks remain required.
+
+Run from the root with Python 3 and Cargo (MSRV Rust 1.100):
+
+```sh
+python3 scripts/check_architecture.py --self-test
+python3 scripts/check_architecture.py
+```
+
+This independent workflow checks declared edges, kinds, targets, internal
+package identity and requested/default features. It does not prove DNS
+correctness, complete legacy retirement or transitive runtime isolation.
