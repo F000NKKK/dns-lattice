@@ -528,7 +528,7 @@ fn rejects_impossible_udp_candidates_without_calling_the_dns_decoder() {
         });
         assert_eq!(got.is_some(), accepted);
     }
-    assert_eq!(calls.get(), 2);
+    assert_eq!(calls.get(), 1);
 }
 
 #[test]
@@ -544,4 +544,71 @@ fn empty_edns_advertisement_matches_wire_model_without_reallocating() {
     encode_query(&request, None, &mut buffer).unwrap();
     assert_eq!(buffer, request.encode().unwrap());
     assert_eq!(buffer.as_ptr(), address);
+}
+
+#[test]
+fn borrowed_question_filter_accepts_compression_and_case_without_materializing_names() {
+    let mut sent = query();
+    sent.questions.push(Question {
+        name: Name::from_ascii("EXAMPLE.COM").unwrap(),
+        qtype: RecordType::A,
+        qclass: Class::In,
+    });
+    let wire = sent.encode().unwrap();
+    // Second name starts immediately after the first question.
+    let second = 12 + sent.questions[0].name.wire_len() + 4;
+    let mut compressed = wire[..second].to_vec();
+    compressed[2] |= 0x80;
+    compressed.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1]);
+    assert!(matches_questions(&sent, &compressed));
+    assert!(decode_candidate(&sent, &compressed, Message::decode).is_some());
+
+    for bad in [
+        [0xc0, second as u8, 0, 1, 0, 1], // self pointer
+        [0xc0, 0xff, 0, 1, 0, 1],          // forward pointer
+        [0x40, 0, 0, 1, 0, 1],             // reserved label type
+        [0xc0, 12, 0, 28, 0, 1],           // wrong record type
+        [0xc0, 12, 0, 1, 0, 3],            // wrong class
+    ] {
+        compressed[second..].copy_from_slice(&bad);
+        assert!(decode_candidate(&sent, &compressed, |_| {
+            panic!("invalid question must not reach owned decoder")
+        })
+        .is_none());
+    }
+    compressed.truncate(second + 1);
+    assert!(!matches_questions(&sent, &compressed));
+}
+
+#[test]
+fn borrowed_name_filter_terminates_label_pointer_cycles() {
+    let name = Name::from_ascii("a.a.a.a").unwrap();
+    let data = [1, b'a', 0xc0, 0];
+    let mut position = 0;
+    assert!(!matches_name(&data, &mut position, &name));
+}
+
+#[test]
+fn caller_owned_edns_is_forwarded_without_replacement() {
+    let mut sent = query();
+    let mut edns = dns_lattice_model::Edns::new(4096);
+    edns.push_option(dns_lattice_model::EdnsOption::new(12, vec![0; 8]).unwrap());
+    sent.set_edns(Some(edns));
+    let mut reply = sent.clone();
+    reply.header.qr = true;
+    let socket = Arc::new(MockSocket::default());
+    socket
+        .received
+        .lock()
+        .unwrap()
+        .push_back(reply.encode().unwrap());
+    let fallback = Arc::new(Fallback(AtomicUsize::new(0)));
+    let answer = crate::test_runtime::run(
+        backend(Arc::clone(&socket), fallback)
+            .with_edns_udp_payload_size(1232)
+            .resolve(&sent),
+    )
+    .unwrap();
+    assert_eq!(answer, reply);
+    assert_eq!(*socket.sent.lock().unwrap(), [sent]);
 }
