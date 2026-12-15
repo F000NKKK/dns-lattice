@@ -16,7 +16,7 @@ gate.
 | DoH over HTTP/1.1 upstream and listener | Native GET/POST client and TLS listener via the shared HTTP Lattice HTTP/1.1 codec; one authenticated connection covers GET, POST and HTTP policy errors | Verify admission, deadlines and shutdown on all native platforms; compare malformed HTTP behavior against 1.2. |
 | DoH over HTTP/2 upstream and listener | Native GET/POST client and TLS listener via HTTP Lattice, with required h2 ALPN and one exchange per connection | Add connection reuse and multiplexing. Verify deadlines, bounded bodies, and cancellation on each native platform. |
 | DoH over HTTP/3 and DoQ, upstream and listener | Native QUIC primitives are not a complete transport | Use QUIC Lattice for connection/stream I/O, authentication and loss recovery; preserve HTTP/3 and DoQ framing, session behavior and shutdown. |
-| Integrated inbound server | Native listener components exist | Run 1.2 lifecycle and shared-resolver scenarios with simultaneous listeners, admission limits, shutdown, timeout and failures. |
+| Integrated inbound server | A shared native request handler serves UDP and TCP concurrently. Stopping a UDP listener drops its pending query without closing the existing TCP connection. | Extend shared-resolver lifecycle and admission checks to the secure listeners, including simultaneous shutdown, timeout and failures. |
 
 Run the native DoT and DoH/2 loopback suites separately with
 `native-transport,lattice-http2,lattice-tls-ring` and

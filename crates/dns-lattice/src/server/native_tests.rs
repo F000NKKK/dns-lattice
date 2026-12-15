@@ -274,3 +274,125 @@ fn native_tcp_capacity_pauses_accept_and_shutdown_drops_the_active_request() {
         assert_eq!(dropped.load(Ordering::SeqCst), 1);
     });
 }
+
+struct PendingUdpOnly {
+    started: Mutex<Option<oneshot::Sender<()>>>,
+    dropped: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl UpstreamBackend for PendingUdpOnly {
+    async fn resolve(&self, query: &Message) -> Result<Message> {
+        if query.questions[0].name == Name::from_ascii("pending.example").unwrap() {
+            let _guard = DropCounter(&self.dropped);
+            if let Some(started) = self.started.lock().unwrap().take() {
+                started.send(()).unwrap();
+            }
+            return pending().await;
+        }
+        let mut answer = query.clone();
+        answer.header.qr = true;
+        Ok(answer)
+    }
+}
+
+#[test]
+fn shared_native_handler_keeps_tcp_alive_when_the_udp_listener_stops() {
+    use crate::upstream::{
+        IdCheck, PipelinedStreamBackend, PoolConfig, TcpBackendConfig, TransportTcpProvider,
+        validate_response,
+    };
+
+    let mut runtime = Runtime::new().unwrap();
+    let clock = Arc::new(runtime.handle());
+    test_runtime::drive(&mut runtime, async {
+        let provider = NativeProvider::new(clock.reactor().clone());
+        let target = "127.0.0.1:0".parse().unwrap();
+        let udp = TransportDatagramListener::bind(&provider, target)
+            .await
+            .unwrap();
+        let tcp = TcpBind::bind(&provider, target).await.unwrap();
+        let udp_client = UdpConnect::connect(&provider, target, udp.local_addr().unwrap())
+            .await
+            .unwrap();
+        let address = tcp.local_addr().unwrap();
+        let timeout = Duration::from_secs(3);
+        let tcp_client = PipelinedStreamBackend::new(
+            PoolConfig::new().max_connections(1),
+            TransportTcpProvider::new(
+                provider,
+                Arc::clone(&clock),
+                TcpBackendConfig {
+                    server: address,
+                    connect_timeout: timeout,
+                    read_timeout: timeout,
+                },
+            ),
+            timeout,
+            timeout,
+            "tcp",
+            &address.to_string(),
+            Arc::clone(&clock),
+        )
+        .unwrap();
+        let (started, observed) = oneshot::channel();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let shared = handler(PendingUdpOnly {
+            started: Mutex::new(Some(started)),
+            dropped: Arc::clone(&dropped),
+        });
+        let (stop_udp, wait_udp) = oneshot::channel();
+        let (stop_tcp, wait_tcp) = oneshot::channel();
+        let (udp_finished, observe_udp_finished) = oneshot::channel();
+        let udp_task = async {
+            shared
+                .serve_datagrams_until(&udp, NonZeroUsize::MIN, async {
+                    wait_udp.await.unwrap();
+                })
+                .await
+                .unwrap();
+            udp_finished.send(()).unwrap();
+        };
+        let tcp_task = shared.serve_transport_streams_until(
+            &tcp,
+            clock.as_ref(),
+            NonZeroUsize::MIN,
+            timeout,
+            async {
+                wait_tcp.await.unwrap();
+            },
+        );
+        let client = async {
+            udp_client
+                .send(&query(71, "pending.example").encode().unwrap())
+                .await
+                .unwrap();
+            observed.await.unwrap();
+            let first = query(72, "before.example");
+            validate_response(
+                &first,
+                &tcp_client.resolve(&first).await.unwrap(),
+                IdCheck::Match,
+            )
+            .unwrap();
+            assert_eq!(dropped.load(Ordering::SeqCst), 0);
+            stop_udp.send(()).unwrap();
+            observe_udp_finished.await.unwrap();
+            assert_eq!(dropped.load(Ordering::SeqCst), 1);
+            let second = query(73, "after.example");
+            validate_response(
+                &second,
+                &tcp_client.resolve(&second).await.unwrap(),
+                IdCheck::Match,
+            )
+            .unwrap();
+            assert_eq!(tcp_client.stats().connections_opened(), 1);
+            stop_tcp.send(()).unwrap();
+        };
+        let (((), tcp_result), ()) =
+            async_lattice::join!(async { async_lattice::join!(udp_task, tcp_task) }, client);
+        tcp_result.unwrap();
+    });
+    runtime.shutdown();
+    assert_eq!(runtime.task_count(), 0);
+}
