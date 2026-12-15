@@ -22,3 +22,9 @@ net-lattice-async = { git = "https://github.com/F000NKKK/net-lattice", rev = "ea
 tunnel-lattice-async = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "30b72c48969d392ba46e23fa6c50e350f39fb095" }
 tunnel-lattice-platform = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "30b72c48969d392ba46e23fa6c50e350f39fb095", features = ["async"] }
 futures-core = "0.3.34"
+# The packet-composition test uses existing canonical wire views, not new parsers.
+mem-materia = { version = "=0.2.0", default-features = false, features = ["native"] }
+link-lattice-ethernet = { git = "https://github.com/F000NKKK/link-lattice", rev = "b5cffa7b06b389b85d15ca76bc4504a293e4b24e" }
+ip-lattice-ipv4 = { git = "https://github.com/F000NKKK/ip-lattice", rev = "de5e3c912a97c77522778994b169559053f12c5f" }
+ip-lattice-ipv6 = { git = "https://github.com/F000NKKK/ip-lattice", rev = "de5e3c912a97c77522778994b169559053f12c5f" }
+transport-lattice-udp = { git = "https://github.com/F000NKKK/transport-lattice", rev = "c10c42a918c3812cd0298cb15cbe053a8631e67b" }

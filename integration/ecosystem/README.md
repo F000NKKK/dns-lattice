@@ -27,3 +27,14 @@ library workspace remains independent of this fixture. Coordinate the exact regi
 (including the direct adapter dev-dependency pins). The verifier requires one
 identity for each Async provider and the Materia 0.2.0 foundations, checks
 registry sources and versions, and retains exact Git checks for Net/Tunnel.
+
+## Cross-layer packet storage
+
+The `packet_ownership` test borrows one Mem Materia slot, encodes a DNS
+response directly into its application range, and moves the original
+`Buffer` owner through a parser using the canonical Ethernet/VLAN, IPv4/IPv6,
+UDP and DNS borrowed views. It asserts the address of every payload and the
+RDATA range and verifies that dropping the returned owner frees the slot.
+This is a structural in-memory fixture, not a raw-socket/kernel zero-copy
+test: checksums, fragment reassembly, actual device I/O and cryptographic
+record transformations remain outside its scope.

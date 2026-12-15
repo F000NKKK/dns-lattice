@@ -19,16 +19,28 @@ fn view_borrows_every_payload_and_compressed_label() {
     assert_eq!(view.bytes().as_ptr(), packet.as_ptr());
     let question = view.questions().next().unwrap();
     assert!(question.name.matches(&Name::from_ascii("A").unwrap()));
-    assert_eq!(question.name.labels().next().unwrap().as_ptr(), packet[13..].as_ptr());
+    assert_eq!(
+        question.name.labels().next().unwrap().as_ptr(),
+        packet[13..].as_ptr()
+    );
     let answer = view.answers().next().unwrap();
     assert_eq!(answer.name.wire_bytes(), &[0xc0, 12]);
-    assert_eq!(answer.name.labels().next().unwrap().as_ptr(), packet[13..].as_ptr());
+    assert_eq!(
+        answer.name.labels().next().unwrap().as_ptr(),
+        packet[13..].as_ptr()
+    );
     assert_eq!(answer.rdata(), &[192, 0, 2, 1]);
-    assert_eq!(answer.rdata().as_ptr(), packet[answer.rdata_offset()..].as_ptr());
+    assert_eq!(
+        answer.rdata().as_ptr(),
+        packet[answer.rdata_offset()..].as_ptr()
+    );
     assert_eq!(answer.packet().as_ptr(), packet.as_ptr());
     assert_eq!(answer.ttl, 60);
     assert_eq!(view.authorities().len(), 0);
-    assert_eq!(view.additionals().next().unwrap().rtype, RecordType::Other(41));
+    assert_eq!(
+        view.additionals().next().unwrap().rtype,
+        RecordType::Other(41)
+    );
 }
 
 #[test]

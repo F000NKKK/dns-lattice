@@ -152,14 +152,14 @@ impl<'a> MessageRef<'a> {
     }
 
     /// Lazily traverses borrowed questions.
-    pub fn questions(&self) -> impl ExactSizeIterator<Item = QuestionRef<'a>> + 'a {
+    pub fn questions(&self) -> impl ExactSizeIterator<Item = QuestionRef<'a>> + use<'a> {
         let packet = self.packet;
         let mut position = self.starts[0];
         (0..self.counts[0])
             .map(move |_| question(packet, &mut position).expect("validated immutable question"))
     }
 
-    fn records(&self, section: usize) -> impl ExactSizeIterator<Item = RecordRef<'a>> + 'a {
+    fn records(&self, section: usize) -> impl ExactSizeIterator<Item = RecordRef<'a>> + use<'a> {
         let packet = self.packet;
         let mut position = self.starts[section];
         (0..self.counts[section])
@@ -167,17 +167,17 @@ impl<'a> MessageRef<'a> {
     }
 
     /// Lazily traverses answer records.
-    pub fn answers(&self) -> impl ExactSizeIterator<Item = RecordRef<'a>> + 'a {
+    pub fn answers(&self) -> impl ExactSizeIterator<Item = RecordRef<'a>> + use<'a> {
         self.records(1)
     }
 
     /// Lazily traverses authority records.
-    pub fn authorities(&self) -> impl ExactSizeIterator<Item = RecordRef<'a>> + 'a {
+    pub fn authorities(&self) -> impl ExactSizeIterator<Item = RecordRef<'a>> + use<'a> {
         self.records(2)
     }
 
     /// Lazily traverses additional records.
-    pub fn additionals(&self) -> impl ExactSizeIterator<Item = RecordRef<'a>> + 'a {
+    pub fn additionals(&self) -> impl ExactSizeIterator<Item = RecordRef<'a>> + use<'a> {
         self.records(3)
     }
 }

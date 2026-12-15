@@ -27,9 +27,8 @@ impl<'a> NameCursor<'a> {
         if self.done {
             return Ok(None);
         }
-        let truncated = || Error::Truncated {
-            len: self.packet.len(),
-        };
+        let len = self.packet.len();
+        let truncated = || Error::Truncated { len };
         loop {
             let at = self.cursor;
             let length = *self.packet.get(at).ok_or_else(truncated)?;
@@ -99,7 +98,7 @@ impl<'a> NameRef<'a> {
     }
 
     /// Expanded labels borrowed directly from the packet, in DNS order.
-    pub fn labels(&self) -> impl Iterator<Item = &'a [u8]> + 'a {
+    pub fn labels(&self) -> impl Iterator<Item = &'a [u8]> + use<'a> {
         let mut cursor = NameCursor::new(self.packet, self.offset);
         std::iter::from_fn(move || cursor.next_label().expect("validated immutable name"))
     }
