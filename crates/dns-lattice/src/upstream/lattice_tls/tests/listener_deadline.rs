@@ -138,20 +138,44 @@ fn native_dot_resolution_timeout_releases_its_connection_slot() {
     assert_eq!(runtime.task_count(), 0);
 }
 
+#[cfg(feature = "lattice-http")]
+#[derive(Clone, Copy)]
+enum DohVersion {
+    Http1,
+    #[cfg(feature = "lattice-http2")]
+    Http2,
+}
+
+#[cfg(feature = "lattice-http")]
+#[test]
+fn native_doh_http1_resolution_timeout_releases_its_connection_slot() {
+    assert_doh_resolution_timeout_releases_connection_slot(DohVersion::Http1);
+}
+
 #[cfg(feature = "lattice-http2")]
 #[test]
 fn native_doh_http2_resolution_timeout_releases_its_connection_slot() {
+    assert_doh_resolution_timeout_releases_connection_slot(DohVersion::Http2);
+}
+
+#[cfg(feature = "lattice-http")]
+fn assert_doh_resolution_timeout_releases_connection_slot(version: DohVersion) {
     use crate::{
         server::NativeDohListenerSettings,
         upstream::{DohMethod, HttpBackend, LatticeDohTransport},
     };
-    use http_lattice::http1::TlsProvider;
+    use http_lattice::http1::{Http1Client, TlsProvider};
 
     let mut runtime = Runtime::new().unwrap();
     let clock = runtime.handle();
     let (mut server_config, mut client_config) = configs();
-    Arc::get_mut(&mut server_config).unwrap().alpn_protocols = vec![b"h2".to_vec()];
-    Arc::get_mut(&mut client_config).unwrap().alpn_protocols = vec![b"h2".to_vec()];
+    let alpn = match version {
+        DohVersion::Http1 => b"http/1.1".as_slice(),
+        #[cfg(feature = "lattice-http2")]
+        DohVersion::Http2 => b"h2".as_slice(),
+    };
+    Arc::get_mut(&mut server_config).unwrap().alpn_protocols = vec![alpn.to_vec()];
+    Arc::get_mut(&mut client_config).unwrap().alpn_protocols = vec![alpn.to_vec()];
     runtime
         .block_on_until(Instant::now() + Duration::from_secs(8), async {
             let provider = NativeProvider::new(clock.reactor().clone());
@@ -189,23 +213,48 @@ fn native_doh_http2_resolution_timeout_releases_its_connection_slot() {
                 },
             };
             let (stop, wait) = oneshot::channel();
-            let serve = handler.serve_transport_doh_http2_until(
-                &listener,
-                &server,
-                &clock,
-                &settings,
-                async { wait.await.unwrap() },
-            );
+            let serve = async {
+                let shutdown = async { wait.await.unwrap() };
+                match version {
+                    DohVersion::Http1 => {
+                        handler
+                            .serve_transport_doh_http1_until(
+                                &listener, &server, &clock, &settings, shutdown,
+                            )
+                            .await
+                    }
+                    #[cfg(feature = "lattice-http2")]
+                    DohVersion::Http2 => {
+                        handler
+                            .serve_transport_doh_http2_until(
+                                &listener, &server, &clock, &settings, shutdown,
+                            )
+                            .await
+                    }
+                }
+            };
             let client = |method| {
                 let tls = TlsProvider::new(
                     provider.clone(),
                     address,
                     RustlsClient::new(Arc::clone(&client_config), "localhost".try_into().unwrap()),
                 );
-                let transport =
-                    LatticeDohTransport::new_http2(tls, clock.clone(), "localhost", "/dns-query")
-                        .unwrap()
-                        .with_method(method);
+                let transport = match version {
+                    DohVersion::Http1 => LatticeDohTransport::new(
+                        Http1Client::new(tls, clock.clone()),
+                        "localhost",
+                        "/dns-query",
+                    ),
+                    #[cfg(feature = "lattice-http2")]
+                    DohVersion::Http2 => LatticeDohTransport::new_http2(
+                        tls,
+                        clock.clone(),
+                        "localhost",
+                        "/dns-query",
+                    ),
+                }
+                .unwrap()
+                .with_method(method);
                 // The client cannot time out first and release the server slot.
                 HttpBackend::new(Arc::new(transport), Duration::from_secs(30))
             };
@@ -218,7 +267,7 @@ fn native_doh_http2_resolution_timeout_releases_its_connection_slot() {
                 let response = next
                     .resolve(&request)
                     .await
-                    .expect("the stalled query must release the only DoH/2 slot");
+                    .expect("the stalled query must release the only DoH slot");
                 validate_response(&request, &response, IdCheck::Match).unwrap();
                 assert_eq!(response.header.rcode, Rcode::NoError);
                 assert_eq!(dropped.load(Ordering::SeqCst), 1);
