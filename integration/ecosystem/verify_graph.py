@@ -20,6 +20,7 @@ MATERIA = {
 }
 WIRE = {
     "link-lattice-ethernet": "link-lattice",
+    "ip-lattice": "ip-lattice",
     "ip-lattice-ipv4": "ip-lattice",
     "ip-lattice-ipv6": "ip-lattice",
     "transport-lattice-udp": "transport-lattice",
@@ -185,6 +186,10 @@ class GraphTests(unittest.TestCase):
     def test_duplicate_wire_model(self):
         self.metadata["packages"].append(copy.copy(self.package("link-lattice-model")))
         self.assertTrue(any("found 2" in e for e in self.errors()))
+
+    def test_duplicate_ip_facade(self):
+        self.metadata["packages"].append(copy.copy(self.package("ip-lattice")))
+        self.assertTrue(any("Expected one ip-lattice package, found 2" in e for e in self.errors()))
 
     def test_wire_pin_mismatch(self):
         self.config["dev-dependencies"]["ip-lattice-ipv6"]["rev"] = "b" * 40

@@ -32,9 +32,12 @@ registry sources and versions, and retains exact Git checks for Net/Tunnel.
 
 The `packet_ownership` test borrows one Mem Materia slot, encodes a DNS
 response directly into its application range, and moves the original
-`Buffer` owner through a parser using the canonical Ethernet/VLAN, IPv4/IPv6,
-UDP and DNS borrowed views. It asserts the address of every payload and the
-RDATA range and verifies that dropping the returned owner frees the slot.
+`Buffer` owner into canonical `EthernetFrame` and `IpPacket` envelopes. Each
+transition narrows the visible range with `Buffer::retain`; UDP and DNS
+borrow their wire views without copying. It asserts the original allocation,
+every payload and RDATA address, final DNS range and slot exhaustion until
+owner release. A separate malformed-IPv4 test checks recovery of the original
+owner and slot reuse after rejection.
 This is a structural in-memory fixture, not a raw-socket/kernel zero-copy
 test: checksums, fragment reassembly, actual device I/O and cryptographic
 record transformations remain outside its scope.

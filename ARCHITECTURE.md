@@ -230,8 +230,9 @@ decoding also remains in the resolver. `MessageRef` provides allocation-free
 structural traversal of the original packet, including compressed name labels
 and RDATA ranges. It does not validate typed RDATA; owned decoding remains
 mandatory at existing acceptance boundaries. The independent ecosystem fixture
-moves one Materia owner through Ethernet/VLAN, IPv4/IPv6, UDP and DNS views
-and checks range addresses. Raw sockets, OS/device copies, reassembly and
+moves one Materia owner into Ethernet and IP envelopes, narrows its visible
+ranges without copying, and checks UDP/DNS borrowed addresses, validation
+failure ownership and slot reuse. Raw sockets, OS/device copies, reassembly and
 TLS/QUIC transformations require separate verification. This is not an
 end-to-end zero-copy claim.
 Shared executor contracts, timers, task ownership and semaphores come from
