@@ -16,8 +16,8 @@ use async_lattice::{
 use async_trait::async_trait;
 use dns_lattice_core::Result;
 use dns_lattice_model::{
-    Class, Header, Message, Name, Opcode, Question, Rcode, RecordType, SplitDnsPolicy,
-    UpstreamGroupId,
+    Class, Edns, EdnsOption, Header, Message, Name, Opcode, Question, Rcode, RecordType,
+    SplitDnsPolicy, UpstreamGroupId,
 };
 use event_listener::Event;
 use transport_lattice::{
@@ -28,6 +28,7 @@ use transport_lattice::{
 use super::{RequestHandler, TransportDatagramListener};
 use crate::{
     engine::Resolver,
+    observability::{CacheEvent, ObservabilitySink, ObserveEvent},
     test_runtime,
     upstream::{UpstreamBackend, encode_frame},
 };
@@ -140,6 +141,137 @@ fn native_udp_listener_preserves_both_queries_when_receive_buffer_is_reused() {
                     (22, query(22, "second.example").questions),
                 ]
             );
+            stop.send(()).unwrap();
+        };
+        let (result, ()) = async_lattice::join!(serve, requests);
+        result.unwrap();
+    });
+}
+
+struct ExtendedReply {
+    calls: Arc<AtomicUsize>,
+    started: Arc<Event>,
+    follower: Arc<Event>,
+}
+
+#[async_trait]
+impl UpstreamBackend for ExtendedReply {
+    async fn resolve(&self, query: &Message) -> Result<Message> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            let follower = self.follower.listen();
+            self.started.notify(1);
+            follower.await;
+        }
+        let mut response = query.clone();
+        response.header.qr = true;
+        let mut edns = Edns::new(4096);
+        edns.set_extended_rcode(1)
+            .push_option(EdnsOption::new(10, vec![0xA5; 16]).unwrap());
+        response.set_edns(Some(edns));
+        Ok(response)
+    }
+}
+
+struct FollowerAdmitted(Arc<Event>);
+
+impl ObservabilitySink for FollowerAdmitted {
+    fn record(&self, _: &ObserveEvent) {}
+
+    fn record_cache(&self, event: &CacheEvent) {
+        if matches!(event, CacheEvent::Coalesced { .. }) {
+            self.0.notify(1);
+        }
+    }
+}
+
+#[test]
+fn native_udp_coalescing_preserves_extended_rcode_and_keeps_cookies_per_request() {
+    let mut runtime = Runtime::new().unwrap();
+    let clock = runtime.handle();
+    test_runtime::drive(&mut runtime, async {
+        let provider = NativeProvider::new(clock.reactor().clone());
+        let target = "127.0.0.1:0".parse().unwrap();
+        let listener = TransportDatagramListener::bind(&provider, target)
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let first = UdpConnect::connect(&provider, target, address)
+            .await
+            .unwrap();
+        let second = UdpConnect::connect(&provider, target, address)
+            .await
+            .unwrap();
+        let group = UpstreamGroupId::new("loopback");
+        let (calls, started, follower) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(Event::new()),
+            Arc::new(Event::new()),
+        );
+        let resolver = Arc::new(
+            Resolver::builder(
+                SplitDnsPolicy::builder()
+                    .default_group(group.clone())
+                    .build(),
+            )
+            .backend(
+                group,
+                ExtendedReply {
+                    calls: calls.clone(),
+                    started: started.clone(),
+                    follower: follower.clone(),
+                },
+            )
+            .observability_sink(Arc::new(FollowerAdmitted(follower)))
+            .build(),
+        );
+        let handler = RequestHandler::new(resolver.clone());
+        let (stop, wait) = oneshot::channel();
+        let serve =
+            handler.serve_datagrams_until(&listener, NonZeroUsize::new(2).unwrap(), async {
+                wait.await.unwrap();
+            });
+        let requests = async {
+            let leader_started = started.listen();
+            let make_query = |id, size| {
+                let mut input = query(id, "extended.example.");
+                input.set_edns(Some(Edns::new(size)));
+                input.encode().unwrap()
+            };
+            first.send(&make_query(21, 4096)).await.unwrap();
+            leader_started.await;
+            second.send(&make_query(22, 512)).await.unwrap();
+            for (client, id, retains_cookie) in [(&first, 21, true), (&second, 22, false)] {
+                let mut bytes = [0; 512];
+                let received = client.recv(&mut bytes).await.unwrap();
+                assert!(!received.truncated);
+                let response = Message::decode(&bytes[..received.len]).unwrap();
+                assert!(response.header.qr);
+                assert_eq!(response.header.rcode, Rcode::NoError);
+                assert_eq!(response.header.id, id);
+                assert_eq!(response.questions, query(id, "extended.example.").questions);
+                let opt = response.edns().unwrap().unwrap();
+                assert_eq!(opt.extended_rcode(), 1);
+                assert_eq!(opt.udp_payload_size(), 1232);
+                if retains_cookie {
+                    assert_eq!(
+                        opt.options(),
+                        &[EdnsOption::new(10, vec![0xA5; 16]).unwrap()]
+                    );
+                } else {
+                    assert!(opt.options().is_empty());
+                }
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(resolver.cache_stats().coalesced(), 1);
+            assert_eq!(resolver.cache_stats().entries(), 0);
+            first.send(&make_query(23, 512)).await.unwrap();
+            let mut bytes = [0; 512];
+            let received = first.recv(&mut bytes).await.unwrap();
+            let response = Message::decode(&bytes[..received.len]).unwrap();
+            assert_eq!(response.header.id, 23);
+            assert_eq!(response.edns().unwrap().unwrap().extended_rcode(), 1);
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(resolver.cache_stats().entries(), 0);
             stop.send(()).unwrap();
         };
         let (result, ()) = async_lattice::join!(serve, requests);
