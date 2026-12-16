@@ -6,12 +6,11 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 args=(-p dns-lattice --no-default-features --features lattice-doq)
 graph_only=false
-target=()
 if [[ ${1:-} == --graph-only ]]; then
     graph_only=true
     shift
     if [[ $# -eq 1 ]]; then
-        target=(--target "$1")
+        args+=(--target "$1")
         shift
     fi
 fi
@@ -20,7 +19,7 @@ if [[ $# -ne 0 ]]; then
     exit 2
 fi
 
-deps=$(cargo tree "${args[@]}" "${target[@]}" -e normal,build --prefix none --format '{p}')
+deps=$(cargo tree "${args[@]}" -e normal,build --prefix none --format '{p}')
 compat='^(tokio|tokio-macros|tokio-util|async-io|async-executor|async-std|smol|futures-rustls|hyper|hyper-rustls|hyper-util|quinn|quinn-proto|quinn-udp|h3|h3-quinn) v'
 if grep -E "$compat" <<<"$deps"; then
     echo "Unexpected compatibility dependency in the standalone Lattice DoQ profile" >&2
