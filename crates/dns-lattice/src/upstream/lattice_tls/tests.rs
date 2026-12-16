@@ -426,6 +426,8 @@ mod handshake;
 mod http1;
 #[cfg(feature = "lattice-http2")]
 mod http2;
+#[cfg(feature = "lattice-http2")]
+mod http2_sequential;
 mod listener_deadline;
 #[cfg(feature = "lattice-http2")]
 mod secure_composition;

@@ -1,4 +1,4 @@
-//! Native HTTP/1.1 DNS-over-HTTPS listener.
+//! Native HTTP/1.1 and HTTP/2 DNS-over-HTTPS listeners.
 use std::{future::Future, io, num::NonZeroUsize};
 
 use async_lattice::{
@@ -41,7 +41,7 @@ pub type DohHttp1Config = NativeDohListenerSettings;
 enum Protocol {
     Http1,
     #[cfg(feature = "lattice-http2")]
-    Http2,
+    Http2(NonZeroUsize),
 }
 
 impl Protocol {
@@ -49,7 +49,7 @@ impl Protocol {
         match self {
             Self::Http1 => http_lattice::platform::HttpAlpn::Http1,
             #[cfg(feature = "lattice-http2")]
-            Self::Http2 => http_lattice::platform::HttpAlpn::Http2,
+            Self::Http2(_) => http_lattice::platform::HttpAlpn::Http2,
         }
     }
 }
@@ -114,12 +114,46 @@ impl RequestHandler {
             >,
         H::Session: DuplexTlsSession,
     {
+        self.serve_transport_doh_http2_sequential_until(
+            listener,
+            handshake,
+            clock,
+            config,
+            NonZeroUsize::MIN,
+            shutdown,
+        )
+        .await
+    }
+
+    /// Opt in to sequential DNS exchanges on the same h2 TLS connection.
+    /// The I/O budget is one absolute deadline after handshake, including idle
+    /// time, DNS resolution and writes. It is not renewed after each answer.
+    /// The connection closes after the configured count of HTTP replies.
+    /// No multiplexing, retry, or client-side connection pool is implied.
+    #[cfg(feature = "lattice-http2")]
+    pub async fn serve_transport_doh_http2_sequential_until<L, H>(
+        &self,
+        listener: &L,
+        handshake: &H,
+        clock: &impl Clock,
+        config: &NativeDohListenerSettings,
+        max_responses: NonZeroUsize,
+        shutdown: impl Future<Output = ()> + Send,
+    ) -> Result<()>
+    where
+        L: TcpListener,
+        H: ServerHandshake<
+                <L::Connection as TcpConnection>::Reader,
+                <L::Connection as TcpConnection>::Writer,
+            >,
+        H::Session: DuplexTlsSession,
+    {
         self.serve_native_doh_until(
             listener,
             handshake,
             clock,
             config,
-            Protocol::Http2,
+            Protocol::Http2(max_responses),
             shutdown,
         )
         .await
@@ -169,8 +203,9 @@ impl RequestHandler {
                                 self.serve_doh_http1_session(rx, tx, clock, config).await
                             }
                             #[cfg(feature = "lattice-http2")]
-                            Protocol::Http2 => {
-                                self.serve_doh_http2_session(rx, tx, clock, config).await
+                            Protocol::Http2(max_responses) => {
+                                self.serve_doh_http2_session(rx, tx, clock, config, max_responses)
+                                    .await
                             }
                         }
                     });
@@ -190,10 +225,11 @@ impl RequestHandler {
         writer: impl AsyncWrite,
         clock: &impl Clock,
         config: &NativeDohListenerSettings,
+        max_responses: NonZeroUsize,
     ) -> Result<()> {
         use http_lattice::http2::{
             Config, Scheme,
-            server::{ServeOptions, serve_one_until},
+            server::{ServeOptions, serve_sequential_until},
         };
         let options = ServeOptions {
             scheme: Scheme::Https,
@@ -202,10 +238,18 @@ impl RequestHandler {
             max_response_bytes: MAX_DNS_MESSAGE,
         };
         let end = deadline(clock, config.timeouts.io)?;
-        serve_one_until(reader, writer, clock, end, options, |request| async move {
-            self.doh_response(&request, &config.path, Version::Http2)
-                .await
-        })
+        serve_sequential_until(
+            reader,
+            writer,
+            clock,
+            end,
+            options,
+            max_responses,
+            |request| async move {
+                self.doh_response(&request, &config.path, Version::Http2)
+                    .await
+            },
+        )
         .await
         .map_err(io_error)
     }

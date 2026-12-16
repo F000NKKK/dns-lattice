@@ -14,7 +14,7 @@ gate.
 | TCP upstream and listener | Native framing and pipelined pool | Loopback fixtures cover replies out of order and reuse after a cancelled query's late reply. Extend admission, cancellation and listener lifecycle checks through the public resolver/server entry points. |
 | DoT upstream and listener | TLS Lattice client/server and bounded sessions | Verify certificate failures, deadlines, pool reuse, concurrent handshakes and separate Ring/AWS-LC profiles. |
 | DoH over HTTP/1.1 upstream and listener | Native GET/POST client and TLS listener via the shared HTTP Lattice HTTP/1.1 codec; one authenticated connection covers GET, POST and HTTP policy errors | Verify admission, deadlines and shutdown on all native platforms; compare malformed HTTP behavior against 1.2. |
-| DoH over HTTP/2 upstream and listener | Native GET/POST client and TLS listener via HTTP Lattice, with required h2 ALPN and one exchange per connection | Add connection reuse and multiplexing. Verify deadlines, bounded bodies, and cancellation on each native platform. |
+| DoH over HTTP/2 upstream and listener | Native GET/POST client and TLS listener via HTTP Lattice, with required h2 ALPN. One-shot client and default listener; opt-in sequential listener bounded by count and a single connection deadline. | Add client reuse and multiplexing. Verify deadlines, bounded bodies, and cancellation on each native platform. |
 | DoH over HTTP/3, upstream and listener | Native QUIC primitives are not a complete transport | Wire the DNS HTTP/3 client and listener to a production QUIC endpoint and verify live interoperability. |
 | DoQ, upstream and listener | `lattice-doq`: one client exchange and one inbound stream at a time per handler call over injected QUIC Lattice; scripted tests cover concurrent streams and deadlines during partial reads and writes | Wire an authenticated native socket endpoint, add client connection pooling and listener admission, and verify live interoperability. |
 | Integrated inbound server | Native UDP and TCP share a handler; stopping UDP drops its pending query without closing TCP. Native DoT and each of DoH/1.1 and DoH/2 can share a resolver: stopping DoT drops only its pending query, while DoH still serves both cached and fresh answers. | Verify mixed secure-listener admission, timeouts, failure isolation and simultaneous shutdown on all platforms. |
@@ -24,8 +24,9 @@ Run the native DoT and DoH/2 loopback suites separately with
 `native-transport,lattice-http2,lattice-tls-aws-lc`. Enabling both providers
 at once is not a substitute: shared fixtures choose Ring when both features
 are present, whereas the AWS-LC-only profile supplies AWS-LC explicitly to
-both Rustls endpoints. The profiles cover connection reuse for DoT, but not
-multiple requests on one DoH/2 connection.
+both Rustls endpoints. The profiles cover client connection reuse for DoT
+and an opt-in listener handling two successive DNS messages on distinct
+HTTP/2 streams over a single authenticated TLS connection.
 
 Upstream DoT verifies the 1.2 distinction between a transport closure
 before authentication and an untrusted certificate. The native sequential

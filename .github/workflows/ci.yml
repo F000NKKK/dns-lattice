@@ -126,6 +126,7 @@ jobs:
           cargo test --color never -p dns-lattice ${{ matrix.feature.cargo_args }} --lib upstream::lattice_tls::tests -- --list 2>&1 | tee "$log"
           grep -Eq '^upstream::lattice_tls::tests::native_dot_listener_reuses_session_and_survives_failed_handshake: test$' "$log"
           grep -Eq '^upstream::lattice_tls::tests::http2::native_doh_http2_listener_serves_both_methods_through_tls: test$' "$log"
+          grep -Eq '^upstream::lattice_tls::tests::http2_sequential::native_doh_http2_sequential_listener_answers_two_requests_on_one_tls_session: test$' "$log"
 
       # `--all-features` alone can hide links to items gated behind a
       # different feature. Keep rustdoc warnings fatal for every supported

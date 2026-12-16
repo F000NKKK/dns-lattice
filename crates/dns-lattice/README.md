@@ -61,6 +61,10 @@ modules; flat root aliases are intentionally not exposed:
   support. Offer HTTP/1.1 rather than h2 on this listener. With `lattice-http2`,
   `serve_transport_doh_http2_until` requires h2 ALPN and accepts one request
   per authenticated connection via the same DNS policy and `NativeDohListenerSettings`.
+  Opt in to `serve_transport_doh_http2_sequential_until` for several replies on one
+  connection. The explicit reply count includes HTTP errors; the listener keeps
+  one absolute I/O deadline per connection after TLS, including idle time. It
+  does not add multiplexing or native client connection reuse.
   `serve_datagrams_until` and `serve_streams_until` poll bounded concurrent
   requests and connections without spawning. The UDP loop decodes directly
   from its reusable receive buffer and retains only parsed messages.
