@@ -64,6 +64,11 @@ pool slot then serves a different query on a fresh TLS connection, without
 replaying the abandoned query. This does not claim that HTTP/2 or HTTP/3
 preserves the same connection after a stream is abandoned.
 
+When concurrent EDNS queries share an uncacheable upstream answer, the
+follower preserves the extended response code but receives its own OPT.
+The no-default-features test checks distinct transaction IDs, one upstream call,
+no shared COOKIE options, and no cache insertion.
+
 The application-supplied DoH transport boundary checks the original query
 deadline for both successful and failed exchanges. A late I/O error is a
 timeout; a timely TLS error keeps its category. The native runtime fixture

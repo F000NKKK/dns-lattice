@@ -774,16 +774,29 @@ impl ResolverInner {
         correlation_id: u64,
         group: &UpstreamGroupId,
     ) -> Result<Message> {
-        let mut answer = match outcome {
+        let answer = match outcome {
             Outcome::Stale(entry) => {
                 return self.serve_stale(query, entry, correlation_id, group);
             }
-            Outcome::Cached(cached) => cache_hit_response(query, cached, self.clock.now()),
+            Outcome::Cached(cached) => {
+                let mut reply = cache_hit_response(query, cached, self.clock.now());
+                align_edns(query, &mut reply);
+                reply
+            }
             Outcome::Raw(answer) => {
                 // Not cacheable, so not rewritten: only the transaction
                 // fields are the follower's own.
                 let mut response = response_for_query(query, answer);
-                response.set_edns(None);
+                let opt = query.edns().ok().flatten().map(|request| {
+                    let mut reply = fresh_reply_edns(&request);
+                    if let Ok(Some(upstream)) = answer.edns() {
+                        // This is part of the response code, not a transaction
+                        // option such as COOKIE or padding from the leader.
+                        reply.set_extended_rcode(upstream.extended_rcode());
+                    }
+                    reply
+                });
+                response.set_edns(opt);
                 response
             }
             Outcome::Failed(error) => {
@@ -794,7 +807,6 @@ impl ResolverInner {
                 return Err(error.clone());
             }
         };
-        align_edns(query, &mut answer);
         self.emit(|| ObserveEvent::Completed {
             correlation_id,
             rcode: answer.header.rcode,
@@ -1326,6 +1338,12 @@ fn query_dnssec_ok(query: &Message) -> bool {
     matches!(query.edns(), Ok(Some(edns)) if edns.dnssec_ok())
 }
 
+fn fresh_reply_edns(request: &Edns) -> Edns {
+    let mut reply = Edns::new(DEFAULT_EDNS_UDP_PAYLOAD_SIZE);
+    reply.set_dnssec_ok(request.dnssec_ok());
+    reply
+}
+
 /// Aligns `answer`'s EDNS(0) OPT record with `query`'s, so an answer never
 /// carries another transaction's OPT and an EDNS client always gets one:
 ///
@@ -1340,9 +1358,7 @@ fn align_edns(query: &Message, answer: &mut Message) {
         Ok(None) => answer.set_edns(None),
         Ok(Some(query_edns)) => {
             if !matches!(answer.edns(), Ok(Some(_))) {
-                let mut edns = Edns::new(DEFAULT_EDNS_UDP_PAYLOAD_SIZE);
-                edns.set_dnssec_ok(query_edns.dnssec_ok());
-                answer.set_edns(Some(edns));
+                answer.set_edns(Some(fresh_reply_edns(&query_edns)));
             }
         }
         Err(_) => {}
@@ -5380,6 +5396,34 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
+        });
+    }
+
+    #[test]
+    fn coalesced_edns_response_keeps_extended_rcode_without_sharing_options() {
+        crate::test_runtime::run(async {
+            let mut answer = query_for_response("example.com");
+            let mut upstream = upstream_edns(false);
+            upstream.set_extended_rcode(1);
+            answer.set_edns(Some(upstream.clone()));
+            let gated = gated_resolver(CacheConfig::new(), Ok(answer), false, 0);
+            let mut leader = edns_query_for("example.com", 4096, false);
+            let mut follower = edns_query_for("example.com", 512, false);
+            leader.header.id = 123;
+            follower.header.id = 456;
+            let replies = resolve_together(&gated, &[leader, follower], 1).await;
+            assert_eq!(gated.calls.load(Ordering::SeqCst), 1);
+            assert_eq!(cache_len(&gated.resolver), 0);
+            let lead = replies[0].as_ref().unwrap();
+            assert_eq!(lead.header.id, 123);
+            assert_eq!(lead.edns().unwrap(), Some(upstream));
+            let follow = replies[1].as_ref().unwrap();
+            assert_eq!(follow.header.id, 456);
+            assert_eq!(follow.header.rcode, lead.header.rcode);
+            let own_opt = follow.edns().unwrap().unwrap();
+            assert_eq!(own_opt.extended_rcode(), 1);
+            assert!(own_opt.options().is_empty());
+            assert_eq!(own_opt.udp_payload_size(), DEFAULT_EDNS_UDP_PAYLOAD_SIZE);
         });
     }
 
