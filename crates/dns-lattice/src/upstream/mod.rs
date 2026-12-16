@@ -225,8 +225,8 @@ pub(crate) enum IdCheck {
 }
 
 /// Checks that `response` answers `query`: the message id matches (unless
-/// `id_check` is [`IdCheck::Ignore`]), the `QR` bit is set, and the
-/// question section matches the query's in count, order, name (compared
+/// `id_check` is [`IdCheck::Ignore`]), the `QR` bit is set, the opcode
+/// matches, and the question section matches the query's in count, order, name (compared
 /// case-insensitively), type, and class.
 ///
 /// Shared by every built-in upstream transport so a response for some other
@@ -250,6 +250,12 @@ pub(crate) fn validate_response(
         return Err(Error::Transport(
             "upstream response does not have the QR (response) bit set".to_string(),
         ));
+    }
+    if response.header.opcode != query.header.opcode {
+        return Err(Error::Transport(format!(
+            "upstream response opcode {:?} does not match query opcode {:?}",
+            response.header.opcode, query.header.opcode
+        )));
     }
     let questions_match = response.questions.len() == query.questions.len()
         && response

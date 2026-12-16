@@ -589,3 +589,25 @@ fn rejects_a_nonzero_response_id_without_waiting_for_the_payload_or_fin() {
     assert_eq!(log.stops, [(0, 2)]);
     assert_eq!(log.closes, [2]);
 }
+
+#[test]
+fn wrong_opcode_in_complete_response_closes_the_shared_connection() {
+    let request = query();
+    let mut reply = request.clone();
+    reply.header.opcode = Opcode::Notify;
+    let (backend, journal) = setup(response(&reply, 0), true);
+    let deadline = backend.clock.now() + backend.config.timeout;
+    let conn = backend
+        .endpoint
+        .connect(backend.config.server, &backend.config.server_name, deadline)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        resolve_lattice_doq_on_connection(&conn, &backend.clock, backend.config.timeout, &request)
+            .now_or_never()
+            .unwrap(),
+        Err(Error::Transport(message)) if message.contains("opcode")
+    ));
+    assert_eq!(journal.lock().unwrap().closes, [2]);
+}

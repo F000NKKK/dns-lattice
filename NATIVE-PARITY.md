@@ -116,9 +116,13 @@ closed sockets after success or validation failure.
 The native TCP demultiplexing fixture pipelines eight requests with the same
 caller ID on one loopback connection. The peer checks that their wire IDs
 are distinct and replies in reverse order; each caller gets its own question
-and original ID. The wrong-question and reflected-query fixtures fail only
+and original ID. The wrong-question, reflected-query and wrong-opcode fixtures fail only
 the affected caller, then complete a follow-up query on the same connection
-without retrying.
+without retrying. The shared upstream validation checks that the response
+opcode copies the request opcode ([RFC 1035 §4.1.1](https://www.rfc-editor.org/rfc/rfc1035.html#section-4.1.1)).
+Native UDP ignores a reply with the wrong opcode and waits for the correct
+one; a scripted shared DoQ exchange rejects a complete zero-ID response with
+the wrong opcode and applies the existing protocol-error close policy.
 
 The native TCP cancellation fixture waits for the real loopback peer to read
 the cancelled query before dropping the caller. The peer sends its late reply
@@ -273,7 +277,7 @@ Initial test mapping (Hickory 0.26.4; partial matches remain open):
 |---|---|
 | `hickory-resolver/src/name_server_pool.rs::test_truncated_udp_then_tcp_no_infinite_retry` | `both_native_lattice_and_hickory_fall_back_to_tcp_on_udp_truncation` covers the positive case; `native_udp_then_truncated_tcp_does_not_retry_the_query` covers the failed fallback over real loopback sockets. |
 | `hickory-resolver/src/name_server_pool.rs::test_truncated_tcp_only_no_infinite_retry` | `native_tcp_rejects_truncation_without_retrying_the_connection` verifies one connection and a transport error for the incomplete answer. |
-| `hickory-net/src/udp/udp_client_stream.rs::test_ignore_invalid_message_truncated_id` and `test_ignore_invalid_message_truncated_header` | `native_udp_accepts_valid_answers_after_short_id_and_header_datagrams` verifies recovery on a real native socket after a one-byte ID or an 11-byte header. `rejects_impossible_udp_candidates_without_calling_the_dns_decoder` separately proves the fast rejection does not replace full question validation. |
+| `hickory-net/src/udp/udp_client_stream.rs::test_ignore_invalid_message_truncated_id` and `test_ignore_invalid_message_truncated_header` | `native_udp_accepts_valid_answers_after_short_and_wrong_opcode_datagrams` verifies recovery on a real native socket after a one-byte ID, an 11-byte header or a complete answer with the wrong opcode. `rejects_impossible_udp_candidates_without_calling_the_dns_decoder` separately proves the fast rejection does not replace full question validation. |
 
 DNSSEC must cover trust anchors and key discovery, validated positive and
 negative results, secure/insecure/bogus classification, and cache integration.

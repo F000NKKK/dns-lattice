@@ -74,10 +74,16 @@ fn native_tcp_reflected_query_fails_only_its_caller() {
     native_reversed_tcp_batch(&[11; 2], Some(RejectedReply::ReflectedQuery));
 }
 
+#[test]
+fn native_tcp_wrong_opcode_fails_only_its_caller() {
+    native_reversed_tcp_batch(&[11; 2], Some(RejectedReply::WrongOpcode));
+}
+
 #[derive(Clone, Copy)]
 enum RejectedReply {
     WrongQuestion,
     ReflectedQuery,
+    WrongOpcode,
 }
 
 fn native_reversed_tcp_batch(ids: &[u16], rejected: Option<RejectedReply>) {
@@ -140,6 +146,9 @@ fn native_reversed_tcp_batch(ids: &[u16], rejected: Option<RejectedReply>) {
                                     Name::from_ascii("unrelated.example").unwrap();
                             }
                             Some(RejectedReply::ReflectedQuery) => response.header.qr = false,
+                            Some(RejectedReply::WrongOpcode) => {
+                                response.header.opcode = Opcode::Notify
+                            }
                             None => {}
                         }
                     }
@@ -382,7 +391,7 @@ fn expired_connect_budget_does_not_open_a_socket() {
 }
 
 #[test]
-fn native_udp_accepts_valid_answers_after_short_id_and_header_datagrams() {
+fn native_udp_accepts_valid_answers_after_short_and_wrong_opcode_datagrams() {
     use transport_lattice::platform::{UdpBind, UdpSocket};
 
     let mut runtime = Runtime::new().unwrap();
@@ -406,19 +415,29 @@ fn native_udp_accepts_valid_answers_after_short_id_and_header_datagrams() {
             )
             .unwrap();
             let server = async {
-                for len in [1, 11] {
+                for len in [Some(1), Some(11), None] {
                     let mut buffer = [0; 512];
                     let packet = udp.recv_from(&mut buffer).await.unwrap();
                     let mut reply = Message::decode(&buffer[..packet.len]).unwrap();
                     reply.header.qr = true;
                     let wire = reply.encode().unwrap();
-                    udp.send_to(&wire[..len], packet.peer).await.unwrap();
+                    if let Some(len) = len {
+                        udp.send_to(&wire[..len], packet.peer).await.unwrap();
+                    } else {
+                        reply.header.opcode = Opcode::Notify;
+                        udp.send_to(&reply.encode().unwrap(), packet.peer)
+                            .await
+                            .unwrap();
+                    }
                     udp.send_to(&wire, packet.peer).await.unwrap();
                 }
             };
             let client = async {
-                for id in [42, 43] {
-                    let request = query(id, "example.com");
+                for id in [42, 43, 44] {
+                    let mut request = query(id, "example.com");
+                    if id == 43 {
+                        request.header.opcode = Opcode::Notify;
+                    }
                     let mut expected = request.clone();
                     expected.header.qr = true;
                     assert_eq!(backend.resolve(&request).await.unwrap(), expected);
