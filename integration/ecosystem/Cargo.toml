@@ -14,18 +14,18 @@ publish = false
 async-lattice = { version = "=0.2.0", features = ["native"] }
 dns-lattice = { path = "../../crates/dns-lattice", default-features = false, features = ["native-transport"] }
 net-lattice = { git = "https://github.com/F000NKKK/net-lattice", rev = "4378c345e65a6175bad3fdc867b31bce174acc9d", features = ["async"] }
-tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "d068c6c2d24a2486255681574c0224cae4c4bfbb", default-features = false }
+tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "874197a84104ccca0f331d2c8885da454dcf8c5b", default-features = false }
 
 [dev-dependencies]
 # Direct adapter access is intentional for the custom-backend composition tests.
 net-lattice-async = { git = "https://github.com/F000NKKK/net-lattice", rev = "4378c345e65a6175bad3fdc867b31bce174acc9d" }
-tunnel-lattice-async = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "d068c6c2d24a2486255681574c0224cae4c4bfbb" }
-tunnel-lattice-platform = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "d068c6c2d24a2486255681574c0224cae4c4bfbb", features = ["async"] }
+tunnel-lattice-async = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "874197a84104ccca0f331d2c8885da454dcf8c5b" }
+tunnel-lattice-platform = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "874197a84104ccca0f331d2c8885da454dcf8c5b", features = ["async"] }
 futures-core = "0.3.34"
 # The packet-composition test uses existing canonical wire views, not new parsers.
 mem-materia = { version = "=0.2.0", default-features = false, features = ["native"] }
 link-lattice-ethernet = { git = "https://github.com/F000NKKK/link-lattice", rev = "4bfa7e7a240cfe6671835eb9159e8822683972b8" }
-ip-lattice = { git = "https://github.com/F000NKKK/ip-lattice", rev = "d849a5f44030981fe79a6efac4752a2584a6914e" }
-ip-lattice-ipv4 = { git = "https://github.com/F000NKKK/ip-lattice", rev = "d849a5f44030981fe79a6efac4752a2584a6914e" }
-ip-lattice-ipv6 = { git = "https://github.com/F000NKKK/ip-lattice", rev = "d849a5f44030981fe79a6efac4752a2584a6914e" }
+ip-lattice = { git = "https://github.com/F000NKKK/ip-lattice", rev = "299e7d397a52697ef1822ffb474552a58e670860" }
+ip-lattice-ipv4 = { git = "https://github.com/F000NKKK/ip-lattice", rev = "299e7d397a52697ef1822ffb474552a58e670860" }
+ip-lattice-ipv6 = { git = "https://github.com/F000NKKK/ip-lattice", rev = "299e7d397a52697ef1822ffb474552a58e670860" }
 transport-lattice-udp = { git = "https://github.com/F000NKKK/transport-lattice", rev = "c10c42a918c3812cd0298cb15cbe053a8631e67b" }
