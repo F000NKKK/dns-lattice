@@ -573,3 +573,19 @@ fn shared_connection_is_closed_only_for_protocol_failure() {
     ));
     assert_eq!(journal.lock().unwrap().closes, [2]);
 }
+
+#[test]
+fn rejects_a_nonzero_response_id_without_waiting_for_the_payload_or_fin() {
+    let request = query();
+    let mut reply = response(&request, 0x1234);
+    reply.truncate(4);
+    let (backend, journal) = setup(reply, false);
+    assert!(matches!(
+        backend.resolve(&request).now_or_never(),
+        Some(Err(Error::Transport(message))) if message == "DoQ message ID is not zero"
+    ));
+    let log = journal.lock().unwrap();
+    assert_eq!(log.response_reads, 3);
+    assert_eq!(log.stops, [(0, 2)]);
+    assert_eq!(log.closes, [2]);
+}

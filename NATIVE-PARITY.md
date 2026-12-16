@@ -19,6 +19,12 @@ gate.
 | DoQ, upstream and listener | `lattice-doq`: one client exchange and one inbound stream at a time per handler call over injected QUIC Lattice; scripted tests cover concurrent streams and deadlines during partial reads and writes | Wire an authenticated native socket endpoint, add client connection pooling and listener admission, and verify live interoperability. |
 | Integrated inbound server | Native UDP and TCP share a handler; stopping UDP drops its pending query without closing TCP. Native DoT and each of DoH/1.1 and DoH/2 can share a resolver: stopping DoT drops only its pending query, while DoH still serves both cached and fresh answers. | Verify mixed secure-listener admission, timeouts, failure isolation and simultaneous shutdown on all platforms. |
 
+Both sides of the DoQ stream reject a nonzero DNS ID once the length
+prefix and ID are available, without waiting for the payload or FIN.
+A valid-looking frame still requires the complete payload and FIN before
+delivery. The scripted tests cover fragmentation across reads and confirm
+that an invalid inbound ID never reaches the resolver.
+
 Run the native DoT and DoH/2 loopback suites separately with
 `native-transport,lattice-http2,lattice-tls-ring` and
 `native-transport,lattice-http2,lattice-tls-aws-lc`. Enabling both providers

@@ -92,9 +92,12 @@ pub(crate) async fn receive_message(
     let mut end = None;
     let mut reads = 0;
     loop {
-        // Once the length is known, reserve enough for the payload and one
-        // byte to distinguish a clean FIN from a second message.
-        let wanted = end.map_or(2, |end: usize| end + 1);
+        // Inspect the length and DNS ID before reserving space for the
+        // payload and one byte to distinguish a clean FIN from extra data.
+        let wanted = match end {
+            Some(end) if frame.len() >= 4 => end + 1,
+            _ => 4,
+        };
         if frame.capacity() < wanted {
             frame.reserve_exact(wanted - frame.len());
         }
@@ -125,6 +128,9 @@ pub(crate) async fn receive_message(
         if end.is_some_and(|end| frame.len() > end) {
             return Err(bad("DoQ stream contains bytes after its DNS message"));
         }
+        if before < 4 && frame.get(2..4).is_some_and(|id| id != [0, 0]) {
+            return Err(bad("DoQ message ID is not zero"));
+        }
         reads += 1;
         if reads == IO_PER_YIELD {
             reads = 0;
@@ -136,9 +142,6 @@ pub(crate) async fn receive_message(
     }
 
     let payload = &frame[2..];
-    if payload[..2] != [0, 0] {
-        return Err(bad("DoQ message ID is not zero"));
-    }
     let message = Message::decode_exact(payload).map_err(|error| {
         (
             PROTOCOL_ERROR,

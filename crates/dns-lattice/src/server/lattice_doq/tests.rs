@@ -555,3 +555,24 @@ fn ready_fragmented_exchange_yields_before_consuming_all_input() {
     }
     panic!("fragmented exchange did not resume");
 }
+
+#[test]
+fn rejects_a_nonzero_request_id_without_waiting_for_the_payload_or_fin() {
+    let (handler, calls) = handler();
+    let mut request = encode_frame_with_id(&query("wrong-id.example"), 0x1234).unwrap();
+    request.truncate(4);
+    let conn = TestConnection::new([(request, false)]);
+    assert!(matches!(
+        handler
+            .serve_lattice_doq_exchange(&conn, &TestClock::new(), BUDGET)
+            .now_or_never(),
+        Some(Err(Error::Transport(message))) if message == "DoQ message ID is not zero"
+    ));
+    let log = conn.journal.lock().unwrap();
+    assert_eq!(log.reads, 4);
+    assert_eq!(log.stop, [(0, 2)]);
+    assert_eq!(log.reset, [(0, 2)]);
+    assert_eq!(log.close, [2]);
+    assert!(log.sent.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
