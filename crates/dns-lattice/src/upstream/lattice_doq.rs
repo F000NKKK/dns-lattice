@@ -201,7 +201,13 @@ async fn exchange(
         return Err((REQUEST_CANCELLED, Error::Timeout));
     }
     frame.clear();
-    let mut answer = match receive_message(active.receive.as_mut().unwrap(), &mut frame).await {
+    let received = receive_message(active.receive.as_mut().unwrap(), &mut frame).await;
+    // An I/O result observed on the deadline is a local cancellation. Do
+    // not apply protocol disposition to the shared connection from it.
+    if clock.now() >= deadline {
+        return Err((REQUEST_CANCELLED, Error::Timeout));
+    }
+    let mut answer = match received {
         Ok(answer) => answer,
         Err((code, error)) => {
             active.code = code;

@@ -242,6 +242,10 @@ If sending the query completes at the deadline, the client stops only its
 response half without reading it. If sending the answer completes at the
 deadline, the server reports a timeout, but cannot retract the locally
 accepted reply. Neither case closes the shared connection.
+An incomplete request or response that ends at the deadline uses the
+stream cancellation code rather than a connection-wide protocol error.
+The next request can use a separate stream of the same connection.
+An incomplete message received within budget remains a protocol error.
 
 ## Hickory conformance
 

@@ -60,6 +60,7 @@ struct Log {
     stop: Vec<(u64, u64)>,
     close: Vec<u64>,
     reads: usize,
+    expire_at_request_eof: Option<(Arc<TestClock>, Instant)>,
 }
 
 type Journal = Arc<Mutex<Log>>;
@@ -121,8 +122,15 @@ impl AsyncRead for ReadHalf {
     async fn read_append(&mut self, dest: &mut Vec<u8>) -> io::Result<usize> {
         self.journal.lock().unwrap().reads += 1;
         let n = (dest.capacity() - dest.len()).min(1).min(self.bytes.len());
-        if n == 0 && !self.fin {
-            return pending().await;
+        if n == 0 {
+            if !self.fin {
+                return pending().await;
+            }
+            if let Some((clock, deadline)) =
+                self.journal.lock().unwrap().expire_at_request_eof.take()
+            {
+                *clock.0.lock().unwrap() = deadline;
+            }
         }
         dest.extend(self.bytes.drain(..n));
         Ok(n)
@@ -374,6 +382,43 @@ fn finishing_at_the_deadline_reports_timeout_but_leaves_the_connection_usable() 
     assert_eq!(decode(&log.sent[1].1).questions, second.questions);
     assert!(log.close.is_empty() && log.reset.is_empty() && log.stop.is_empty());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn incomplete_request_fin_at_deadline_preserves_the_connection() {
+    let (handler, calls) = handler();
+    let mut incomplete = encode_frame_with_id(&query("late.example"), 0).unwrap();
+    incomplete.pop();
+    let next = query("next.example");
+    let conn = TestConnection::new([
+        (incomplete, true),
+        (encode_frame_with_id(&next, 0).unwrap(), true),
+    ]);
+    let clock = Arc::new(TestClock::new());
+    let deadline = clock.now() + BUDGET;
+    conn.journal.lock().unwrap().expire_at_request_eof = Some((Arc::clone(&clock), deadline));
+    let exchange = || {
+        handler
+            .serve_lattice_doq_exchange(&conn, clock.as_ref(), BUDGET)
+            .now_or_never()
+            .unwrap()
+    };
+    assert_eq!(exchange(), Err(Error::Timeout));
+    {
+        let log = conn.journal.lock().unwrap();
+        assert!(log.close.is_empty());
+        assert_eq!(log.reset, [(0, 3)]);
+        assert_eq!(log.stop, [(0, 3)]);
+        assert!(log.sent.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+    assert_eq!(exchange(), Ok(true));
+    let log = conn.journal.lock().unwrap();
+    assert!(log.close.is_empty());
+    assert_eq!(log.sent.len(), 1);
+    assert_eq!(log.sent[0].0, 4);
+    assert_eq!(decode(&log.sent[0].1).questions, next.questions);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]

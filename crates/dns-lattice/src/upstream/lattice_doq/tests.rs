@@ -44,6 +44,7 @@ struct Observations {
     closes: Vec<u64>,
     response_reads: usize,
     expire_at_finish: Option<(Arc<Mutex<Instant>>, Instant)>,
+    expire_at_response_eof: Option<(Arc<Mutex<Instant>>, Instant)>,
 }
 
 type Journal = Arc<Mutex<Observations>>;
@@ -168,8 +169,15 @@ impl AsyncRead for Receiver {
         let n = (self.reply.len() - self.at)
             .min(chunk)
             .min(into.capacity() - into.len());
-        if n == 0 && !self.fin {
-            return pending().await;
+        if n == 0 {
+            if !self.fin {
+                return pending().await;
+            }
+            if let Some((clock, deadline)) =
+                self.journal.lock().unwrap().expire_at_response_eof.take()
+            {
+                *clock.lock().unwrap() = deadline;
+            }
         }
         into.extend_from_slice(&self.reply[self.at..self.at + n]);
         self.at += n;
@@ -497,6 +505,50 @@ fn shared_connection_keeps_second_stream_alive_when_first_times_out() {
     assert_eq!(log.stops, [(0, 3)]);
     assert!(log.resets.is_empty());
     assert!(log.closes.is_empty());
+}
+
+#[test]
+fn response_eof_at_deadline_cancels_only_its_stream() {
+    let first = query();
+    let mut second = query();
+    second.header.id = 730;
+    let mut incomplete = response(&first, 0);
+    incomplete.pop();
+    let (backend, journal) = setup(incomplete, true);
+    let deadline = backend.clock.now() + backend.config.timeout;
+    journal.lock().unwrap().expire_at_response_eof = Some((Arc::clone(&backend.clock.0), deadline));
+    let conn = backend
+        .endpoint
+        .connect(backend.config.server, &backend.config.server_name, deadline)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    let resolve = |request| {
+        resolve_lattice_doq_on_connection(&conn, &backend.clock, backend.config.timeout, request)
+            .now_or_never()
+            .unwrap()
+    };
+    assert_eq!(resolve(&first), Err(Error::Timeout));
+    {
+        let log = journal.lock().unwrap();
+        assert!(log.closes.is_empty());
+        assert_eq!(log.stops, [(0, 3)]);
+    }
+
+    *conn.receiver.lock().unwrap() = Some(Receiver {
+        id: StreamId::new(4).unwrap(),
+        journal: Arc::clone(&journal),
+        reply: response(&second, 0),
+        at: 0,
+        fin: true,
+    });
+    let answer = resolve(&second).unwrap();
+    assert_eq!(answer.header.id, 730);
+    assert_eq!(answer.questions, second.questions);
+    let log = journal.lock().unwrap();
+    assert_eq!(log.connects, 1);
+    assert_eq!(log.finishes, [0, 4]);
+    assert!(log.closes.is_empty() && log.resets.is_empty());
 }
 
 #[test]
