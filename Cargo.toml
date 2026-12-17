@@ -15,12 +15,12 @@ keywords = ["cross-platform","rust","networking","dns","systems"]
 
 [workspace.dependencies]
 # Canonical published runtime shared across the Lattice stack.
-async-lattice = { version = "=0.2.0" }
-mem-materia = { version = "=0.2.0", default-features = false }
-transport-lattice = { git = "https://github.com/F000NKKK/transport-lattice", rev = "c10c42a918c3812cd0298cb15cbe053a8631e67b", version = "0.1.0", default-features = false }
-tls-lattice = { git = "https://github.com/F000NKKK/tls-lattice", rev = "6889518ad795277369b09ac62837d1efef535a79", version = "0.1.0", default-features = false }
-quic-lattice = { git = "https://github.com/F000NKKK/quic-lattice", rev = "c0c3328aa5e39420097c9773e020613a2159eb86", version = "0.1.0", default-features = false }
-http-lattice = { git = "https://github.com/F000NKKK/http-lattice", rev = "402bb55a9efd88e50f6ace8b16b58e68f051dc2f", version = "0.1.0", default-features = false }
+async-lattice = { version = "=0.3.0" }
+mem-materia = { version = "=0.3.0", default-features = false }
+transport-lattice = { git = "https://github.com/F000NKKK/transport-lattice", rev = "9f7dd27d88ce9759a41b404e948e40af5ee4ac53", version = "0.1.0", default-features = false }
+tls-lattice = { git = "https://github.com/F000NKKK/tls-lattice", rev = "e5b8196f16c2064d12b3f577800adb479bb69e09", version = "0.1.0", default-features = false }
+quic-lattice = { git = "https://github.com/F000NKKK/quic-lattice", rev = "f61531c52aec556bd45fc9009faade620ba0c5d2", version = "0.1.0", default-features = false }
+http-lattice = { git = "https://github.com/F000NKKK/http-lattice", rev = "ec1096e8a5209c9c80ecf4cfcebe803aeb9e152d", version = "0.1.0", default-features = false }
 dns-lattice-async = { path = "crates/dns-lattice-async", version = "1.2.0" }
 dns-lattice-core = { path = "crates/dns-lattice-core", version = "1.2.0" }
 
