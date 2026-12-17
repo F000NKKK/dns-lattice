@@ -26,6 +26,8 @@ impl RequestHandler {
     /// ended, `Ok(true)` after a reply. Success and cancellation do not close
     /// the connection, so another stream may reuse it. Protocol violations
     /// close the connection with `DOQ_PROTOCOL_ERROR`.
+    /// Dropping an in-flight call cancels its pending DNS resolution and
+    /// releases the stream halves it still owns, not the shared connection.
     ///
     /// The caller controls connection admission, concurrent calls, and
     /// transport-level enforcement against unidirectional streams. No socket,

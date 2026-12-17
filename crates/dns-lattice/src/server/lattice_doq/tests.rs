@@ -523,6 +523,90 @@ fn incomplete_exchange_can_time_out_without_blocking_a_second_stream() {
 }
 
 #[test]
+fn dropping_a_server_exchange_cancels_only_its_pending_resolution() {
+    struct PendingResolution {
+        calls: Counter,
+        dropped: Arc<AtomicUsize>,
+        blocked_name: Name,
+    }
+
+    struct ResolutionDrop<'a>(&'a AtomicUsize);
+
+    impl Drop for ResolutionDrop<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait]
+    impl UpstreamBackend for PendingResolution {
+        async fn resolve(&self, query: &Message) -> Result<Message> {
+            if query.questions[0].name == self.blocked_name {
+                self.calls.0.fetch_add(1, Ordering::SeqCst);
+                let _guard = ResolutionDrop(&self.dropped);
+                pending().await
+            } else {
+                self.calls.resolve(query).await
+            }
+        }
+    }
+
+    let first = query("pending.example");
+    let second = query("concurrent.example");
+    let third = query("next.example");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let group = UpstreamGroupId::new("cancelled-server-exchange");
+    let resolver = Resolver::builder(
+        SplitDnsPolicy::builder()
+            .default_group(group.clone())
+            .build(),
+    )
+    .backend(
+        group,
+        PendingResolution {
+            calls: Counter(Arc::clone(&calls)),
+            dropped: Arc::clone(&dropped),
+            blocked_name: first.questions[0].name.clone(),
+        },
+    )
+    .build();
+
+    let handler = RequestHandler::new(Arc::new(resolver));
+    let conn = TestConnection::new(
+        [&first, &second, &third].map(|message| (encode_frame_with_id(message, 0).unwrap(), true)),
+    );
+    let clock = TestClock::new();
+    let mut stalled = Box::pin(handler.serve_lattice_doq_exchange(&conn, &clock, BUDGET));
+    assert!(
+        stalled
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(serve(&handler, &conn), Ok(true));
+    assert_eq!(dropped.load(Ordering::SeqCst), 0);
+
+    drop(stalled);
+    assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    assert_eq!(serve(&handler, &conn), Ok(true));
+    assert_eq!(serve(&handler, &conn), Ok(false));
+
+    let log = conn.journal.lock().unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        log.sent
+            .iter()
+            .map(|(id, reply)| (*id, decode(reply).questions))
+            .collect::<Vec<_>>(),
+        [(4, second.questions), (8, third.questions)],
+    );
+    assert_eq!(log.reset, [(0, REQUEST_CANCELLED.get())]);
+    assert!(log.stop.is_empty() && log.close.is_empty());
+}
+
+#[test]
 fn ready_short_read_at_deadline_stops_before_reading_more() {
     let (handler, calls) = handler();
     let request = query("request.example");

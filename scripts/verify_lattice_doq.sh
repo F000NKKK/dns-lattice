@@ -67,6 +67,7 @@ if [[ "$graph_only" == false ]]; then
     discovered=$(cargo test --color never "${args[@]}" --lib lattice_doq -- --list)
     grep -Fxq 'upstream::lattice_doq::tests::short_ready_writes_yield_and_keep_the_original_frame_order: test' <<<"$discovered"
     grep -Fxq 'server::lattice_doq::tests::timing_out_a_partially_written_reply_does_not_close_the_connection: test' <<<"$discovered"
+    grep -Fxq 'server::lattice_doq::tests::dropping_a_server_exchange_cancels_only_its_pending_resolution: test' <<<"$discovered"
     grep -Fxq 'upstream::lattice_doq::tests::resolver_falls_back_after_a_doq_stream_timeout_and_reuses_primary: test' <<<"$discovered"
     grep -Fxq 'upstream::lattice_doq::tests::cancelling_a_doq_leader_promotes_its_follower_on_the_same_connection: test' <<<"$discovered"
     if [[ -n "$provider" ]]; then

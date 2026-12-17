@@ -31,6 +31,12 @@ connection. Only the abandoned receive half is stopped; no timer is advanced
 and the waiting caller gets its own DNS ID. This is a scripted provider test,
 not a native QUIC interoperability test.
 
+On the server side, `dropping_a_server_exchange_cancels_only_its_pending_resolution`
+drops an accepted exchange while its upstream lookup is pending. The lookup
+is dropped once and only its unsent reply half is reset. A second accepted
+stream is answered before cancellation and a third is answered afterward on
+the same scripted connection. This does not cover listener-level shutdown.
+
 Run the native DoT and DoH/2 loopback suites separately with
 `native-transport,lattice-http2,lattice-tls-ring` and
 `native-transport,lattice-http2,lattice-tls-aws-lc`. Enabling both providers
