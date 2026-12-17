@@ -92,6 +92,12 @@ pub(crate) async fn receive_message(
     let mut end = None;
     let mut reads = 0;
     loop {
+        // Count attempts, including interruption, so a ready provider that
+        // keeps interrupting cannot monopolize the deadline's poll.
+        if reads == IO_PER_YIELD {
+            reads = 0;
+            yield_to_runtime().await;
+        }
         // Inspect the length and DNS ID before reserving space for the
         // payload and one byte to distinguish a clean FIN from extra data.
         let wanted = match end {
@@ -103,15 +109,25 @@ pub(crate) async fn receive_message(
         }
         let before = frame.len();
         let spare = frame.capacity() - before;
-        let n = stream
-            .read_append(frame)
-            .await
-            .map_err(|e| (REQUEST_CANCELLED, io_error(e)))?;
-        if n > spare || before.checked_add(n) != Some(frame.len()) {
-            return Err((
+        let contract = || {
+            (
                 INTERNAL_ERROR,
                 Error::Transport("DoQ endpoint violated read contract".into()),
-            ));
+            )
+        };
+        reads += 1;
+        let n = match stream.read_append(frame).await {
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                if frame.len() != before {
+                    return Err(contract());
+                }
+                continue;
+            }
+            Err(error) => return Err((REQUEST_CANCELLED, io_error(error))),
+        };
+        if n > spare || before.checked_add(n) != Some(frame.len()) {
+            return Err(contract());
         }
         if n == 0 {
             break;
@@ -130,11 +146,6 @@ pub(crate) async fn receive_message(
         }
         if before < 4 && frame.get(2..4).is_some_and(|id| id != [0, 0]) {
             return Err(bad("DoQ message ID is not zero"));
-        }
-        reads += 1;
-        if reads == IO_PER_YIELD {
-            reads = 0;
-            yield_to_runtime().await;
         }
     }
     if end != Some(frame.len()) {

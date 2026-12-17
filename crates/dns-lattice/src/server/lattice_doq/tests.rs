@@ -60,6 +60,7 @@ struct Log {
     stop: Vec<(u64, u64)>,
     close: Vec<u64>,
     reads: usize,
+    interrupt_at_read: VecDeque<usize>,
     expire_at_request_eof: Option<(Arc<TestClock>, Instant)>,
 }
 
@@ -120,7 +121,14 @@ impl SendStream for WriteHalf {
 
 impl AsyncRead for ReadHalf {
     async fn read_append(&mut self, dest: &mut Vec<u8>) -> io::Result<usize> {
-        self.journal.lock().unwrap().reads += 1;
+        {
+            let mut log = self.journal.lock().unwrap();
+            log.reads += 1;
+            if log.interrupt_at_read.front() == Some(&log.reads) {
+                log.interrupt_at_read.pop_front();
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+        }
         let n = (dest.capacity() - dest.len()).min(1).min(self.bytes.len());
         if n == 0 {
             if !self.fin {
@@ -328,6 +336,47 @@ fn two_fragmented_exchanges_reuse_connection_and_close_neither_stream_early() {
         assert_eq!(reply.questions, request.questions);
     }
     assert!(log.close.is_empty() && log.reset.is_empty() && log.stop.is_empty());
+}
+
+#[test]
+fn interrupted_reads_keep_the_partial_query_and_fin() {
+    let (handler, calls) = handler();
+    let request = query("interrupted.example");
+    let frame = encode_frame_with_id(&request, 0).unwrap();
+    let reads = frame.len() + 1;
+    let conn = TestConnection::new([(frame, true)]);
+    conn.journal.lock().unwrap().interrupt_at_read = [2, 8, reads + 2].into();
+    assert_eq!(serve(&handler, &conn), Ok(true));
+    let log = conn.journal.lock().unwrap();
+    assert_eq!(log.reads, reads + 3);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(decode(&log.sent[0].1).questions, request.questions);
+    assert!(log.close.is_empty() && log.reset.is_empty() && log.stop.is_empty());
+}
+
+#[test]
+fn continually_interrupted_reads_yield_and_leave_the_connection_open_at_timeout() {
+    let (handler, calls) = handler();
+    let frame = encode_frame_with_id(&query("interrupted.example"), 0).unwrap();
+    let conn = TestConnection::new([(frame, true)]);
+    conn.journal.lock().unwrap().interrupt_at_read = (1..=128).collect();
+    let clock = TestClock::new();
+    let end = clock.now() + BUDGET;
+    let mut exchange = std::pin::pin!(handler.serve_lattice_doq_exchange(&conn, &clock, BUDGET));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(exchange.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(conn.journal.lock().unwrap().reads, 64);
+    *clock.0.lock().unwrap() = end;
+    assert_eq!(
+        exchange.as_mut().poll(&mut cx),
+        Poll::Ready(Err(Error::Timeout))
+    );
+    let log = conn.journal.lock().unwrap();
+    assert_eq!(log.reads, 64);
+    assert_eq!(log.stop, [(0, 3)]);
+    assert_eq!(log.reset, [(0, 3)]);
+    assert!(log.close.is_empty() && log.sent.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]
