@@ -1,8 +1,11 @@
 //! Shared DoQ message framing, transport errors and EDNS policy.
 
-use std::{future::poll_fn, io, task::Poll};
+use std::{future::poll_fn, io, task::Poll, time::Instant};
 
-use async_lattice::io::{AsyncWrite, write_all};
+use async_lattice::{
+    io::{AsyncWrite, write_all},
+    runtime::timer::Clock,
+};
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::{Message, RecordType};
 use quic_lattice::{
@@ -32,29 +35,52 @@ async fn yield_to_runtime() {
 }
 
 /// Keep Async Lattice's short-write and interruption handling, but yield
-/// between batches of writes so the caller's deadline can run between them.
-pub(crate) async fn send_frame(stream: &mut impl SendStream, frame: &[u8]) -> io::Result<()> {
-    struct CooperativeWriter<'a, W> {
+/// between batches and don't start a short write after the deadline, even
+/// when the previous provider call returned ready in this same poll.
+pub(crate) async fn send_frame(
+    stream: &mut impl SendStream,
+    frame: &[u8],
+    clock: &impl Clock,
+    deadline: Instant,
+) -> io::Result<()> {
+    struct CooperativeWriter<'a, W, C> {
         stream: &'a mut W,
+        clock: &'a C,
+        deadline: Instant,
         writes: usize,
     }
 
-    impl<W: AsyncWrite> AsyncWrite for CooperativeWriter<'_, W> {
+    impl<W: AsyncWrite, C: Clock> AsyncWrite for CooperativeWriter<'_, W, C> {
         async fn write(&mut self, data: &[u8]) -> io::Result<usize> {
             if self.writes == IO_PER_YIELD {
                 self.writes = 0;
                 yield_to_runtime().await;
+            }
+            if self.clock.now() >= self.deadline {
+                return Err(io::ErrorKind::TimedOut.into());
             }
             self.writes += 1;
             self.stream.write(data).await
         }
 
         async fn flush(&mut self) -> io::Result<()> {
+            if self.clock.now() >= self.deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
             self.stream.flush().await
         }
     }
 
-    write_all(&mut CooperativeWriter { stream, writes: 0 }, frame).await
+    write_all(
+        &mut CooperativeWriter {
+            stream,
+            clock,
+            deadline,
+            writes: 0,
+        },
+        frame,
+    )
+    .await
 }
 
 pub(crate) const TCP_KEEPALIVE: u16 = 11;

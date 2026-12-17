@@ -213,7 +213,7 @@ async fn exchange(
     if clock.now() >= deadline {
         return Err((REQUEST_CANCELLED, Error::Timeout));
     }
-    send_frame(active.send.as_mut().unwrap(), &frame)
+    send_frame(active.send.as_mut().unwrap(), &frame, clock, deadline)
         .await
         .map_err(local_io)?;
     if clock.now() >= deadline {

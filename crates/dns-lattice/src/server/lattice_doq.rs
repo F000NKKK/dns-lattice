@@ -110,7 +110,7 @@ impl RequestHandler {
             if clock.now() >= deadline {
                 return Err(Error::Timeout);
             }
-            send_frame(active.send.as_mut().unwrap(), &frame)
+            send_frame(active.send.as_mut().unwrap(), &frame, clock, deadline)
                 .await
                 .map_err(io_error)?;
             if clock.now() >= deadline {

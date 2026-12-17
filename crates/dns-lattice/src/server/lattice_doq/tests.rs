@@ -60,7 +60,9 @@ struct Log {
     stop: Vec<(u64, u64)>,
     close: Vec<u64>,
     reads: usize,
+    writes: usize,
     interrupt_at_read: VecDeque<usize>,
+    expire_at_next_write: Option<(Arc<TestClock>, Instant)>,
     expire_at_request_eof: Option<(Arc<TestClock>, Instant)>,
 }
 
@@ -82,6 +84,11 @@ struct ReadHalf {
 
 impl AsyncWrite for WriteHalf {
     async fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let mut log = self.journal.lock().unwrap();
+        log.writes += 1;
+        if let Some((clock, deadline)) = log.expire_at_next_write.take() {
+            *clock.0.lock().unwrap() = deadline;
+        }
         let n = 3.min(data.len());
         self.bytes.extend_from_slice(&data[..n]);
         Ok(n)
@@ -509,6 +516,40 @@ fn incomplete_exchange_can_time_out_without_blocking_a_second_stream() {
     assert_eq!(log.reset, [(0, 3)]);
     assert_eq!(log.stop, [(0, 3)]);
     assert!(log.close.is_empty());
+}
+
+#[test]
+fn ready_short_write_at_deadline_stops_before_writing_more() {
+    let (handler, calls) = handler();
+    let request = query("query.example");
+    let next = query("next.example");
+    let conn = TestConnection::new([
+        (encode_frame_with_id(&request, 0).unwrap(), true),
+        (encode_frame_with_id(&next, 0).unwrap(), true),
+    ]);
+    let clock = Arc::new(TestClock::new());
+    conn.journal.lock().unwrap().expire_at_next_write =
+        Some((Arc::clone(&clock), clock.now() + BUDGET));
+
+    assert_eq!(
+        handler
+            .serve_lattice_doq_exchange(&conn, clock.as_ref(), BUDGET)
+            .now_or_never(),
+        Some(Err(Error::Timeout)),
+    );
+    {
+        let log = conn.journal.lock().unwrap();
+        assert_eq!(log.writes, 1, "no I/O call may start after the deadline");
+        assert_eq!(log.reset, [(0, REQUEST_CANCELLED.get())]);
+        assert!(log.sent.is_empty() && log.stop.is_empty() && log.close.is_empty());
+    }
+
+    assert_eq!(serve(&handler, &conn), Ok(true));
+    let log = conn.journal.lock().unwrap();
+    assert_eq!(log.sent.len(), 1);
+    assert_eq!(log.sent[0].0, 4);
+    assert_eq!(decode(&log.sent[0].1).questions, next.questions);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 #[test]
