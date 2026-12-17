@@ -24,6 +24,12 @@ prefix and ID are available, without waiting for the payload or FIN.
 A valid-looking frame still requires the complete payload and FIN before
 delivery. The scripted tests cover fragmentation across reads and confirm
 that an invalid inbound ID never reaches the resolver.
+When the application cancels the caller leading a deduplicated query,
+`cancelling_a_doq_leader_promotes_its_follower_on_the_same_connection`
+checks that the waiting caller is woken and uses a new stream on the same
+connection. Only the abandoned receive half is stopped; no timer is advanced
+and the waiting caller gets its own DNS ID. This is a scripted provider test,
+not a native QUIC interoperability test.
 
 Run the native DoT and DoH/2 loopback suites separately with
 `native-transport,lattice-http2,lattice-tls-ring` and

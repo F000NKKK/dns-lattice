@@ -593,6 +593,94 @@ fn resolver_falls_back_after_a_doq_stream_timeout_and_reuses_primary() {
 }
 
 #[test]
+fn cancelling_a_doq_leader_promotes_its_follower_on_the_same_connection() {
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        task::Wake,
+    };
+
+    use crate::engine::Resolver;
+    use dns_lattice_model::{SplitDnsPolicy, UpstreamGroupId};
+
+    #[derive(Default)]
+    struct FollowerWake(AtomicBool);
+
+    impl Wake for FollowerWake {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+
+    let first = query();
+    let mut second = first.clone();
+    second.header.id = first.header.id.wrapping_add(1);
+    let (fresh, journal) = setup(response(&first, 0), false);
+    let conn = fresh
+        .endpoint
+        .connect(
+            fresh.config.server,
+            &fresh.config.server_name,
+            fresh.clock.now(),
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    let next = Arc::clone(&conn.receiver);
+    let group = UpstreamGroupId::new("coalesced-doq");
+    let resolver = Resolver::builder(
+        SplitDnsPolicy::builder()
+            .default_group(group.clone())
+            .build(),
+    )
+    .backend(
+        group,
+        LatticeDoqOnConnection::new(conn, fresh.clock, fresh.config.timeout),
+    )
+    .build();
+
+    let awakened = Arc::new(FollowerWake::default());
+    let waker = Waker::from(Arc::clone(&awakened));
+    let mut follower_cx = Context::from_waker(&waker);
+    let mut leader = Box::pin(resolver.resolve(&first));
+    let mut follower = Box::pin(resolver.resolve(&second));
+    assert!(
+        leader
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    assert!(follower.as_mut().poll(&mut follower_cx).is_pending());
+    assert_eq!(resolver.cache_stats().coalesced(), 1);
+    assert_eq!(journal.lock().unwrap().finishes, [0]);
+
+    awakened.0.store(false, Ordering::Relaxed);
+    drop(leader);
+    assert!(awakened.0.load(Ordering::Relaxed));
+    assert_eq!(
+        journal.lock().unwrap().stops,
+        [(0, REQUEST_CANCELLED.get())]
+    );
+    *next.lock().unwrap() = Some(Receiver {
+        id: StreamId::new(4).unwrap(),
+        journal: Arc::clone(&journal),
+        reply: response(&second, 0),
+        at: 0,
+        fin: true,
+    });
+    let Poll::Ready(Ok(answer)) = follower.as_mut().poll(&mut follower_cx) else {
+        panic!("cancelled leader did not hand off to the waiting caller");
+    };
+    assert_eq!(answer.header.id, second.header.id);
+    assert_eq!(answer.questions, second.questions);
+
+    let log = journal.lock().unwrap();
+    assert_eq!(log.connects, 1);
+    assert_eq!(log.finishes, [0, 4]);
+    assert_eq!(log.stops, [(0, REQUEST_CANCELLED.get())]);
+    assert!(log.resets.is_empty() && log.closes.is_empty());
+}
+
+#[test]
 fn shared_connection_keeps_second_stream_alive_when_first_times_out() {
     let first = query();
     let mut second = query();
