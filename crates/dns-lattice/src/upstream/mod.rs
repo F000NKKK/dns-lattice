@@ -115,7 +115,9 @@ mod http_transport;
 #[cfg(feature = "lattice-doq")]
 mod lattice_doq;
 #[cfg(feature = "lattice-doq")]
-pub use lattice_doq::{LatticeDoqBackend, LatticeDoqConfig, resolve_lattice_doq_on_connection};
+pub use lattice_doq::{
+    LatticeDoqBackend, LatticeDoqConfig, LatticeDoqOnConnection, resolve_lattice_doq_on_connection,
+};
 
 #[cfg(feature = "lattice-http")]
 mod lattice_http;

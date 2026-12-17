@@ -57,7 +57,7 @@ struct Endpoint {
 
 struct Conn {
     journal: Journal,
-    receiver: Mutex<Option<Receiver>>,
+    receiver: Arc<Mutex<Option<Receiver>>>,
 }
 
 struct Sender(Journal, StreamId);
@@ -84,13 +84,13 @@ impl ClientEndpoint for Endpoint {
         self.journal.lock().unwrap().connects += 1;
         Ok(Conn {
             journal: Arc::clone(&self.journal),
-            receiver: Mutex::new(Some(Receiver {
+            receiver: Arc::new(Mutex::new(Some(Receiver {
                 id: StreamId::new(0).unwrap(),
                 journal: Arc::clone(&self.journal),
                 reply: self.reply.clone(),
                 at: 0,
                 fin: self.fin,
-            })),
+            }))),
         })
     }
 }
@@ -452,6 +452,68 @@ fn rejects_tcp_keepalive_in_both_directions_without_rejecting_other_edns_options
         Err(Error::Transport(_))
     ));
     assert_eq!(journal.lock().unwrap().closes, [2]);
+}
+
+#[test]
+fn resolver_routes_parallel_queries_through_the_same_doq_connection() {
+    use crate::engine::Resolver;
+    use dns_lattice_model::{SplitDnsPolicy, UpstreamGroupId};
+
+    let first = query();
+    let mut second = query();
+    second.header.id = 730;
+    second.questions[0].name = Name::from_ascii("routed.example").unwrap();
+    let (fresh, journal) = setup(response(&first, 0), false);
+    let conn = fresh
+        .endpoint
+        .connect(
+            fresh.config.server,
+            &fresh.config.server_name,
+            fresh.clock.now(),
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    let next = Arc::clone(&conn.receiver);
+    let time = Arc::clone(&fresh.clock.0);
+    let budget = fresh.config.timeout;
+    let group = UpstreamGroupId::new("primary-doq");
+    let resolver = Resolver::builder(
+        SplitDnsPolicy::builder()
+            .default_group(group.clone())
+            .build(),
+    )
+    .backend(
+        group,
+        LatticeDoqOnConnection::new(conn, fresh.clock, budget),
+    )
+    .build();
+    let mut stalled = std::pin::pin!(resolver.resolve(&first));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(stalled.as_mut().poll(&mut cx).is_pending());
+
+    *next.lock().unwrap() = Some(Receiver {
+        id: StreamId::new(4).unwrap(),
+        journal: Arc::clone(&journal),
+        reply: response(&second, 0),
+        at: 0,
+        fin: true,
+    });
+    let second_answer = resolver.resolve(&second).now_or_never().unwrap().unwrap();
+    assert_eq!(second_answer.header.id, 730);
+    assert_eq!(second_answer.questions, second.questions);
+    *time.lock().unwrap() += budget;
+    assert_eq!(
+        stalled.as_mut().poll(&mut cx),
+        Poll::Ready(Err(Error::Timeout))
+    );
+
+    let log = journal.lock().unwrap();
+    assert_eq!(log.connects, 1);
+    assert_eq!(log.finishes, [0, 4]);
+    assert_eq!(log.stops, [(0, 3)]);
+    assert!(log.resets.is_empty());
+    assert!(log.closes.is_empty());
 }
 
 #[test]

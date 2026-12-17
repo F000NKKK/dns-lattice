@@ -54,6 +54,37 @@ impl<E: ClientEndpoint, C: Clock> LatticeDoqBackend<E, C> {
     }
 }
 
+/// Resolver backend that opens one DoQ stream per query on a supplied connection.
+///
+/// Supply a client-side TLS 1.3 connection authenticated for the upstream
+/// with ALPN `doq`, without early data. The provider owns transport progress;
+/// this adapter does not connect, pool, retry, or spawn a task. Independent
+/// requests use separate streams and a timeout does not close the connection.
+/// After a connection failure, the application must replace its backend.
+pub struct LatticeDoqOnConnection<Q, C> {
+    connection: Q,
+    clock: C,
+    timeout: Duration,
+}
+
+impl<Q: Connection, C: Clock> LatticeDoqOnConnection<Q, C> {
+    /// Binds an authenticated connection and a fresh absolute timeout per query.
+    pub fn new(connection: Q, clock: C, timeout: Duration) -> Self {
+        Self {
+            connection,
+            clock,
+            timeout,
+        }
+    }
+}
+
+#[async_trait]
+impl<Q: Connection, C: Clock> UpstreamBackend for LatticeDoqOnConnection<Q, C> {
+    async fn resolve(&self, query: &Message) -> Result<Message> {
+        resolve_lattice_doq_on_connection(&self.connection, &self.clock, self.timeout, query).await
+    }
+}
+
 struct Closing<C: Connection> {
     connection: C,
     code: ApplicationErrorCode,
