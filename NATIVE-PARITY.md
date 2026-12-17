@@ -253,6 +253,13 @@ tests are discovered, and runs the scripted DoQ suite. Pass
 `--graph-only <target>` to inspect another platform without running tests.
 This does not validate interoperability over a production QUIC endpoint.
 
+Run the same script with `--native ring` or `--native aws-lc` to
+check DoQ together with native transport, DoH/2, and the DNSSEC validation
+feature. Each profile checks the normal/build graph and runs all DNS facade
+targets. In the AWS-LC profile, Ring remains a DNSSEC signature dependency;
+that does not select Ring as the TLS provider. The DoQ provider in these
+tests is still scripted, and the DNSSEC feature is not full resolver validation.
+
 The scripted finalization tests also cover the exact deadline boundary.
 If sending the query completes at the deadline, the client stops only its
 response half without reading it. If sending the answer completes at the
