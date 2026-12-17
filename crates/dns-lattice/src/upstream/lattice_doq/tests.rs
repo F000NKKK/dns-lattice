@@ -517,6 +517,82 @@ fn resolver_routes_parallel_queries_through_the_same_doq_connection() {
 }
 
 #[test]
+fn resolver_falls_back_after_a_doq_stream_timeout_and_reuses_primary() {
+    use crate::{
+        engine::Resolver,
+        upstream::{NameServerBalancer, NameServerPool},
+    };
+    use dns_lattice_model::{SplitDnsPolicy, UpstreamGroupId};
+
+    struct StartWithPrimary;
+    impl NameServerBalancer for StartWithPrimary {
+        fn select(&self, _: usize) -> usize {
+            0
+        }
+    }
+
+    let first = query();
+    let mut second = query();
+    second.header.id = 730;
+    second.questions[0].name = Name::from_ascii("next.example").unwrap();
+    let (fresh, primary_log) = setup(response(&first, 0), false);
+    let time = Arc::clone(&fresh.clock.0);
+    let budget = fresh.config.timeout;
+    let conn = fresh
+        .endpoint
+        .connect(
+            fresh.config.server,
+            &fresh.config.server_name,
+            fresh.clock.now(),
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    let next = Arc::clone(&conn.receiver);
+    let (secondary, secondary_log) = setup(response(&first, 0), true);
+    let pool = NameServerPool::new(LatticeDoqOnConnection::new(conn, fresh.clock, budget))
+        .with_backend(secondary)
+        .with_balancer(StartWithPrimary);
+    let group = UpstreamGroupId::new("failover-doq");
+    let resolver = Resolver::builder(
+        SplitDnsPolicy::builder()
+            .default_group(group.clone())
+            .build(),
+    )
+    .backend(group, pool)
+    .build();
+
+    let mut stalled = std::pin::pin!(resolver.resolve(&first));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(stalled.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(secondary_log.lock().unwrap().connects, 0);
+    *time.lock().unwrap() += budget;
+    let Poll::Ready(Ok(answer)) = stalled.as_mut().poll(&mut cx) else {
+        panic!("resolver did not get the answer from the secondary");
+    };
+    assert_eq!(answer.header.id, first.header.id);
+    assert_eq!(answer.questions, first.questions);
+    assert_eq!(secondary_log.lock().unwrap().connects, 1);
+
+    *next.lock().unwrap() = Some(Receiver {
+        id: StreamId::new(4).unwrap(),
+        journal: Arc::clone(&primary_log),
+        reply: response(&second, 0),
+        at: 0,
+        fin: true,
+    });
+    let answer = resolver.resolve(&second).now_or_never().unwrap().unwrap();
+    assert_eq!(answer.header.id, second.header.id);
+    assert_eq!(answer.questions, second.questions);
+    assert_eq!(secondary_log.lock().unwrap().connects, 1);
+    let log = primary_log.lock().unwrap();
+    assert_eq!(log.connects, 1);
+    assert_eq!(log.finishes, [0, 4]);
+    assert_eq!(log.stops, [(0, REQUEST_CANCELLED.get())]);
+    assert!(log.resets.is_empty() && log.closes.is_empty());
+}
+
+#[test]
 fn shared_connection_keeps_second_stream_alive_when_first_times_out() {
     let first = query();
     let mut second = query();
