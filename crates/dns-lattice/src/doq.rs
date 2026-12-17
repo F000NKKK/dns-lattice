@@ -112,6 +112,8 @@ pub(crate) fn is_zone_transfer(query: &Message) -> bool {
 pub(crate) async fn receive_message(
     stream: &mut impl ReceiveStream,
     frame: &mut Vec<u8>,
+    clock: &impl Clock,
+    deadline: Instant,
 ) -> std::result::Result<Message, (ApplicationErrorCode, Error)> {
     debug_assert!(frame.is_empty());
     let bad = |message: &str| (PROTOCOL_ERROR, Error::Transport(message.into()));
@@ -141,6 +143,11 @@ pub(crate) async fn receive_message(
                 Error::Transport("DoQ endpoint violated read contract".into()),
             )
         };
+        // A ready short read can consume the remaining budget without yielding
+        // back to the caller's timeout. Don't begin another provider call.
+        if clock.now() >= deadline {
+            return Err((REQUEST_CANCELLED, Error::Timeout));
+        }
         reads += 1;
         let n = match stream.read_append(frame).await {
             Ok(n) => n,

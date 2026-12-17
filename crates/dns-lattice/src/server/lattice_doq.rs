@@ -68,7 +68,13 @@ impl RequestHandler {
             }
 
             let mut frame = Vec::new();
-            let received = receive_message(active.receive.as_mut().unwrap(), &mut frame).await;
+            let received = receive_message(
+                active.receive.as_mut().unwrap(),
+                &mut frame,
+                clock,
+                deadline,
+            )
+            .await;
             // Do not close the shared connection from a late receive result.
             if clock.now() >= deadline {
                 return Err(Error::Timeout);
