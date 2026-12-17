@@ -70,24 +70,21 @@ def verify(metadata, config):
                     and source.endswith(f"#{revision}")):
                 errors.append(f"Unexpected {name} source: {source}")
 
-    pin = dependencies["async-lattice"]
-    version = pin.get("version", "")
-    if (not re.fullmatch(r"=\d+\.\d+\.\d+", version)
-            or any(key in pin for key in ("git", "rev", "path", "registry"))):
-        errors.append("Async Lattice must be pinned to an exact crates.io release")
-    else:
-        for name in sorted(ASYNC):
+    def foundation(label, facade, pin, expected):
+        version = pin.get("version", "")
+        if (not re.fullmatch(r"=\d+\.\d+\.\d+", version)
+                or any(key in pin for key in ("git", "rev", "path", "registry"))):
+            errors.append(f"{label} must be pinned to an exact crates.io release")
+            return
+        for name in sorted(expected):
             registry(name, version[1:])
         for name in sorted(packages):
-            if name.startswith("async-lattice-") and name not in ASYNC:
-                errors.append(f"Unexpected Async foundation crate: {name}")
+            if name.startswith(f"{facade}-") and name not in expected:
+                errors.append(f"Unexpected {label} foundation crate: {name}")
 
+    foundation("Async Lattice", "async-lattice", dependencies["async-lattice"], ASYNC)
     # Async and the packet fixture use the same published Materia family.
-    for name in sorted(MATERIA | {"mem-materia"}):
-        registry(name, "0.2.0")
-    for name in sorted(packages):
-        if name.startswith("mem-materia-") and name not in MATERIA:
-            errors.append(f"Unexpected Materia foundation crate: {name}")
+    foundation("Materia", "mem-materia", adapters["mem-materia"], MATERIA | {"mem-materia"})
 
     for facade in ("net-lattice", "tunnel-lattice"):
         adapter = f"{facade}-async"
@@ -117,6 +114,7 @@ def fixture():
         "dependencies": {"async-lattice": {"version": "=0.2.0"},
                          **{name: pins[name] for name in ("net-lattice", "tunnel-lattice")}},
         "dev-dependencies": {
+            "mem-materia": {"version": "=0.2.0"},
             "net-lattice-async": dict(pins["net-lattice"]),
             "tunnel-lattice-async": dict(pins["tunnel-lattice"]),
             "tunnel-lattice-platform": dict(pins["tunnel-lattice"]),
@@ -178,6 +176,18 @@ class GraphTests(unittest.TestCase):
     def test_materia_version(self):
         self.package("mem-materia-core")["version"] = "0.1.0"
         self.assertTrue(any("registry identity" in e for e in self.errors()))
+
+    def test_materia_release_follows_exact_consumer_pin(self):
+        self.config["dev-dependencies"]["mem-materia"]["version"] = "=0.3.0"
+        self.assertTrue(any("mem-materia-core registry identity" in e for e in self.errors()))
+        for name in MATERIA | {"mem-materia"}:
+            self.package(name)["version"] = "0.3.0"
+        self.assertEqual(self.errors(), [])
+
+    def test_materia_rejects_git_pin_even_at_matching_version(self):
+        self.config["dev-dependencies"]["mem-materia"]["git"] = "https://github.com/F000NKKK/mem-materia"
+        self.assertTrue(any("Materia must be pinned to an exact crates.io release" in e
+                            for e in self.errors()))
 
     def test_adapter_pin(self):
         self.config["dev-dependencies"]["net-lattice-async"]["rev"] = "b" * 40
