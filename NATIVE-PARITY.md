@@ -15,9 +15,29 @@ gate.
 | DoT upstream and listener | TLS Lattice client/server and bounded sessions | Verify certificate failures, deadlines, pool reuse, concurrent handshakes and separate Ring/AWS-LC profiles. |
 | DoH over HTTP/1.1 upstream and listener | Native GET/POST client and TLS listener via the shared HTTP Lattice HTTP/1.1 codec; one authenticated connection covers GET, POST and HTTP policy errors | Verify admission, deadlines and shutdown on all native platforms; compare malformed HTTP behavior against 1.2. |
 | DoH over HTTP/2 upstream and listener | Native GET/POST client and TLS listener via HTTP Lattice, with required h2 ALPN. One-shot client and default listener; opt-in sequential listener bounded by count and a single connection deadline. | Add client reuse and multiplexing. Verify deadlines, bounded bodies, and cancellation on each native platform. |
-| DoH over HTTP/3, upstream and listener | Native QUIC primitives are not a complete transport | Wire the DNS HTTP/3 client and listener to a production QUIC endpoint and verify live interoperability. |
+| DoH over HTTP/3, upstream and listener | Authenticated native QUIC loopback exchanges DNS; this is a transport fixture, not a DNS backend. | Wire the public client and listener to a production QUIC endpoint and verify live interoperability. |
 | DoQ, upstream and listener | `lattice-doq`: one client exchange and one inbound stream at a time per handler call over injected QUIC Lattice; the resolver can reuse an authenticated connection through `LatticeDoqOnConnection`; scripted tests cover concurrent streams and deadlines during partial reads and writes | Wire an authenticated native socket endpoint, add client connection pooling and listener admission, and verify live interoperability. |
 | Integrated inbound server | Native UDP and TCP share a handler; stopping UDP drops its pending query without closing TCP. Native DoT and each of DoH/1.1 and DoH/2 can share a resolver: stopping DoT drops only its pending query, while DoH still serves both cached and fresh answers. | Verify mixed secure-listener admission, timeouts, failure isolation and simultaneous shutdown on all platforms. |
+
+## QUIC loopback evidence
+
+At the pinned [QUIC Lattice revision](https://github.com/F000NKKK/quic-lattice/tree/01c276c8e3ec40ab607af37a6397d97687757597/integration/http3-loopback),
+the [Ring CI fixture](https://github.com/F000NKKK/quic-lattice/actions/runs/50228556398)
+exchanged DNS on native UDP loopback with authenticated TLS 1.3 on Linux,
+Windows and macOS. Its HTTP/3 POST fixture negotiates `h3` and verifies the
+reply after out-of-order delivery of the request. Its DoQ fixture negotiates
+`doq` and verifies that two zero-ID exchanges complete independently,
+including receive-slot backpressure and separate FINs.
+
+These fixtures drive transport primitives explicitly. They do not provide the
+production QUIC endpoint, listener admission, connection pool, or public DNS
+resolver integration. To close the gate, connect the public DoH/3 client and
+listener to that endpoint, verify request and response identity, TLS rejection,
+deadlines, cancellation, and resource release over native sockets, and then
+verify interoperability. Do not treat the fixtures as comparable Hickory
+benchmarks.
+
+## Native protocol checks
 
 Native DoH accepts exactly one DNS wire message per HTTP exchange
 ([RFC 8484 §6](https://www.rfc-editor.org/rfc/rfc8484.html#section-6)).
