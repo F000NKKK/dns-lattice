@@ -149,17 +149,23 @@ enum DohVersion {
 #[cfg(feature = "lattice-http")]
 #[test]
 fn native_doh_http1_resolution_timeout_releases_its_connection_slot() {
-    assert_doh_resolution_timeout_releases_connection_slot(DohVersion::Http1);
+    check_doh_deadline(DohVersion::Http1, false);
 }
 
 #[cfg(feature = "lattice-http2")]
 #[test]
 fn native_doh_http2_resolution_timeout_releases_its_connection_slot() {
-    assert_doh_resolution_timeout_releases_connection_slot(DohVersion::Http2);
+    check_doh_deadline(DohVersion::Http2, false);
+}
+
+#[cfg(feature = "lattice-http2")]
+#[test]
+fn native_doh_http2_client_deadline_preserves_the_next_query() {
+    check_doh_deadline(DohVersion::Http2, true);
 }
 
 #[cfg(feature = "lattice-http")]
-fn assert_doh_resolution_timeout_releases_connection_slot(version: DohVersion) {
+fn check_doh_deadline(version: DohVersion, client_expires_first: bool) {
     use crate::{
         server::NativeDohListenerSettings,
         upstream::{DohMethod, HttpBackend, LatticeDohTransport},
@@ -168,6 +174,8 @@ fn assert_doh_resolution_timeout_releases_connection_slot(version: DohVersion) {
 
     let mut runtime = Runtime::new().unwrap();
     let clock = runtime.handle();
+    let client_clock = crate::test_runtime::ManualExecutor::new(clock.clone());
+    let client_budget = Duration::from_secs(30);
     let (mut server_config, mut client_config) = configs();
     let alpn = match version {
         DohVersion::Http1 => b"http/1.1".as_slice(),
@@ -206,10 +214,18 @@ fn assert_doh_resolution_timeout_releases_connection_slot(version: DohVersion) {
             let server = RustlsServer::new(server_config);
             let settings = NativeDohListenerSettings {
                 path: "/dns-query".into(),
-                max_connections: NonZeroUsize::MIN,
+                max_connections: if client_expires_first {
+                    NonZeroUsize::new(2).unwrap()
+                } else {
+                    NonZeroUsize::MIN
+                },
                 timeouts: TlsListenerTimeouts {
                     handshake: Duration::from_secs(2),
-                    io: Duration::from_millis(750),
+                    io: if client_expires_first {
+                        Duration::from_secs(5)
+                    } else {
+                        Duration::from_millis(750)
+                    },
                 },
             };
             let (stop, wait) = oneshot::channel();
@@ -241,44 +257,56 @@ fn assert_doh_resolution_timeout_releases_connection_slot(version: DohVersion) {
                 );
                 let transport = match version {
                     DohVersion::Http1 => LatticeDohTransport::new(
-                        Http1Client::new(tls, clock.clone()),
+                        Http1Client::new(tls, client_clock.clone()),
                         "localhost",
                         "/dns-query",
                     ),
                     #[cfg(feature = "lattice-http2")]
                     DohVersion::Http2 => LatticeDohTransport::new_http2(
                         tls,
-                        clock.clone(),
+                        client_clock.clone(),
                         "localhost",
                         "/dns-query",
                     ),
                 }
                 .unwrap()
                 .with_method(method);
-                // The client cannot time out first and release the server slot.
-                HttpBackend::new(Arc::new(transport), Duration::from_secs(30))
+                HttpBackend::new(Arc::new(transport), client_budget)
             };
             let first = client(DohMethod::Post);
             let next = client(DohMethod::Get);
-            let successor = async {
-                observed.await.unwrap();
-                assert_eq!(dropped.load(Ordering::SeqCst), 0);
+            let successor = || async {
                 let request = query();
                 let response = next
                     .resolve(&request)
                     .await
-                    .expect("the stalled query must release the only DoH slot");
+                    .expect("the stalled query must not prevent the next DoH response");
                 validate_response(&request, &response, IdCheck::Match).unwrap();
                 assert_eq!(response.header.rcode, Rcode::NoError);
-                assert_eq!(dropped.load(Ordering::SeqCst), 1);
             };
             let requests = async {
-                let (failed, ()) = async_lattice::join!(first.resolve(&stalled), successor);
-                assert!(failed.is_err(), "the expired request must not get a reply");
+                let on_stall = async {
+                    observed.await.unwrap();
+                    assert_eq!(dropped.load(Ordering::SeqCst), 0);
+                    if client_expires_first {
+                        client_clock.advance(client_budget);
+                    } else {
+                        successor().await;
+                        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+                    }
+                };
+                let (failed, ()) = async_lattice::join!(first.resolve(&stalled), on_stall);
+                if client_expires_first {
+                    assert_eq!(failed.unwrap_err(), Error::Timeout);
+                    successor().await;
+                } else {
+                    assert!(failed.is_err(), "the expired request must not get a reply");
+                }
                 stop.send(()).unwrap();
             };
             let (result, ()) = async_lattice::join!(serve, requests);
             result.unwrap();
+            assert_eq!(dropped.load(Ordering::SeqCst), 1);
         })
         .unwrap();
     runtime.shutdown();
