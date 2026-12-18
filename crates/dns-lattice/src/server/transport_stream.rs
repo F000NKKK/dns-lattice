@@ -3,7 +3,6 @@
 use std::{
     future::{Future, poll_fn},
     num::NonZeroUsize,
-    pin::Pin,
     task::Poll,
     time::{Duration, Instant},
 };
@@ -13,10 +12,9 @@ use async_lattice::{
     runtime::timer::{Clock, TimeoutError, timeout_at},
 };
 use dns_lattice_core::{Error, Result};
-use futures_util::{Stream, stream::FuturesUnordered};
 use transport_lattice::platform::{TcpConnection, TcpListener};
 
-use super::RequestHandler;
+use super::{RequestHandler, stream_loop::serve_accepted_until};
 use crate::upstream::framing::{Frames, write_frame};
 
 pub(super) fn deadline(clock: &impl Clock, timeout: Duration) -> Result<Instant> {
@@ -202,38 +200,20 @@ pub(super) async fn serve_connections_until<L, H, F>(
     listener: &L,
     max_connections: NonZeroUsize,
     shutdown: impl Future<Output = ()> + Send,
-    mut handle: H,
+    handle: H,
 ) -> Result<()>
 where
     L: TcpListener,
     H: FnMut(L::Connection) -> F + Send,
     F: Future<Output = ()> + Send,
 {
-    let mut shutdown = std::pin::pin!(shutdown);
-    let mut connections = FuturesUnordered::new();
-    loop {
-        let accepted = {
-            let mut accept = std::pin::pin!(listener.accept());
-            poll_fn(|cx| {
-                if shutdown.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(Ok(None));
-                }
-                while let Poll::Ready(Some(())) = Pin::new(&mut connections).poll_next(cx) {}
-                if connections.len() < max_connections.get() {
-                    return accept
-                        .as_mut()
-                        .poll(cx)
-                        .map(|result| result.map(Some).map_err(transport));
-                }
-                Poll::Pending
-            })
-            .await?
-        };
-        let Some(connection) = accepted else {
-            return Ok(());
-        };
-        connections.push(handle(connection));
-    }
+    serve_accepted_until(
+        || async { listener.accept().await.map(Some).map_err(transport) },
+        max_connections,
+        shutdown,
+        handle,
+    )
+    .await
 }
 
 #[cfg(all(
