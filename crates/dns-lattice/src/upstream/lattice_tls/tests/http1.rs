@@ -221,6 +221,8 @@ fn native_doh_listener_serves_get_post_and_http_errors_on_tls() {
                 let mut wire_query = query();
                 wire_query.header.id = 0;
                 let post = wire_query.encode().unwrap();
+                let mut trailing = post.clone();
+                trailing.push(0);
                 for (method, target, body, media, status) in [
                     (
                         "GET",
@@ -235,6 +237,20 @@ fn native_doh_listener_serves_get_post_and_http_errors_on_tls() {
                         post.as_slice(),
                         Some("application/dns-message"),
                         200,
+                    ),
+                    (
+                        "GET",
+                        "/dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAEA",
+                        &[][..],
+                        None,
+                        400,
+                    ),
+                    (
+                        "POST",
+                        "/dns-query",
+                        trailing.as_slice(),
+                        Some("application/dns-message"),
+                        400,
                     ),
                     ("GET", "/missing", &[][..], None, 404),
                     ("GET", "/dns-query", &[][..], None, 400),

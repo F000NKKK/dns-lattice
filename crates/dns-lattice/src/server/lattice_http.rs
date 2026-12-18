@@ -358,7 +358,7 @@ fn extract_query(request: &Request, path: &str) -> std::result::Result<Message, 
     if !(12..=MAX_DNS_MESSAGE).contains(&bytes.len()) {
         return Err(400);
     }
-    Message::decode(bytes)
+    Message::decode_exact(bytes)
         .ok()
         .filter(|query| !query.header.qr)
         .ok_or(400)

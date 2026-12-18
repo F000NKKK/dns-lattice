@@ -19,6 +19,12 @@ gate.
 | DoQ, upstream and listener | `lattice-doq`: one client exchange and one inbound stream at a time per handler call over injected QUIC Lattice; the resolver can reuse an authenticated connection through `LatticeDoqOnConnection`; scripted tests cover concurrent streams and deadlines during partial reads and writes | Wire an authenticated native socket endpoint, add client connection pooling and listener admission, and verify live interoperability. |
 | Integrated inbound server | Native UDP and TCP share a handler; stopping UDP drops its pending query without closing TCP. Native DoT and each of DoH/1.1 and DoH/2 can share a resolver: stopping DoT drops only its pending query, while DoH still serves both cached and fresh answers. | Verify mixed secure-listener admission, timeouts, failure isolation and simultaneous shutdown on all platforms. |
 
+Native DoH accepts exactly one DNS wire message per HTTP exchange
+([RFC 8484 §6](https://www.rfc-editor.org/rfc/rfc8484.html#section-6)).
+Authenticated HTTP/1.1 GET and POST fixtures reject trailing bytes with
+HTTP 400. A sequential HTTP/2 session still serves a valid request after
+rejecting the malformed stream with HTTP 400.
+
 Both sides of the DoQ stream reject a nonzero DNS ID once the length
 prefix and ID are available, without waiting for the payload or FIN.
 A valid-looking frame still requires the complete payload and FIN before

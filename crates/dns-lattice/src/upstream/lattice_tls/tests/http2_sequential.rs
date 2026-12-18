@@ -70,7 +70,7 @@ async fn read_event(
 }
 
 #[test]
-fn native_doh_http2_sequential_listener_answers_two_requests_on_one_tls_session() {
+fn native_doh_http2_sequential_listener_rejects_trailing_bytes_and_keeps_session() {
     let mut runtime = Runtime::new().unwrap();
     let clock = runtime.handle();
     let (mut server_config, mut client_config) = configs();
@@ -103,7 +103,7 @@ fn native_doh_http2_sequential_listener_answers_two_requests_on_one_tls_session(
                 &handshake,
                 &clock,
                 &config,
-                NonZeroUsize::new(2).unwrap(),
+                NonZeroUsize::new(3).unwrap(),
                 async {
                     stop.await.unwrap();
                 },
@@ -127,11 +127,18 @@ fn native_doh_http2_sequential_listener_answers_two_requests_on_one_tls_session(
                 while !h2.ready() {
                     assert!(read_event(&mut tls, &mut h2, &mut buffered).await.is_none());
                 }
-                for (id, name) in [(31, "first.example"), (32, "second.example")] {
+                for (id, name, trailing) in [
+                    (31, "first.example", false),
+                    (32, "invalid.example", true),
+                    (33, "second.example", false),
+                ] {
                     let mut request = query();
                     request.header.id = id;
                     request.questions[0].name = Name::from_ascii(name).unwrap();
-                    let payload = request.encode().unwrap();
+                    let mut payload = request.encode().unwrap();
+                    if trailing {
+                        payload.push(0);
+                    }
                     let len = payload.len();
                     let mut req = Request::new(
                         Method::new("POST").unwrap(),
@@ -153,6 +160,11 @@ fn native_doh_http2_sequential_listener_answers_two_requests_on_one_tls_session(
                             read_event(&mut tls, &mut h2, &mut buffered).await
                         {
                             assert_eq!(stream, opened.stream);
+                            if trailing {
+                                assert_eq!(response.status.as_u16(), 400);
+                                assert!(response.body.is_empty());
+                                break;
+                            }
                             assert_eq!(response.status.as_u16(), 200);
                             let answer = Message::decode(&response.body).unwrap();
                             validate_response(&request, &answer, IdCheck::Match).unwrap();
