@@ -231,8 +231,7 @@ impl Shared {
         stats["udp_receive_buffer_bytes"] = json!(self.udp_receive_buffer);
         #[cfg(target_os = "linux")]
         if let Some(drops) = self.udp_inode.and_then(|inode| {
-            let table = std::fs::read_to_string("/proc/net/udp").ok()?;
-            udp_queue_drops(&table, inode)
+            read_udp_queue_drops(inode, || std::fs::read_to_string("/proc/net/udp"))
         }) {
             stats["udp_queue_drops"] = json!(drops);
         }
@@ -745,6 +744,22 @@ fn socket_inode(socket: &UdpSocket) -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
+fn read_udp_queue_drops(
+    inode: u64,
+    mut read_table: impl FnMut() -> io::Result<String>,
+) -> Option<u64> {
+    // A procfs snapshot need not include the live socket on every read.
+    // Retry an absent row, but never turn an unavailable counter into zero.
+    for _ in 0..3 {
+        let table = read_table().ok()?;
+        if let Some(drops) = udp_queue_drops(&table, inode) {
+            return Some(drops);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
 fn udp_queue_drops(table: &str, inode: u64) -> Option<u64> {
     table.lines().skip(1).find_map(|line| {
         let mut fields = line.split_ascii_whitespace();
@@ -779,6 +794,30 @@ pub async fn fetch_stats(port: u16) -> io::Result<Value> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    #[test]
+    fn resamples_a_missing_socket_row_but_keeps_an_unavailable_count_unknown() {
+        let row = "header\n  0: 0100007F:1234 00000000:0000 07 0:0 00:0 0 0 0 42 2 0 5";
+        let mut calls = 0;
+        assert_eq!(
+            super::read_udp_queue_drops(42, || {
+                calls += 1;
+                Ok(if calls < 3 { "header" } else { row }.into())
+            }),
+            Some(5)
+        );
+        assert_eq!(calls, 3);
+
+        calls = 0;
+        assert_eq!(
+            super::read_udp_queue_drops(42, || {
+                calls += 1;
+                Ok("header".into())
+            }),
+            None
+        );
+        assert_eq!(calls, 3);
+    }
+
     #[test]
     fn reports_only_drops_from_the_matching_socket_inode() {
         let table = "header\n  0: 0100007F:1234 00000000:0000 07 0:0 00:0 0 0 0 17 2 0 999\n  1: 0100007F:1234 00000000:0000 07 0:0 00:0 0 0 0 42 2 0 5";
