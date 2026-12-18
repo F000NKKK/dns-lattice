@@ -11,21 +11,22 @@ publish = false
 # Independent consumer workspace: these dependencies are never part of the
 # published DNS Lattice package or its normal workspace dependency graph.
 [dependencies]
-async-lattice = { version = "=0.3.0", features = ["native"] }
+async-lattice = { version = "=0.5.0", features = ["native"] }
 dns-lattice = { path = "../../crates/dns-lattice", default-features = false, features = ["native-transport"] }
-net-lattice = { git = "https://github.com/F000NKKK/net-lattice", rev = "5d762f1c5ca37c86fc93cc0f85000ac01f67c4ef", features = ["async"] }
-tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "e229f96e7ba3a4a2250cd41e339734cb1068a6c3", default-features = false }
+net-lattice = { git = "https://github.com/F000NKKK/net-lattice", rev = "a3d1befdd99b4fa1f2b47b6e63106c7ab5778198", features = ["async"] }
+tunnel-lattice = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "6c90c090e822e7898adae064f8c918f311c667c4", default-features = false }
 
 [dev-dependencies]
 # Direct adapter access is intentional for the custom-backend composition tests.
-net-lattice-async = { git = "https://github.com/F000NKKK/net-lattice", rev = "5d762f1c5ca37c86fc93cc0f85000ac01f67c4ef" }
-tunnel-lattice-async = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "e229f96e7ba3a4a2250cd41e339734cb1068a6c3" }
-tunnel-lattice-platform = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "e229f96e7ba3a4a2250cd41e339734cb1068a6c3", features = ["async"] }
+net-lattice-async = { git = "https://github.com/F000NKKK/net-lattice", rev = "a3d1befdd99b4fa1f2b47b6e63106c7ab5778198" }
+tunnel-lattice-async = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "6c90c090e822e7898adae064f8c918f311c667c4" }
+tunnel-lattice-platform = { git = "https://github.com/F000NKKK/tunnel-lattice", rev = "6c90c090e822e7898adae064f8c918f311c667c4", features = ["async"] }
 futures-core = "0.3.34"
+cap-potentia-core = { version = "=0.1.0", default-features = false }
 # The packet-composition test uses existing canonical wire views, not new parsers.
-mem-materia = { version = "=0.3.0", default-features = false, features = ["native"] }
-link-lattice-ethernet = { git = "https://github.com/F000NKKK/link-lattice", rev = "4bfa7e7a240cfe6671835eb9159e8822683972b8" }
+mem-materia = { version = "=0.5.0", default-features = false, features = ["native"] }
+link-lattice-ethernet = { git = "https://github.com/F000NKKK/link-lattice", rev = "323ed9c0b56d4bf228e9544887baa9d71ef9e201" }
 ip-lattice = { git = "https://github.com/F000NKKK/ip-lattice", rev = "299e7d397a52697ef1822ffb474552a58e670860" }
 ip-lattice-ipv4 = { git = "https://github.com/F000NKKK/ip-lattice", rev = "299e7d397a52697ef1822ffb474552a58e670860" }
 ip-lattice-ipv6 = { git = "https://github.com/F000NKKK/ip-lattice", rev = "299e7d397a52697ef1822ffb474552a58e670860" }
-transport-lattice-udp = { git = "https://github.com/F000NKKK/transport-lattice", rev = "9f7dd27d88ce9759a41b404e948e40af5ee4ac53" }
+transport-lattice-udp = { git = "https://github.com/F000NKKK/transport-lattice", rev = "9f815ce5440b2e5ea8bca7b3f0b71bd38eb79793" }

@@ -35,7 +35,7 @@ use async_lattice::{
     native::{RuntimeHandle, ThreadPoolHandle},
     runtime::{
         oneshot,
-        timer::{Clock, TimeoutResult, timeout_at},
+        timer::{Clock, TimeoutError, timeout_at},
     },
 };
 use hdrhistogram::Histogram;
@@ -429,8 +429,8 @@ async fn run_worker<C: Contestant>(work: Work<C>, clock: &impl Clock) -> WorkerR
         let outcome = match deadline {
             Some(limit) => match began.checked_add(limit) {
                 Some(end) => match timeout_at(clock, end, query).await {
-                    TimeoutResult::Value(value) => value,
-                    TimeoutResult::Elapsed => Outcome::Deadline,
+                    Ok(value) => value,
+                    Err(TimeoutError::Elapsed) => Outcome::Deadline,
                 },
                 None => Outcome::Error("unrepresentable-deadline"),
             },

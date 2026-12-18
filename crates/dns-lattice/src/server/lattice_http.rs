@@ -3,7 +3,7 @@ use std::{future::Future, io, num::NonZeroUsize};
 
 use async_lattice::{
     io::{AsyncRead, AsyncWrite},
-    runtime::timer::{Clock, TimeoutResult, timeout_at},
+    runtime::timer::{Clock, timeout_at},
 };
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::Message;
@@ -188,7 +188,7 @@ impl RequestHandler {
                     return;
                 };
                 let (rx, tx) = connection.split();
-                let TimeoutResult::Value(Ok(session)) = timeout_at(clock, end, async {
+                let Ok(Ok(session)) = timeout_at(clock, end, async {
                     let session = handshake.accept(rx, tx).await?;
                     protocol.alpn().validate_session(session).await
                 })

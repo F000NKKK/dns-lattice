@@ -7,7 +7,7 @@ use std::{
 
 use async_lattice::{
     executor::BackgroundExecutor,
-    runtime::timer::{TimeoutResult, timeout_at_with_timer},
+    runtime::timer::{TimeoutError, timeout_with_deadline},
 };
 
 use async_trait::async_trait;
@@ -176,9 +176,9 @@ impl UpstreamBackend for HttpBackend {
             .exchange_owned(wire, remaining, MAX_DNS_MESSAGE);
         let outcome = if let Some(executor) = &self.executor {
             let timer = executor.sleep(deadline.saturating_duration_since(Instant::now()));
-            match timeout_at_with_timer(deadline, timer, exchange).await {
-                TimeoutResult::Value(result) => result,
-                TimeoutResult::Elapsed => return Err(Error::Timeout),
+            match timeout_with_deadline(timer, || Instant::now() >= deadline, exchange).await {
+                Ok(result) => result,
+                Err(TimeoutError::Elapsed) => return Err(Error::Timeout),
             }
         } else {
             // The original transport contract bounds its own I/O.

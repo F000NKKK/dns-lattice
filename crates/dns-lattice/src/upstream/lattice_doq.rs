@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use async_lattice::runtime::timer::{Clock, TimeoutResult, timeout_at};
+use async_lattice::runtime::timer::{Clock, TimeoutError, timeout_at};
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::Message;
@@ -133,8 +133,8 @@ impl<E: ClientEndpoint, C: Clock> UpstreamBackend for LatticeDoqBackend<E, C> {
         .await;
 
         match result {
-            TimeoutResult::Value(result) => result,
-            TimeoutResult::Elapsed => Err(Error::Timeout),
+            Ok(result) => result,
+            Err(TimeoutError::Elapsed) => Err(Error::Timeout),
         }
     }
 }
@@ -164,9 +164,9 @@ pub async fn resolve_lattice_doq_on_connection(
     )
     .await
     {
-        TimeoutResult::Elapsed => Err(Error::Timeout),
-        TimeoutResult::Value(Ok(answer)) => Ok(answer),
-        TimeoutResult::Value(Err((code, error))) => {
+        Err(TimeoutError::Elapsed) => Err(Error::Timeout),
+        Ok(Ok(answer)) => Ok(answer),
+        Ok(Err((code, error))) => {
             if code == PROTOCOL_ERROR || code == INTERNAL_ERROR {
                 let _ = connection.close(code);
             }

@@ -9,7 +9,7 @@ use crate::executor::{
     BoxTask,
     runtime::{
         semaphore::{Permit, Semaphore, TryAcquireError},
-        timer::{TimeoutResult, timeout_at_with_timer},
+        timer::{TimeoutError, timeout_with_deadline},
     },
 };
 use async_trait::async_trait;
@@ -140,12 +140,16 @@ impl StreamBackend {
             Err(TryAcquireError::NoPermits) => {}
         }
         let budget = phase_budget(deadline, budget)?;
-        match timeout_at_with_timer(deadline, self.provider.sleep(budget), admission.acquire())
-            .await
+        match timeout_with_deadline(
+            self.provider.sleep(budget),
+            || Instant::now() >= deadline,
+            admission.acquire(),
+        )
+        .await
         {
-            TimeoutResult::Value(Ok(permit)) => Ok(Some(permit)),
-            TimeoutResult::Value(Err(_)) => Err(Error::Transport("stream admission closed".into())),
-            TimeoutResult::Elapsed => Err(Error::Timeout),
+            Ok(Ok(permit)) => Ok(Some(permit)),
+            Ok(Err(_)) => Err(Error::Transport("stream admission closed".into())),
+            Err(TimeoutError::Elapsed) => Err(Error::Timeout),
         }
     }
 
@@ -156,17 +160,15 @@ impl StreamBackend {
             .ok_or_else(|| Error::Transport("stream timeout exceeds clock range".into()))?
             .min(deadline);
         let budget = phase_budget(phase_deadline, budget)?;
-        match timeout_at_with_timer(
-            phase_deadline,
+        match timeout_with_deadline(
             self.provider.sleep(budget),
+            || Instant::now() >= phase_deadline,
             self.provider.connect(self.config.server, budget),
         )
         .await
         {
-            TimeoutResult::Value(result) if Instant::now() < phase_deadline => {
-                result.map(Connection::new)
-            }
-            TimeoutResult::Value(_) | TimeoutResult::Elapsed => Err(Error::Timeout),
+            Ok(result) if Instant::now() < phase_deadline => result.map(Connection::new),
+            Ok(_) | Err(TimeoutError::Elapsed) => Err(Error::Timeout),
         }
     }
 
@@ -187,9 +189,9 @@ impl StreamBackend {
             })?
             .min(deadline);
         let budget = phase_budget(phase_deadline, budget).map_err(ExchangeError::Io)?;
-        match timeout_at_with_timer(
-            phase_deadline,
+        match timeout_with_deadline(
             self.provider.sleep(budget),
+            || Instant::now() >= phase_deadline,
             exchange(
                 connection.stream.as_mut(),
                 frame,
@@ -200,10 +202,8 @@ impl StreamBackend {
         )
         .await
         {
-            TimeoutResult::Value(result) if Instant::now() < phase_deadline => result,
-            TimeoutResult::Value(_) | TimeoutResult::Elapsed => {
-                Err(ExchangeError::Io(Error::Timeout))
-            }
+            Ok(result) if Instant::now() < phase_deadline => result,
+            Ok(_) | Err(TimeoutError::Elapsed) => Err(ExchangeError::Io(Error::Timeout)),
         }
     }
 }

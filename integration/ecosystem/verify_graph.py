@@ -18,6 +18,9 @@ ASYNC = {
 MATERIA = {
     "mem-materia-core", "mem-materia-platform", "mem-materia-backend-native",
 }
+CAP = {"cap-potentia", "cap-potentia-core"}
+FOUNDATION_RELEASE = "0.5.0"
+CAP_RELEASE = "0.1.0"
 WIRE = {
     "link-lattice-ethernet": "link-lattice",
     "ip-lattice": "ip-lattice",
@@ -70,11 +73,11 @@ def verify(metadata, config):
                     and source.endswith(f"#{revision}")):
                 errors.append(f"Unexpected {name} source: {source}")
 
-    def foundation(label, facade, pin, expected):
+    def foundation(label, facade, pin, expected, release):
         version = pin.get("version", "")
-        if (not re.fullmatch(r"=\d+\.\d+\.\d+", version)
+        if (version != f"={release}"
                 or any(key in pin for key in ("git", "rev", "path", "registry"))):
-            errors.append(f"{label} must be pinned to an exact crates.io release")
+            errors.append(f"{label} must be pinned to exact crates.io release {release}")
             return
         for name in sorted(expected):
             registry(name, version[1:])
@@ -82,9 +85,13 @@ def verify(metadata, config):
             if name.startswith(f"{facade}-") and name not in expected:
                 errors.append(f"Unexpected {label} foundation crate: {name}")
 
-    foundation("Async Lattice", "async-lattice", dependencies["async-lattice"], ASYNC)
+    foundation("Async Lattice", "async-lattice", dependencies["async-lattice"], ASYNC,
+               FOUNDATION_RELEASE)
     # Async and the packet fixture use the same published Materia family.
-    foundation("Materia", "mem-materia", adapters["mem-materia"], MATERIA | {"mem-materia"})
+    foundation("Materia", "mem-materia", adapters["mem-materia"], MATERIA | {"mem-materia"},
+               FOUNDATION_RELEASE)
+    foundation("Cap Potentia", "cap-potentia", adapters["cap-potentia-core"], CAP,
+               CAP_RELEASE)
 
     for facade in ("net-lattice", "tunnel-lattice"):
         adapter = f"{facade}-async"
@@ -101,6 +108,17 @@ def verify(metadata, config):
     for name, repository in WIRE.items():
         git(name, adapters[name], repository)
         git(repository + "-model", adapters[name], repository)
+    # All resolved components of the directly pinned repositories must
+    # share the same source; this also covers Link's new platform crate.
+    for facade in ("net-lattice", "tunnel-lattice"):
+        for name in sorted(packages):
+            if name.startswith(f"{facade}-"):
+                git(name, dependencies[facade], facade)
+    for repository in sorted(set(WIRE.values())):
+        pin = next(adapters[name] for name, repo in WIRE.items() if repo == repository)
+        for name in sorted(packages):
+            if name == repository or name.startswith(f"{repository}-"):
+                git(name, pin, repository)
     return errors
 
 
@@ -111,10 +129,11 @@ def fixture():
         for name in ("net-lattice", "tunnel-lattice", *sorted(set(WIRE.values())))
     }
     config = {
-        "dependencies": {"async-lattice": {"version": "=0.2.0"},
+        "dependencies": {"async-lattice": {"version": "=0.5.0"},
                          **{name: pins[name] for name in ("net-lattice", "tunnel-lattice")}},
         "dev-dependencies": {
-            "mem-materia": {"version": "=0.2.0"},
+            "mem-materia": {"version": "=0.5.0"},
+            "cap-potentia-core": {"version": "=0.1.0"},
             "net-lattice-async": dict(pins["net-lattice"]),
             "tunnel-lattice-async": dict(pins["tunnel-lattice"]),
             "tunnel-lattice-platform": dict(pins["tunnel-lattice"]),
@@ -122,9 +141,11 @@ def fixture():
         },
     }
     packages = [
-        {"name": name, "version": "0.2.0", "source": REGISTRY}
+        {"name": name, "version": FOUNDATION_RELEASE, "source": REGISTRY}
         for name in sorted(ASYNC | MATERIA | {"mem-materia"})
     ]
+    packages.extend({"name": name, "version": CAP_RELEASE, "source": REGISTRY}
+                    for name in sorted(CAP))
     sources = {
         "net-lattice": "net-lattice",
         "tunnel-lattice": "tunnel-lattice",
@@ -177,17 +198,34 @@ class GraphTests(unittest.TestCase):
         self.package("mem-materia-core")["version"] = "0.1.0"
         self.assertTrue(any("registry identity" in e for e in self.errors()))
 
-    def test_materia_release_follows_exact_consumer_pin(self):
+    def test_materia_rejects_stale_consumer_pin(self):
         self.config["dev-dependencies"]["mem-materia"]["version"] = "=0.3.0"
-        self.assertTrue(any("mem-materia-core registry identity" in e for e in self.errors()))
         for name in MATERIA | {"mem-materia"}:
             self.package(name)["version"] = "0.3.0"
-        self.assertEqual(self.errors(), [])
+        self.assertTrue(any("Materia must be pinned to exact crates.io release" in e
+                            for e in self.errors()))
 
     def test_materia_rejects_git_pin_even_at_matching_version(self):
         self.config["dev-dependencies"]["mem-materia"]["git"] = "https://github.com/F000NKKK/mem-materia"
-        self.assertTrue(any("Materia must be pinned to an exact crates.io release" in e
+        self.assertTrue(any("Materia must be pinned to exact crates.io release" in e
                             for e in self.errors()))
+
+    def test_cap_potentia_registry_and_identity(self):
+        self.metadata["packages"].append(dict(self.package("cap-potentia-core"), source=None))
+        self.assertTrue(any("Expected one cap-potentia-core package, found 2" in e
+                            for e in self.errors()))
+
+    def test_cap_potentia_wrong_version(self):
+        self.package("cap-potentia-core")["version"] = "0.2.0"
+        self.assertTrue(any("Unexpected cap-potentia-core registry identity" in e
+                            for e in self.errors()))
+
+    def test_link_platform_revision_split(self):
+        self.metadata["packages"].append({
+            "name": "link-lattice-platform", "version": "0.1.0",
+            "source": f"git+https://github.com/F000NKKK/link-lattice?rev={'b' * 40}#{'b' * 40}",
+        })
+        self.assertTrue(any("Unexpected link-lattice-platform source" in e for e in self.errors()))
 
     def test_adapter_pin(self):
         self.config["dev-dependencies"]["net-lattice-async"]["rev"] = "b" * 40
@@ -223,7 +261,7 @@ def main():
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
-    print("Canonical Async, Materia, Net and Tunnel package identities verified.")
+    print("Canonical Async, Materia, Cap Potentia and Lattice package identities verified.")
     return 0
 
 

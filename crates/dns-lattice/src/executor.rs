@@ -24,15 +24,13 @@ pub use async_lattice::executor::{BackgroundExecutor, BackgroundTask, BoxTask, T
 use TimeoutError::Elapsed;
 use async_lattice::runtime::timer::TimeoutError;
 
-/// Adapts the shared timeout result to the resolver's internal Result contract.
+/// Uses the shared deadline result without wrapping it.
 pub(crate) async fn timeout<T>(
     executor: &dyn BackgroundExecutor,
     duration: Duration,
     future: impl Future<Output = T>,
 ) -> Result<T, TimeoutError> {
-    runtime::timer::timeout(executor, duration, future)
-        .await
-        .into_result()
+    runtime::timer::timeout(executor, duration, future).await
 }
 
 /// Compatibility adapter for the legacy Tokio transport.
@@ -128,9 +126,7 @@ pub(crate) mod legacy_timer {
         deadline: Instant,
         future: impl Future<Output = T>,
     ) -> Result<T, TimeoutError> {
-        clock_timeout_at(&LegacyClock, deadline.into_std(), future)
-            .await
-            .into_result()
+        clock_timeout_at(&LegacyClock, deadline.into_std(), future).await
     }
 
     #[cfg(test)]

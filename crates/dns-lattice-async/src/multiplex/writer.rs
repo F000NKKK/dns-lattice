@@ -6,7 +6,7 @@ use async_lattice::{
     io as lattice_io,
     runtime::{
         fifo,
-        timer::{Clock, TimeoutResult, timeout_at},
+        timer::{Clock, TimeoutError, timeout_at},
     },
 };
 use dns_lattice_core::Error;
@@ -64,12 +64,12 @@ pub async fn run_writer<W, C>(
             ) => result,
         };
         match written {
-            TimeoutResult::Value(Ok(())) => {}
-            TimeoutResult::Value(Err(err)) => {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
                 shared.fail(&Failure::closed(err.to_string()));
                 return;
             }
-            TimeoutResult::Elapsed => {
+            Err(TimeoutError::Elapsed) => {
                 shared.fail(&Failure::terminal(Error::Timeout));
                 return;
             }

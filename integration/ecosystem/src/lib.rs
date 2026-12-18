@@ -20,9 +20,34 @@ mod tests {
     struct NoDevice;
 
     impl CapabilityProvider for NoDevice {
+        type Set = Capability;
+
         fn capabilities(&self) -> Capability {
             Capability::empty()
         }
+    }
+
+    #[test]
+    fn providers_share_cap_potentia_identity_without_merging_domain_sets() {
+        fn tunnel(provider: &dyn CapabilityProvider<Set = Capability>) -> bool {
+            let shared: &dyn cap_potentia_core::CapabilityProvider<Set = Capability> = provider;
+            shared.capabilities().is_empty()
+        }
+        fn net(
+            provider: &dyn net_lattice::CapabilityProvider<Set = net_lattice::Capability>,
+        ) -> &dyn cap_potentia_core::CapabilityProvider<Set = net_lattice::Capability> {
+            provider
+        }
+        struct NoNet;
+        impl net_lattice::CapabilityProvider for NoNet {
+            type Set = net_lattice::Capability;
+
+            fn capabilities(&self) -> Self::Set {
+                Self::Set::empty()
+            }
+        }
+        assert!(net(&NoNet).capabilities().is_empty());
+        assert!(tunnel(&NoDevice));
     }
 
     // This assignment can compile only when the DNS re-export has the same

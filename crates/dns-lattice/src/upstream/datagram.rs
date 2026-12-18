@@ -6,7 +6,7 @@ use super::{
 };
 use crate::executor::{
     BoxTask,
-    runtime::timer::{TimeoutResult, timeout_with_timer},
+    runtime::timer::{TimeoutError, timeout_with_deadline},
 };
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
@@ -314,9 +314,15 @@ impl UpstreamBackend for DatagramBackend {
             return Err(Error::Timeout);
         }
         let timer = self.provider.sleep_until(deadline);
-        match timeout_with_timer(timer, self.resolve_until(query, deadline)).await {
-            TimeoutResult::Value(result) if self.provider.now() < deadline => result,
-            TimeoutResult::Value(_) | TimeoutResult::Elapsed => Err(Error::Timeout),
+        match timeout_with_deadline(
+            timer,
+            || self.provider.now() >= deadline,
+            self.resolve_until(query, deadline),
+        )
+        .await
+        {
+            Ok(result) if self.provider.now() < deadline => result,
+            Ok(_) | Err(TimeoutError::Elapsed) => Err(Error::Timeout),
         }
     }
 }

@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use async_lattice::{
     io::{AsyncWrite, write_all},
-    runtime::timer::{Clock, TimeoutResult, timeout_at},
+    runtime::timer::{Clock, TimeoutError, timeout_at},
 };
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
@@ -147,8 +147,8 @@ impl<P: TcpConnector + 'static, R: StreamRuntime> UpstreamBackend for TransportT
                 })?;
                 let frame = encode_frame(query)?;
                 let connection = match timeout_at(clock, deadline, opener.connect()).await {
-                    TimeoutResult::Value(result) => result?,
-                    TimeoutResult::Elapsed => return Err(Error::Timeout),
+                    Ok(result) => result?,
+                    Err(TimeoutError::Elapsed) => return Err(Error::Timeout),
                 };
                 let (mut reader, mut writer) = connection.split();
                 let exchange_deadline = clock
@@ -170,8 +170,8 @@ impl<P: TcpConnector + 'static, R: StreamRuntime> UpstreamBackend for TransportT
                 })
                 .await
                 {
-                    TimeoutResult::Value(result) => result,
-                    TimeoutResult::Elapsed => Err(Error::Timeout),
+                    Ok(result) => result,
+                    Err(TimeoutError::Elapsed) => Err(Error::Timeout),
                 }
             }
         }
@@ -212,10 +212,10 @@ impl<P: TcpConnector, C: Clock> TransportTcpProvider<P, C> {
         })
         .await
         {
-            TimeoutResult::Value(result) => {
+            Ok(result) => {
                 result.map_err(|error| Error::Transport(error.to_string()))
             }
-            TimeoutResult::Elapsed => Err(Error::Timeout),
+            Err(TimeoutError::Elapsed) => Err(Error::Timeout),
         }
     }
 }

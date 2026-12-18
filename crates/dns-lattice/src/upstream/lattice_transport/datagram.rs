@@ -9,7 +9,7 @@ use std::{
 
 use async_lattice::{
     executor::BoxTask,
-    runtime::timer::{Clock, TimeoutResult, timeout_at},
+    runtime::timer::{Clock, TimeoutError, timeout_at},
 };
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
@@ -45,10 +45,10 @@ fn deadline(clock: &impl Clock, timeout: Duration) -> Result<Instant> {
         .ok_or_else(|| Error::Transport("UDP deadline exceeds clock range".into()))
 }
 
-fn outcome<T>(result: TimeoutResult<std::io::Result<T>>) -> Result<T> {
+fn outcome<T>(result: std::result::Result<std::io::Result<T>, TimeoutError>) -> Result<T> {
     match result {
-        TimeoutResult::Value(result) => result.map_err(|error| Error::Transport(error.to_string())),
-        TimeoutResult::Elapsed => Err(Error::Timeout),
+        Ok(result) => result.map_err(|error| Error::Transport(error.to_string())),
+        Err(TimeoutError::Elapsed) => Err(Error::Timeout),
     }
 }
 

@@ -305,10 +305,7 @@ impl<O: SplitStreamProvider, R: StreamRuntime> PipelinedStreamBackend<O, R> {
             .now()
             .checked_add(self.read_timeout)
             .map_or(deadline, |t| t.min(deadline));
-        match timeout_at(self.runtime.as_ref(), wait_until, rx)
-            .await
-            .into_result()
-        {
+        match timeout_at(self.runtime.as_ref(), wait_until, rx).await {
             Err(_) => {
                 // Dropping the guard orphans the slot: a late answer is
                 // recognised and dropped.

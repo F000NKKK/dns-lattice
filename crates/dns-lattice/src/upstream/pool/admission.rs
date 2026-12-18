@@ -270,7 +270,6 @@ impl<K: Connector, R: PoolRuntime> RuntimePool<K, R> {
                     shared.admission.acquire_owned(),
                 )
                 .await
-                .into_result()
                 {
                     Ok(Ok(permit)) => permit,
                     Ok(Err(_)) => return Err(pool_closed()),
@@ -350,10 +349,7 @@ async fn wait_connect(
     signal: Arc<ConnectSignal>,
     deadline: Instant,
 ) -> Result<()> {
-    match timeout_at(clock, deadline, signal.wait())
-        .await
-        .into_result()
-    {
+    match timeout_at(clock, deadline, signal.wait()).await {
         Err(_) => Err(Error::Timeout),
         Ok(outcome) => outcome,
     }

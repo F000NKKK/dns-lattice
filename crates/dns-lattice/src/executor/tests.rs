@@ -153,7 +153,7 @@ fn shared_runtime_types_have_identical_identity() {
     let shared = async_lattice::runtime::semaphore::Semaphore::new(1);
     let same: Arc<runtime::semaphore::Semaphore> = shared;
     assert_eq!(same.available_permits(), 1);
-    let result: runtime::timer::TimeoutResult<u8> =
-        async_lattice::runtime::timer::TimeoutResult::Value(7);
+    let result: std::result::Result<u8, runtime::timer::TimeoutError> =
+        Ok::<u8, async_lattice::runtime::timer::TimeoutError>(7);
     assert_eq!(result.ok(), Some(7));
 }

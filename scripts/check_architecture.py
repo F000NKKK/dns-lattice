@@ -20,6 +20,59 @@ TLS = "tls-lattice"
 HTTP = "http-lattice"
 QUIC = "quic-lattice"
 PLATFORMS = ("linux", "windows", "macos")
+REGISTRY_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
+FOUNDATIONS = {ASYNC: "0.5.0", MATERIA: "0.5.0", "cap-potentia": "0.1.0"}
+REQUIRED_FOUNDATIONS = {ASYNC, "async-lattice-core", MATERIA,
+                        "mem-materia-core", "cap-potentia-core"}
+
+
+def foundation_version(name):
+    for family, version in FOUNDATIONS.items():
+        if name == family or name.startswith(family + "-"):
+            return version
+    return None
+
+
+def resolved_violations(metadata):
+    errors = []
+    by_name = {}
+    git_sources = {family: set() for family in (TRANSPORT, TLS, HTTP, QUIC)}
+    for package in metadata["packages"]:
+        name = package["name"]
+        expected = foundation_version(name)
+        if expected is not None:
+            by_name.setdefault(name, []).append(package)
+            if package["version"] != expected or package["source"] != REGISTRY_SOURCE:
+                errors.append(f"{name}: expected registry {expected}, got {package['id']}")
+        for family in git_sources:
+            if name == family or name.startswith(family + "-"):
+                git_sources[family].add(package["source"])
+                by_name.setdefault(name, []).append(package)
+    for name in sorted(REQUIRED_FOUNDATIONS - by_name.keys()):
+        errors.append(f"{name}: missing resolved foundation")
+    for name, packages in sorted(by_name.items()):
+        if len(packages) != 1:
+            errors.append(f"{name}: multiple resolved identities")
+    for family, sources in git_sources.items():
+        if len(sources) != 1 or any(
+            not source or not source.startswith(f"git+https://github.com/F000NKKK/{family}?rev=")
+            for source in sources
+        ):
+            errors.append(f"{family}: expected one pinned canonical Git revision")
+    return errors
+
+
+def resolved_fixture():
+    packages = [
+        {"name": name, "version": foundation_version(name), "source": REGISTRY_SOURCE,
+         "id": name + "@" + foundation_version(name)}
+        for name in sorted(REQUIRED_FOUNDATIONS)
+    ]
+    for family in (TRANSPORT, TLS, HTTP, QUIC):
+        packages.append({"name": family, "version": "0.1.0",
+                         "source": f"git+https://github.com/F000NKKK/{family}?rev=abc#abc",
+                         "id": family + "@0.1.0"})
+    return {"packages": packages}
 
 
 def edge(name, cfg=None, optional=False, kind="normal"):
@@ -118,6 +171,13 @@ def violations(metadata):
                     actual = dep.get("path")
                     if actual is None or Path(actual).resolve() != expected.resolve():
                         errors.append(f"{name}: {other} must refer to its workspace member")
+            version = foundation_version(other)
+            if version is not None and (
+                dep.get("source") != REGISTRY_SOURCE
+                or dep.get("req") != f"={version}"
+                or dep.get("path") is not None
+            ):
+                errors.append(f"{name}: {other} must be published crates.io {version}")
             expected = DEP_FEATURES.get((name, key), set())
             if set(dep["features"]) != expected:
                 errors.append(f"{name}: unexpected feature requests on {other}")
@@ -144,7 +204,9 @@ def fixture():
                 {"name": dep, "kind": None if kind == "normal" else kind, "optional": opt, "target": cfg,
                  "features": sorted(DEP_FEATURES.get((name, edge(dep, cfg, opt, kind)), set())),
                  "uses_default_features": (name, edge(dep, cfg, opt, kind)) not in NO_DEFAULTS,
-                 "path": str(ROOT / "crates" / dep) if dep in POLICY else None}
+                 "path": str(ROOT / "crates" / dep) if dep in POLICY else None,
+                 "source": REGISTRY_SOURCE if foundation_version(dep) else None,
+                 "req": f"={foundation_version(dep)}" if foundation_version(dep) else None}
                 for dep, cfg, opt, kind in sorted(edges, key=repr)
             ],
             "features": {key: sorted(value)
@@ -230,24 +292,61 @@ class BoundaryTests(unittest.TestCase):
         self.package(FACADE)["features"]["lattice-tls-ring"] = ["lattice-tls", f"{TLS}/rustls-aws-lc"]
         self.assertTrue(any("feature 'lattice-tls-ring'" in e for e in violations(self.data)))
 
+    def test_exact_published_foundation(self):
+        for name in (ASYNC, MATERIA):
+            dep = self.dependency(FACADE, name)
+            dep["req"] = "=0.3.0"
+            self.assertTrue(any("published crates.io" in e for e in violations(self.data)))
+            dep["req"] = "=0.5.0"
+            dep["source"] = None
+            self.assertTrue(any("published crates.io" in e for e in violations(self.data)))
+            dep["source"] = REGISTRY_SOURCE
+
+    def test_resolved_foundations(self):
+        self.assertEqual(resolved_violations(resolved_fixture()), [])
+        for name in REQUIRED_FOUNDATIONS:
+            data = resolved_fixture()
+            package = next(p for p in data["packages"] if p["name"] == name)
+            package["source"] = None
+            self.assertTrue(any("expected registry" in e for e in resolved_violations(data)))
+
+    def test_resolved_duplicate_and_missing_foundation(self):
+        data = resolved_fixture()
+        data["packages"].append(dict(data["packages"][0], version="0.3.0"))
+        self.assertTrue(any("multiple resolved identities" in e for e in resolved_violations(data)))
+        data["packages"] = [p for p in data["packages"] if p["name"] != MATERIA]
+        self.assertTrue(any("missing resolved foundation" in e for e in resolved_violations(data)))
+
+    def test_resolved_protocol_revision_split(self):
+        data = resolved_fixture()
+        data["packages"].append({"name": TLS + "-model", "version": "0.1.0",
+                                 "source": f"git+https://github.com/F000NKKK/{TLS}?rev=def#def",
+                                 "id": TLS + "-model@0.1.0"})
+        self.assertTrue(any("one pinned canonical Git revision" in e for e in resolved_violations(data)))
+
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--resolved", action="store_true")
     args = parser.parse_args()
     if args.self_test:
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(BoundaryTests)
         return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
+    flags = ["--all-features"] if args.resolved else ["--no-deps"]
     metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+        ["cargo", "metadata", *flags, "--format-version", "1"],
         cwd=ROOT, text=True,
     ))
-    errors = violations(metadata)
+    errors = resolved_violations(metadata) if args.resolved else violations(metadata)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1
-    print(f"Architecture boundaries verified for {len(POLICY)} workspace crates.")
+    if args.resolved:
+        print("Resolved foundation and protocol identities verified.")
+    else:
+        print(f"Architecture boundaries verified for {len(POLICY)} workspace crates.")
     return 0
 
 

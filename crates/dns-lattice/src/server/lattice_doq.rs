@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use async_lattice::runtime::timer::{Clock, TimeoutResult, timeout_at};
+use async_lattice::runtime::timer::{Clock, TimeoutError, timeout_at};
 use dns_lattice_async::wire::encode_frame_into_with_id;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::Rcode;
@@ -135,8 +135,8 @@ impl RequestHandler {
         })
         .await
         {
-            TimeoutResult::Value(result) => result,
-            TimeoutResult::Elapsed => Err(Error::Timeout),
+            Ok(result) => result,
+            Err(TimeoutError::Elapsed) => Err(Error::Timeout),
         }
     }
 }

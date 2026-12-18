@@ -9,7 +9,7 @@ use std::{
 
 use async_lattice::runtime::{
     semaphore::Semaphore,
-    timer::{Clock, TimeoutResult, timeout_at},
+    timer::{Clock, TimeoutError, timeout_at},
 };
 use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
@@ -119,11 +119,11 @@ where
             .ok_or_else(|| Error::Transport("TLS query deadline exceeds clock range".into()))?;
         let _permit = if let Some(admission) = &self.admission {
             match timeout_at(self.clock.as_ref(), total_end, admission.acquire()).await {
-                TimeoutResult::Value(Ok(permit)) => Some(permit),
-                TimeoutResult::Value(Err(_)) => {
+                Ok(Ok(permit)) => Some(permit),
+                Ok(Err(_)) => {
                     return Err(Error::Transport("TLS session admission closed".into()));
                 }
-                TimeoutResult::Elapsed => return Err(Error::Timeout),
+                Err(TimeoutError::Elapsed) => return Err(Error::Timeout),
             }
         } else {
             None
@@ -170,8 +170,8 @@ where
         })
         .await
         {
-            TimeoutResult::Value(result) => result,
-            TimeoutResult::Elapsed => Err(Error::Timeout),
+            Ok(result) => result,
+            Err(TimeoutError::Elapsed) => Err(Error::Timeout),
         };
         if result.is_ok() && connection.response_buffer.prepare_for_idle() {
             self.pool.put_at(connection, self.clock.now());
@@ -269,8 +269,8 @@ where
     })
     .await
     {
-        TimeoutResult::Value(result) => result,
-        TimeoutResult::Elapsed => Err(Error::Timeout),
+        Ok(result) => result,
+        Err(TimeoutError::Elapsed) => Err(Error::Timeout),
     }
 }
 

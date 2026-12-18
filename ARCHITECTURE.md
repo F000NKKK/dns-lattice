@@ -221,7 +221,7 @@ only the written range, then receives and retries EDNS using that region.
 `Message::encode_into_slice` shares the existing wire encoder, with bounded
 writes and no staging allocation. Wrong questions are rejected against
 borrowed wire labels before owned decoding. `with_buffer_pool` accepts an
-application-owned Mem Materia 0.2.0 slab with slots of at least 65535 bytes.
+application-owned Mem Materia 0.5.0 slab with slots of at least 65535 bytes.
 The exchange borrows one slot without incrementing its shared owner count;
 exhaustion returns an error before socket setup, with no heap fallback.
 Cancellation and completion release the slot, including before TCP fallback.
@@ -236,7 +236,7 @@ failure ownership and slot reuse. Raw sockets, OS/device copies, reassembly and
 TLS/QUIC transformations require separate verification. This is not an
 end-to-end zero-copy claim.
 Shared executor contracts, timers, task ownership and semaphores come from
-`async-lattice`; DNS Lattice re-exports the same types.
+`async-lattice` 0.5.0; DNS Lattice re-exports the same types.
 Cache flight completion, connection establishment and stream closure also
 use shared `Completion<T>`; the Transport Lattice adapters delegate strict
 deadline racing to the common Async Lattice library. Upstream pool admission (TCP, DoT, DoQ,
@@ -782,8 +782,12 @@ Run from the root with Python 3 and Cargo (MSRV Rust 1.100):
 ```sh
 python3 scripts/check_architecture.py --self-test
 python3 scripts/check_architecture.py
+python3 scripts/check_architecture.py --resolved
 ```
 
 This independent workflow checks declared edges, kinds, targets, internal
-package identity and requested/default features. It does not prove DNS
+package identity and requested/default features. The resolved all-features
+check requires single published Async/Materia 0.5.0 and Cap Potentia 0.1.0
+identities and a common revision per Transport, TLS, QUIC and HTTP family.
+It does not prove DNS
 correctness, complete legacy retirement or transitive runtime isolation.

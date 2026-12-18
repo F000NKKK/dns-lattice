@@ -10,7 +10,7 @@ use std::{
 
 use async_lattice::{
     io::{AsyncRead, AsyncWrite},
-    runtime::timer::{Clock, TimeoutResult, timeout_at},
+    runtime::timer::{Clock, TimeoutError, timeout_at},
 };
 use dns_lattice_core::{Error, Result};
 use futures_util::{Stream, stream::FuturesUnordered};
@@ -30,10 +30,10 @@ fn transport(error: std::io::Error) -> Error {
     Error::Transport(error.to_string())
 }
 
-pub(super) fn outcome<T>(result: TimeoutResult<Result<T>>) -> Result<T> {
+pub(super) fn outcome<T>(result: std::result::Result<Result<T>, TimeoutError>) -> Result<T> {
     match result {
-        TimeoutResult::Value(result) => result,
-        TimeoutResult::Elapsed => Err(Error::Timeout),
+        Ok(result) => result,
+        Err(TimeoutError::Elapsed) => Err(Error::Timeout),
     }
 }
 
@@ -165,7 +165,7 @@ impl RequestHandler {
                 let (reader, writer) = connection.split();
                 let established =
                     timeout_at(clock, end, async { handshake.accept(reader, writer).await }).await;
-                if let TimeoutResult::Value(Ok(session)) = established {
+                if let Ok(Ok(session)) = established {
                     let _ = self.serve_framed_session(session, clock, timeouts.io).await;
                 }
             },
