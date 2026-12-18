@@ -212,9 +212,7 @@ impl<P: TcpConnector, C: Clock> TransportTcpProvider<P, C> {
         })
         .await
         {
-            Ok(result) => {
-                result.map_err(|error| Error::Transport(error.to_string()))
-            }
+            Ok(result) => result.map_err(|error| Error::Transport(error.to_string())),
             Err(TimeoutError::Elapsed) => Err(Error::Timeout),
         }
     }

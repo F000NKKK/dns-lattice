@@ -17,8 +17,11 @@
 use std::{future::Future, time::Duration};
 
 /// Shared executor, task and timer contracts from Async Lattice.
-pub(crate) use async_lattice::executor::TaskSet;
 pub use async_lattice::executor::{BackgroundExecutor, BackgroundTask, BoxTask, TaskSpawner};
+
+/// The resolver accepts an application-selected erased executor; retain its
+/// erased handles in the canonical, now generic Async Lattice task set.
+pub(crate) type TaskSet = async_lattice::executor::TaskSet<Box<dyn BackgroundTask>>;
 
 #[cfg(test)]
 use TimeoutError::Elapsed;

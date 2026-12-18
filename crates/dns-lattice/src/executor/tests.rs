@@ -113,14 +113,11 @@ fn native_timer_and_task_cancellation_work() {
     let (started, started_rx) = oneshot::channel();
     let (dropped, dropped_rx) = oneshot::channel();
     let mut tasks = TaskSet::default();
-    tasks.spawn(
-        &executor,
-        Box::pin(async move {
-            let _guard = SignalDrop(Some(dropped));
-            started.send(()).unwrap();
-            std::future::pending::<()>().await;
-        }),
-    );
+    tasks.spawn(&executor as &dyn BackgroundExecutor, async move {
+        let _guard = SignalDrop(Some(dropped));
+        started.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
     drive(&mut runtime, started_rx).unwrap();
     drop(tasks);
     drive(&mut runtime, dropped_rx).expect("task cancelled");

@@ -973,7 +973,7 @@ impl ResolverInner {
             Some(guard),
             Some(Arc::clone(stale)),
         );
-        tasks.spawn(executor, Box::pin(task));
+        tasks.spawn(executor, task);
         Ok(follower)
     }
 
@@ -1170,7 +1170,7 @@ impl ResolverInner {
         };
         let task =
             Arc::clone(self).refresh(query.clone(), group.clone(), key.clone(), hash, guard, None);
-        tasks.spawn(executor, Box::pin(task));
+        tasks.spawn(executor, task);
     }
 
     /// Fetches a fresh answer in the background and stores it, as a
