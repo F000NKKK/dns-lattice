@@ -59,7 +59,7 @@ fn native_doh_over_http_lattice(get: bool) {
                     .accept(reader, writer)
                     .await
                     .unwrap();
-                for _ in 0..2 {
+                for trailing in [false, true, false] {
                     let mut bytes = Vec::with_capacity(4096);
                     let body_start = loop {
                         if let Some(index) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -95,7 +95,10 @@ fn native_doh_over_http_lattice(get: bool) {
                     };
                     assert_eq!(answer.header.id, 0);
                     answer.header.qr = true;
-                    let body = answer.encode().unwrap();
+                    let mut body = answer.encode().unwrap();
+                    if trailing {
+                        body.push(0);
+                    }
                     let response_head = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\n\r\n",
                         body.len()
@@ -106,9 +109,13 @@ fn native_doh_over_http_lattice(get: bool) {
             };
             let request = query();
             let client = async {
-                for _ in 0..2 {
-                    let answer = backend.resolve(&request).await.unwrap();
-                    validate_response(&request, &answer, IdCheck::Match).unwrap();
+                for trailing in [false, true, false] {
+                    let answer = backend.resolve(&request).await;
+                    if trailing {
+                        assert!(matches!(answer, Err(Error::Transport(_))), "{answer:?}");
+                    } else {
+                        validate_response(&request, &answer.unwrap(), IdCheck::Match).unwrap();
+                    }
                 }
             };
             async_lattice::join!(server, client);

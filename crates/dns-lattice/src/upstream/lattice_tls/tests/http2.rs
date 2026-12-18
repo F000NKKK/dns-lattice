@@ -35,9 +35,15 @@ fn native_doh_http2_sends_get_and_post_over_negotiated_h2() {
                 .await
                 .unwrap();
             let address = listener.local_addr().unwrap();
+            let exchanges = [
+                (DohMethod::Get, false),
+                (DohMethod::Post, true),
+                (DohMethod::Post, false),
+            ];
             let server = async {
                 let handshake = RustlsServer::new(server_config);
-                for is_get in [true, false] {
+                for (method, trailing) in exchanges {
+                    let is_get = method == DohMethod::Get;
                     let (reader, writer) = listener.accept().await.unwrap().split();
                     let mut tls = handshake.accept(reader, writer).await.unwrap();
                     let mut bytes = Vec::with_capacity(4096);
@@ -134,12 +140,16 @@ fn native_doh_http2_sends_get_and_post_over_negotiated_h2() {
                     )
                     .unwrap();
                     frame(&mut out, Kind::HEADERS, 4, 1, &fields);
-                    frame(&mut out, Kind::DATA, 1, 1, &expected.encode().unwrap());
+                    let mut response = expected.encode().unwrap();
+                    if trailing {
+                        response.push(0);
+                    }
+                    frame(&mut out, Kind::DATA, 1, 1, &response);
                     write_all(&mut tls, &out).await.unwrap();
                 }
             };
             let requester = async {
-                for method in [DohMethod::Get, DohMethod::Post] {
+                for (method, trailing) in exchanges {
                     let provider = TlsProvider::new(
                         provider.clone(),
                         address,
@@ -159,9 +169,12 @@ fn native_doh_http2_sends_get_and_post_over_negotiated_h2() {
                     let query = query();
                     let answer = HttpBackend::new(Arc::new(transport), timeout)
                         .resolve(&query)
-                        .await
-                        .unwrap();
-                    validate_response(&query, &answer, IdCheck::Match).unwrap();
+                        .await;
+                    if trailing {
+                        assert!(matches!(answer, Err(Error::Transport(_))), "{answer:?}");
+                    } else {
+                        validate_response(&query, &answer.unwrap(), IdCheck::Match).unwrap();
+                    }
                 }
             };
             async_lattice::join!(server, requester);

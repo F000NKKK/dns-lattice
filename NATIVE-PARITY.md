@@ -23,7 +23,11 @@ Native DoH accepts exactly one DNS wire message per HTTP exchange
 ([RFC 8484 §6](https://www.rfc-editor.org/rfc/rfc8484.html#section-6)).
 Authenticated HTTP/1.1 GET and POST fixtures reject trailing bytes with
 HTTP 400. A sequential HTTP/2 session still serves a valid request after
-rejecting the malformed stream with HTTP 400.
+rejecting the malformed stream with HTTP 400. The client also rejects trailing
+bytes in DNS responses as an upstream transport failure without returning the
+decoded prefix.
+Native HTTP/1.1 tests reuse the TLS connection after the rejected reply;
+HTTP/2 fixtures verify a subsequent valid one-shot exchange.
 
 Both sides of the DoQ stream reject a nonzero DNS ID once the length
 prefix and ID are available, without waiting for the payload or FIN.

@@ -14,9 +14,7 @@ use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::Message;
 
-use super::{
-    IdCheck, UpstreamBackend, decode_upstream_response, encode_zero_id_query, validate_response,
-};
+use super::{IdCheck, UpstreamBackend, encode_zero_id_query, validate_response};
 
 /// The DoH request's HTTP method (RFC 8484 §4.1). Both wire formats carry
 /// the DNS query in `application/dns-message` wire format; they differ
@@ -211,7 +209,8 @@ impl UpstreamBackend for HttpBackend {
                 "DoH response exceeds DNS message limit".into(),
             ));
         }
-        let mut answer = decode_upstream_response(&response.body)?;
+        let mut answer = Message::decode_exact(&response.body)
+            .map_err(|error| Error::Transport(format!("undecodable upstream response: {error}")))?;
         validate_response(query, &answer, IdCheck::Ignore)?;
         answer.header.id = query.header.id;
         if Instant::now() >= deadline {
