@@ -181,6 +181,11 @@ pub(crate) async fn receive_message(
             return Err(bad("DoQ message ID is not zero"));
         }
     }
+    // A provider can return FIN in the same poll that runs out the
+    // budget. Don't decode a late frame or classify it as a peer error.
+    if clock.now() >= deadline {
+        return Err((REQUEST_CANCELLED, Error::Timeout));
+    }
     if end != Some(frame.len()) {
         return Err(bad("DoQ stream ended before a complete DNS message"));
     }

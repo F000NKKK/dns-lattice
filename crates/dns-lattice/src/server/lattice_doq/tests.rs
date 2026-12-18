@@ -445,6 +445,32 @@ fn finishing_at_the_deadline_reports_timeout_but_leaves_the_connection_usable() 
 }
 
 #[test]
+fn late_fin_does_not_deliver_a_frame_to_the_dns_decoder() {
+    let wire = encode_frame_with_id(&query("late.example"), 0).unwrap();
+    let clock = Arc::new(TestClock::new());
+    let deadline = clock.now() + BUDGET;
+    for length in [wire.len() - 1, wire.len()] {
+        let journal = Arc::new(Mutex::new(Log {
+            expire_at_request_eof: Some((Arc::clone(&clock), deadline)),
+            ..Log::default()
+        }));
+        let mut read = ReadHalf {
+            id: StreamId::new(0).unwrap(),
+            journal,
+            bytes: wire[..length].iter().copied().collect(),
+            fin: true,
+        };
+        *clock.0.lock().unwrap() = deadline - BUDGET;
+        let mut frame = Vec::new();
+        assert_eq!(
+            receive_message(&mut read, &mut frame, clock.as_ref(), deadline).now_or_never(),
+            Some(Err((REQUEST_CANCELLED, Error::Timeout))),
+        );
+        assert_eq!(frame, wire[..length]);
+    }
+}
+
+#[test]
 fn incomplete_request_fin_at_deadline_preserves_the_connection() {
     let (handler, calls) = handler();
     let mut incomplete = encode_frame_with_id(&query("late.example"), 0).unwrap();
