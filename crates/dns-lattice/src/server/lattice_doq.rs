@@ -1,14 +1,23 @@
 //! Inbound DoQ exchanges on an authenticated QUIC Lattice connection.
 
-use std::time::{Duration, Instant};
+use std::{
+    num::NonZeroUsize,
+    pin::pin,
+    time::{Duration, Instant},
+};
 
 use async_lattice::runtime::timer::{Clock, TimeoutError, timeout_at};
 use dns_lattice_async::wire::encode_frame_into_with_id;
 use dns_lattice_core::{Error, Result};
 use dns_lattice_model::Rcode;
+use futures_util::{
+    StreamExt,
+    future::{Either, select},
+    stream::FuturesUnordered,
+};
 use quic_lattice::{
     model::{Direction, EndpointRole},
-    platform::{Bidirectional, Connection, ReceiveStream, SendStream},
+    platform::{Connection, ReceiveStream, SendStream},
 };
 
 use super::{RequestHandler, answer::local_response};
@@ -16,6 +25,54 @@ use crate::doq::{
     Active, INTERNAL_ERROR, PROTOCOL_ERROR, REQUEST_CANCELLED, io_error, is_zone_transfer,
     receive_message, reject_keepalive, send_frame,
 };
+
+enum ExchangeFailure {
+    Stream(Error),
+    Connection(Error),
+}
+
+impl From<Error> for ExchangeFailure {
+    fn from(error: Error) -> Self {
+        Self::Stream(error)
+    }
+}
+
+impl ExchangeFailure {
+    fn into_error(self) -> Error {
+        match self {
+            Self::Stream(error) | Self::Connection(error) => error,
+        }
+    }
+}
+
+fn report_exchange(
+    result: std::result::Result<(), ExchangeFailure>,
+    report: &mut impl FnMut(Error),
+) -> Result<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(ExchangeFailure::Stream(error)) => {
+            report(error);
+            Ok(())
+        }
+        Err(ExchangeFailure::Connection(error)) => Err(error),
+    }
+}
+
+async fn admit<Q: Connection>(
+    connection: &Q,
+    deadline: Instant,
+) -> Result<Option<Active<Q::Send, Q::Receive>>> {
+    Ok(connection
+        .accept_bi(deadline)
+        .await
+        .map_err(io_error)?
+        .map(|(send, receive)| Active {
+            send: Some(send),
+            receive: Some(receive),
+            code: REQUEST_CANCELLED,
+        }))
+}
 
 impl RequestHandler {
     /// Accepts and answers one client-initiated bidirectional DoQ stream.
@@ -43,18 +100,97 @@ impl RequestHandler {
             return Err(Error::Timeout);
         }
         match timeout_at(clock, deadline, async {
-            let Some((send, receive)) = connection.accept_bi(deadline).await.map_err(io_error)?
-            else {
+            let Some(stream) = admit(connection, deadline).await? else {
                 return Ok(false);
             };
-            self.answer_lattice_doq_stream(connection, clock, deadline, (send, receive))
-                .await?;
+            self.answer_lattice_doq_stream(connection, clock, deadline, stream)
+                .await
+                .map_err(ExchangeFailure::into_error)?;
             Ok(true)
         })
         .await
         {
             Ok(result) => result,
             Err(TimeoutError::Elapsed) => Err(Error::Timeout),
+        }
+    }
+
+    /// Drives one authenticated server-side DoQ connection, with bounded
+    /// concurrent exchanges and no spawned tasks. Uses a fresh timeout for
+    /// each admission attempt and each admitted exchange.
+    ///
+    /// The caller must supply a server-side connection authenticated by
+    /// TLS 1.3 with ALPN `doq`, without early data. The caller also owns
+    /// endpoint admission and enforcement against unidirectional streams.
+    ///
+    /// Reports stream-local failures without stopping other requests. Orderly
+    /// connection end stops admissions and drains accepted streams. An idle
+    /// admission timeout drains accepted streams and returns `Error::Timeout`.
+    /// Connection errors stop all exchanges. Dropping this future cancels its
+    /// streams; the caller retains ownership of the transport connection.
+    pub async fn serve_lattice_doq_session(
+        &self,
+        connection: &impl Connection,
+        clock: &impl Clock,
+        max_in_flight: NonZeroUsize,
+        timeout: Duration,
+        mut on_stream_error: impl FnMut(Error) + Send,
+    ) -> Result<()> {
+        if timeout.is_zero() {
+            return Err(Error::Timeout);
+        }
+        let mut active = FuturesUnordered::new();
+        let mut end = None;
+        loop {
+            if end.is_some() || active.len() == max_in_flight.get() {
+                let Some(result) = active.next().await else {
+                    return end.expect("only an ended session can have no active exchanges");
+                };
+                report_exchange(result, &mut on_stream_error)?;
+                continue;
+            }
+
+            let deadline = clock.now().checked_add(timeout).ok_or(Error::Timeout)?;
+            let admission = timeout_at(clock, deadline, admit(connection, deadline));
+            let accepted = if active.is_empty() {
+                admission.await
+            } else {
+                match select(active.next(), pin!(admission)).await {
+                    Either::Left((completed, _)) => {
+                        report_exchange(
+                            completed.expect("active set was not empty"),
+                            &mut on_stream_error,
+                        )?;
+                        continue;
+                    }
+                    Either::Right((accepted, _)) => accepted,
+                }
+            };
+            let stream = match accepted {
+                Ok(Ok(Some(stream))) => stream,
+                Ok(Ok(None)) => {
+                    end = Some(Ok(()));
+                    continue;
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(TimeoutError::Elapsed) => {
+                    end = Some(Err(Error::Timeout));
+                    continue;
+                }
+            };
+            let deadline = clock.now().checked_add(timeout).ok_or(Error::Timeout)?;
+            active.push(async move {
+                match timeout_at(
+                    clock,
+                    deadline,
+                    self.answer_lattice_doq_stream(connection, clock, deadline, stream),
+                )
+                .await
+                {
+                    Ok(result) => result,
+                    Err(TimeoutError::Elapsed) => Err(Error::Timeout.into()),
+                }
+            });
         }
     }
 
@@ -65,17 +201,12 @@ impl RequestHandler {
         connection: &Q,
         clock: &impl Clock,
         deadline: Instant,
-        stream: Bidirectional<Q::Send, Q::Receive>,
-    ) -> Result<()> {
-        let mut active = Active {
-            send: Some(stream.0),
-            receive: Some(stream.1),
-            code: REQUEST_CANCELLED,
-        };
+        mut active: Active<Q::Send, Q::Receive>,
+    ) -> std::result::Result<(), ExchangeFailure> {
         // A provider can return the halves in the same poll that runs
         // out the deadline. Cancel them before reading a DNS message.
         if clock.now() >= deadline {
-            return Err(Error::Timeout);
+            return Err(Error::Timeout.into());
         }
         let stream = active.send.as_ref().unwrap().id();
         let valid = stream == active.receive.as_ref().unwrap().id()
@@ -84,9 +215,9 @@ impl RequestHandler {
         if !valid {
             active.code = INTERNAL_ERROR;
             let _ = connection.close(INTERNAL_ERROR);
-            return Err(Error::Transport(
+            return Err(ExchangeFailure::Connection(Error::Transport(
                 "DoQ endpoint returned invalid stream halves".into(),
-            ));
+            )));
         }
 
         let mut frame = Vec::new();
@@ -99,26 +230,29 @@ impl RequestHandler {
         .await;
         // Do not close the shared connection from a late receive result.
         if clock.now() >= deadline {
-            return Err(Error::Timeout);
+            return Err(Error::Timeout.into());
         }
         let query = match received {
             Ok(query) if !query.header.qr => query,
             Ok(_) => {
                 let _ = connection.close(PROTOCOL_ERROR);
                 active.code = PROTOCOL_ERROR;
-                return Err(Error::Transport("DoQ client sent a response".into()));
+                return Err(ExchangeFailure::Connection(Error::Transport(
+                    "DoQ client sent a response".into(),
+                )));
             }
             Err((code, error)) => {
+                active.code = code;
                 if code == PROTOCOL_ERROR || code == INTERNAL_ERROR {
                     let _ = connection.close(code);
+                    return Err(ExchangeFailure::Connection(error));
                 }
-                active.code = code;
-                return Err(error);
+                return Err(error.into());
             }
         };
         drop(active.receive.take());
         if clock.now() >= deadline {
-            return Err(Error::Timeout);
+            return Err(Error::Timeout.into());
         }
         let mut answer = if is_zone_transfer(&query) {
             local_response(&query, Rcode::NotImp)
@@ -136,13 +270,13 @@ impl RequestHandler {
             encode_frame_into_with_id(&failure, 0, &mut frame)?;
         }
         if clock.now() >= deadline {
-            return Err(Error::Timeout);
+            return Err(Error::Timeout.into());
         }
         send_frame(active.send.as_mut().unwrap(), &frame, clock, deadline)
             .await
             .map_err(io_error)?;
         if clock.now() >= deadline {
-            return Err(Error::Timeout);
+            return Err(Error::Timeout.into());
         }
         active
             .send

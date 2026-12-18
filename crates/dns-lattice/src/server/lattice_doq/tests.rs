@@ -813,3 +813,73 @@ fn rejects_a_nonzero_request_id_without_waiting_for_the_payload_or_fin() {
     assert!(log.sent.is_empty());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn session_obeys_stream_limit_and_keeps_serving_after_a_local_timeout() {
+    crate::test_runtime::run_with(|runtime| async move {
+        for limit in [1, 2] {
+            let (handler, calls) = handler();
+            let first = encode_frame_with_id(&query("stalled.example"), 0).unwrap();
+            let next = query("after-stall.example");
+            let second = encode_frame_with_id(&next, 0).unwrap();
+            let conn = TestConnection::new([(first, false), (second, true)]);
+            let clock = crate::test_runtime::ManualExecutor::new(runtime.clone());
+            let errors = Mutex::new(Vec::new());
+            let mut session = pin!(handler.serve_lattice_doq_session(
+                &conn,
+                &clock,
+                NonZeroUsize::new(limit).unwrap(),
+                BUDGET,
+                |error| errors.lock().unwrap().push(error),
+            ));
+            let mut cx = Context::from_waker(Waker::noop());
+            for _ in 0..64 {
+                assert!(session.as_mut().poll(&mut cx).is_pending());
+            }
+            assert_eq!(conn.ids.load(Ordering::SeqCst), limit);
+            {
+                let log = conn.journal.lock().unwrap();
+                assert_eq!(log.sent.len(), limit - 1);
+                assert!(log.reset.is_empty() && log.close.is_empty());
+            }
+            assert!(errors.lock().unwrap().is_empty());
+            clock.advance(BUDGET);
+            assert_eq!(session.await, Ok(()));
+
+            assert_eq!(&*errors.lock().unwrap(), &[Error::Timeout]);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            let log = conn.journal.lock().unwrap();
+            assert_eq!(log.sent.len(), 1);
+            assert_eq!(log.sent[0].0, 4);
+            assert_eq!(decode(&log.sent[0].1).questions, next.questions);
+            assert_eq!(log.reset, [(0, REQUEST_CANCELLED.get())]);
+            assert_eq!(log.stop, [(0, REQUEST_CANCELLED.get())]);
+            assert!(log.close.is_empty());
+        }
+    });
+}
+
+#[test]
+fn a_session_protocol_error_cancels_the_other_admitted_streams() {
+    let (handler, calls) = handler();
+    let partial = encode_frame_with_id(&query("incomplete.example"), 0).unwrap();
+    let mut response = query("not-a-query.example");
+    response.header.qr = true;
+    let invalid = encode_frame_with_id(&response, 0).unwrap();
+    let conn = TestConnection::new([(partial, false), (invalid, true)]);
+    let clock = TestClock::new();
+    let result = crate::test_runtime::run(handler.serve_lattice_doq_session(
+        &conn,
+        &clock,
+        NonZeroUsize::new(2).unwrap(),
+        BUDGET,
+        |error| panic!("connection error was reported as stream-local: {error}"),
+    ));
+    assert!(matches!(result, Err(Error::Transport(_))));
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let log = conn.journal.lock().unwrap();
+    assert!(log.sent.is_empty());
+    assert_eq!(log.close, [PROTOCOL_ERROR.get()]);
+    assert!(log.reset.contains(&(0, REQUEST_CANCELLED.get())));
+    assert!(log.reset.contains(&(4, PROTOCOL_ERROR.get())));
+}
