@@ -119,13 +119,19 @@ pub use lattice_doq::{
     LatticeDoqBackend, LatticeDoqConfig, LatticeDoqOnConnection, resolve_lattice_doq_on_connection,
 };
 
+#[cfg(any(feature = "lattice-http", feature = "lattice-http3"))]
+mod lattice_doh_wire;
 #[cfg(feature = "lattice-http")]
 mod lattice_http;
+#[cfg(feature = "lattice-http3")]
+mod lattice_http3;
 pub use http_transport::{
     DohBody, DohMethod, DohResponse, DohTransport, HttpBackend, MAX_DNS_MESSAGE,
 };
 #[cfg(feature = "lattice-http")]
 pub use lattice_http::LatticeDohTransport;
+#[cfg(feature = "lattice-http3")]
+pub use lattice_http3::LatticeDoh3Transport;
 
 mod nameservers;
 pub use nameservers::{NameServerBalancer, NameServerPool, RoundRobin};

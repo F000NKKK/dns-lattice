@@ -106,6 +106,7 @@ FEATURES = {
         "lattice-http": {"lattice-tls", f"dep:{HTTP}", f"{HTTP}/tls"},
         "lattice-doq": {f"dep:{QUIC}"},
         "lattice-http2": {"lattice-http", f"{HTTP}/http2-server"},
+        "lattice-http3": {f"dep:{HTTP}", f"{HTTP}/http3", f"dep:{QUIC}"},
         # Legacy profiles remain isolated and may be removed by coordinated migration.
         "tokio-runtime": {"dep:tokio"},
         "tls-aws-lc": {"rustls?/aws-lc-rs", "hyper-rustls?/aws-lc-rs", "quinn?/rustls-aws-lc-rs"},
@@ -263,6 +264,10 @@ class BoundaryTests(unittest.TestCase):
     def test_native_http_no_legacy(self):
         self.package(FACADE)["features"]["lattice-http"].append("doh")
         self.assertTrue(any("feature 'lattice-http'" in e for e in violations(self.data)))
+
+    def test_http3_profile_no_legacy(self):
+        self.package(FACADE)["features"]["lattice-http3"].append("doh")
+        self.assertTrue(any("feature 'lattice-http3'" in e for e in violations(self.data)))
 
     def test_materia_boundary(self):
         self.dependency(FACADE, MATERIA)["features"] = ["runtime-dispatch"]

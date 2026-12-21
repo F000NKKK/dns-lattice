@@ -1,5 +1,5 @@
 //! Native HTTP/1.1 and HTTP/2 DNS-over-HTTPS listeners.
-use std::{future::Future, io, num::NonZeroUsize};
+use std::{future::Future, io, num::NonZeroUsize, time::Instant};
 
 use async_lattice::{
     io::{AsyncRead, AsyncWrite},
@@ -12,7 +12,7 @@ use http_lattice::{
     http1::{RequestReader, write_response_until},
     model::{Headers, Request, RequestTarget, Response, StatusCode, Version, semantics::trim_ows},
 };
-use tls_lattice::platform::{DuplexTlsSession, ServerHandshake};
+use tls_lattice::platform::{DuplexTlsSession, ServerHandshake, TlsSession};
 use transport_lattice::platform::{TcpConnection, TcpListener};
 
 use super::{
@@ -52,6 +52,25 @@ impl Protocol {
             Self::Http2(_) => http_lattice::platform::HttpAlpn::Http2,
         }
     }
+}
+
+async fn accept_doh_session<S: TlsSession>(
+    handshake: impl Future<Output = io::Result<S>>,
+    protocol: Protocol,
+    clock: &impl Clock,
+    end: Instant,
+) -> io::Result<S> {
+    timeout_at(clock, end, async {
+        let session = handshake.await?;
+        // Completion and ALPN can occur in the same poll. Do not start
+        // close-notify I/O for a session whose TLS budget already elapsed.
+        if clock.now() >= end {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        protocol.alpn().validate_session(session).await
+    })
+    .await
+    .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
 }
 
 fn io_error(error: io::Error) -> Error {
@@ -188,10 +207,12 @@ impl RequestHandler {
                     return;
                 };
                 let (rx, tx) = connection.split();
-                let Ok(Ok(session)) = timeout_at(clock, end, async {
-                    let session = handshake.accept(rx, tx).await?;
-                    protocol.alpn().validate_session(session).await
-                })
+                let Ok(session) = accept_doh_session(
+                    async { handshake.accept(rx, tx).await },
+                    protocol,
+                    clock,
+                    end,
+                )
                 .await
                 else {
                     return;
@@ -397,6 +418,105 @@ fn decode_query_parameter(encoded: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn listener_skips_alpn_and_close_when_handshake_finishes_at_its_deadline() {
+        use std::{
+            future::pending,
+            sync::atomic::{AtomicBool, Ordering},
+            task::{Context, Poll, Waker},
+            time::Duration,
+        };
+
+        struct ClockAtDeadline<'a> {
+            start: Instant,
+            end: Instant,
+            elapsed: &'a AtomicBool,
+        }
+        impl Clock for ClockAtDeadline<'_> {
+            fn now(&self) -> Instant {
+                if self.elapsed.load(Ordering::Relaxed) {
+                    self.end
+                } else {
+                    self.start
+                }
+            }
+            async fn sleep_until(&self, _: Instant) {
+                pending().await
+            }
+        }
+
+        #[derive(Default)]
+        struct Events {
+            alpn: AtomicBool,
+            close: AtomicBool,
+        }
+
+        struct BadAlpnSession<'a>(&'a Events);
+        impl AsyncRead for BadAlpnSession<'_> {
+            async fn read_append(&mut self, _: &mut Vec<u8>) -> io::Result<usize> {
+                panic!("unexpected application read")
+            }
+        }
+        impl AsyncWrite for BadAlpnSession<'_> {
+            async fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                panic!("unexpected application write")
+            }
+            async fn flush(&mut self) -> io::Result<()> {
+                panic!("unexpected application flush")
+            }
+        }
+        impl TlsSession for BadAlpnSession<'_> {
+            fn version(&self) -> tls_lattice::model::TlsVersion {
+                tls_lattice::model::TlsVersion::Tls13
+            }
+            fn alpn(&self) -> Option<&[u8]> {
+                self.0.alpn.store(true, Ordering::Relaxed);
+                Some(b"unexpected")
+            }
+            async fn close(self) -> io::Result<()> {
+                self.0.close.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+
+        let start = Instant::now();
+        for elapsed_on_return in [true, false] {
+            let elapsed = AtomicBool::new(false);
+            let clock = ClockAtDeadline {
+                start,
+                end: start + Duration::from_secs(3),
+                elapsed: &elapsed,
+            };
+            let events = Events::default();
+            let handshake = async {
+                elapsed.store(elapsed_on_return, Ordering::Relaxed);
+                Ok(BadAlpnSession(&events))
+            };
+            let mut accept = std::pin::pin!(accept_doh_session(
+                handshake,
+                Protocol::Http1,
+                &clock,
+                clock.end,
+            ));
+            let Poll::Ready(Err(error)) = accept
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                panic!("the scripted handshake must fail in one poll");
+            };
+            assert_eq!(
+                error.kind(),
+                if elapsed_on_return {
+                    io::ErrorKind::TimedOut
+                } else {
+                    io::ErrorKind::InvalidData
+                },
+            );
+            assert_eq!(events.alpn.load(Ordering::Relaxed), !elapsed_on_return);
+            assert_eq!(events.close.load(Ordering::Relaxed), !elapsed_on_return);
+        }
+    }
 
     #[test]
     fn decodes_canonical_unpadded_base64url() {

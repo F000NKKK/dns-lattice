@@ -65,7 +65,14 @@ where
                 if shutdown.as_mut().poll(cx).is_ready() {
                     return Poll::Ready(Ok(None));
                 }
-                while let Poll::Ready(Some(())) = Pin::new(&mut connections).poll_next(cx) {}
+                if !connections.is_empty() {
+                    while let Poll::Ready(Some(())) = Pin::new(&mut connections).poll_next(cx) {}
+                    // A connection can signal shutdown while being polled.
+                    // Check again before admitting another queued connection.
+                    if shutdown.as_mut().poll(cx).is_ready() {
+                        return Poll::Ready(Ok(None));
+                    }
+                }
                 if connections.len() < max_connections.get() {
                     return accept.as_mut().poll(cx);
                 }
@@ -141,5 +148,29 @@ mod tests {
         assert_eq!(serve.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
         assert_eq!(accepted.load(Ordering::SeqCst), 2);
         assert_eq!(dropped.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn finishing_a_connection_can_stop_the_listener_before_it_accepts_again() {
+        let accepted = AtomicUsize::new(0);
+        let stopped = AtomicBool::new(false);
+        let mut serve = std::pin::pin!(serve_accepted_until(
+            || {
+                accepted.fetch_add(1, Ordering::SeqCst);
+                std::future::ready(Ok(Some(())))
+            },
+            NonZeroUsize::MIN,
+            poll_fn(|_| if stopped.load(Ordering::SeqCst) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }),
+            |()| async {
+                stopped.store(true, Ordering::SeqCst);
+            },
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(serve.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
     }
 }

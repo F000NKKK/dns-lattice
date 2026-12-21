@@ -41,6 +41,9 @@ struct Observations {
     stops: Vec<(u64, u64)>,
     resets: Vec<(u64, u64)>,
     connects: u8,
+    opens: usize,
+    expire_at_connect: Option<(Arc<Mutex<Instant>>, Instant)>,
+    expire_at_open: Option<(Arc<Mutex<Instant>>, Instant)>,
     closes: Vec<u64>,
     response_reads: usize,
     expire_at_finish: Option<(Arc<Mutex<Instant>>, Instant)>,
@@ -81,7 +84,13 @@ impl ClientEndpoint for Endpoint {
     ) -> io::Result<Conn> {
         assert_eq!(remote, "[::1]:853".parse().unwrap());
         assert_eq!(expected_name, "resolver.example");
-        self.journal.lock().unwrap().connects += 1;
+        {
+            let mut journal = self.journal.lock().unwrap();
+            journal.connects += 1;
+            if let Some((clock, deadline)) = journal.expire_at_connect.take() {
+                *clock.lock().unwrap() = deadline;
+            }
+        }
         Ok(Conn {
             journal: Arc::clone(&self.journal),
             receiver: Arc::new(Mutex::new(Some(Receiver {
@@ -100,6 +109,13 @@ impl Connection for Conn {
     type Receive = Receiver;
 
     async fn open_bi(&self, _: Instant) -> io::Result<Bidirectional<Sender, Receiver>> {
+        {
+            let mut journal = self.journal.lock().unwrap();
+            journal.opens += 1;
+            if let Some((clock, deadline)) = journal.expire_at_open.take() {
+                *clock.lock().unwrap() = deadline;
+            }
+        }
         let receiver = self.receiver.lock().unwrap().take().unwrap();
         Ok((Sender(Arc::clone(&self.journal), receiver.id), receiver))
     }
@@ -343,6 +359,58 @@ fn rejects_id_mismatch_short_frame_trailing_data_or_unrelated_answer() {
         assert_eq!(journal.connects, 1);
         assert_eq!(journal.closes, [2]);
     }
+}
+
+#[test]
+fn connect_at_deadline_does_not_open_a_doq_stream() {
+    let query = query();
+    let (backend, journal) = setup(response(&query, 0), true);
+    let deadline = backend.clock.now() + backend.config.timeout;
+    journal.lock().unwrap().expire_at_connect = Some((Arc::clone(&backend.clock.0), deadline));
+    assert!(matches!(
+        backend.resolve(&query).now_or_never().unwrap(),
+        Err(Error::Timeout)
+    ));
+    let state = journal.lock().unwrap();
+    assert_eq!(state.connects, 1);
+    assert_eq!(state.opens, 0);
+    assert!(state.writes.is_empty());
+    assert!(state.resets.is_empty());
+    assert!(state.stops.is_empty());
+    assert_eq!(state.closes, [REQUEST_CANCELLED.get()]);
+}
+
+#[test]
+fn open_at_deadline_cancels_returned_halves_without_closing_shared_connection() {
+    let query = query();
+    let (backend, journal) = setup(response(&query, 0), true);
+    let deadline = backend.clock.now() + backend.config.timeout;
+    let connection = backend
+        .endpoint
+        .connect(backend.config.server, &backend.config.server_name, deadline)
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    let mut invalid_id = connection.receiver.lock().unwrap();
+    invalid_id.as_mut().unwrap().id = StreamId::new(1).unwrap();
+    drop(invalid_id);
+    journal.lock().unwrap().expire_at_open = Some((Arc::clone(&backend.clock.0), deadline));
+
+    let result = resolve_lattice_doq_on_connection(
+        &connection,
+        &backend.clock,
+        backend.config.timeout,
+        &query,
+    )
+    .now_or_never()
+    .unwrap();
+    assert!(matches!(result, Err(Error::Timeout)));
+    let state = journal.lock().unwrap();
+    assert_eq!(state.opens, 1);
+    assert!(state.writes.is_empty());
+    assert_eq!(state.resets, [(1, REQUEST_CANCELLED.get())]);
+    assert_eq!(state.stops, [(1, REQUEST_CANCELLED.get())]);
+    assert!(state.closes.is_empty());
 }
 
 #[test]

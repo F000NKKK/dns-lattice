@@ -7,11 +7,11 @@ use async_trait::async_trait;
 use dns_lattice_core::{Error, Result};
 use http_lattice::{
     http1::{Http1Client, TlsProvider},
-    model::{Method, Request, RequestTarget},
+    model::Request,
     platform::{HttpClient, StreamProvider},
 };
 
-use super::{DohMethod, DohResponse, DohTransport, MAX_DNS_MESSAGE};
+use super::{DohMethod, DohResponse, DohTransport, MAX_DNS_MESSAGE, lattice_doh_wire as wire};
 
 #[cfg(feature = "lattice-http2")]
 use http_lattice::{
@@ -125,10 +125,7 @@ where
         authority: String,
         target: String,
     ) -> Result<Self> {
-        RequestTarget::new(target.as_str()).map_err(transport)?;
-        if !http_lattice::model::semantics::valid_authority(authority.as_bytes()) {
-            return Err(Error::Transport("invalid DoH authority".into()));
-        }
+        wire::validate_endpoint(&authority, &target)?;
         Ok(Self {
             client,
             authority,
@@ -171,111 +168,19 @@ where
         timeout: Duration,
         max_response_bytes: usize,
     ) -> Result<DohResponse> {
-        let deadline = self
-            .client
-            .clock()
-            .now()
-            .checked_add(timeout)
-            .ok_or_else(|| Error::Transport("DoH deadline exceeds clock range".into()))?;
-        if timeout.is_zero() {
-            return Err(Error::Timeout);
-        }
-        if query.len() > MAX_DNS_MESSAGE {
-            return Err(Error::MessageTooLong);
-        }
-        let (method, target, body) = match self.method {
-            DohMethod::Post => ("POST", self.target.clone(), query),
-            DohMethod::Get => {
-                let path = self
-                    .target
-                    .split_once('?')
-                    .map_or(self.target.as_str(), |(path, _)| path);
-                let mut target =
-                    String::with_capacity(path.len() + 5 + query.len().div_ceil(3) * 4);
-                target.push_str(path);
-                target.push_str("?dns=");
-                append_base64url(&query, &mut target);
-                ("GET", target, Vec::new())
-            }
-        };
-        let mut request = Request::new(
-            Method::new(method).map_err(transport)?,
-            RequestTarget::new(target).map_err(transport)?,
-            body,
-        );
-        request
-            .headers
-            .insert("host", self.authority.as_bytes())
-            .map_err(transport)?;
-        if self.method == DohMethod::Post {
-            request
-                .headers
-                .insert("content-type", b"application/dns-message".as_slice())
-                .map_err(transport)?;
-        }
-        request
-            .headers
-            .insert("accept", b"application/dns-message".as_slice())
-            .map_err(transport)?;
-        request
-            .headers
-            .insert("accept-encoding", b"identity".as_slice())
-            .map_err(transport)?;
+        let (request, deadline) = wire::request(
+            self.method,
+            &self.authority,
+            &self.target,
+            query,
+            self.client.clock().now(),
+            timeout,
+        )?;
         let response = self
             .client
             .execute(request, deadline, max_response_bytes.min(MAX_DNS_MESSAGE))
             .await
             .map_err(transport)?;
-        let mut types = response.headers.values("content-type");
-        let content_type = types
-            .next()
-            .map(|value| std::str::from_utf8(value).map(str::to_owned))
-            .transpose()
-            .map_err(|_| Error::Transport("invalid DoH Content-Type".into()))?;
-        if types.next().is_some()
-            || response
-                .headers
-                .values("content-encoding")
-                .any(|value| !value.eq_ignore_ascii_case(b"identity"))
-        {
-            return Err(Error::Transport("ambiguous or encoded DoH response".into()));
-        }
-        Ok(DohResponse {
-            status: response.status.as_u16(),
-            content_type,
-            body: response.body,
-        })
-    }
-}
-
-/// RFC 4648 URL-safe alphabet, with no trailing padding (RFC 8484).
-fn append_base64url(query: &[u8], target: &mut String) {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    for chunk in query.chunks(3) {
-        let bits = u32::from(chunk[0]) << 16
-            | u32::from(chunk.get(1).copied().unwrap_or(0)) << 8
-            | u32::from(chunk.get(2).copied().unwrap_or(0));
-        for shift in [18, 12, 6, 0].into_iter().take(chunk.len() + 1) {
-            target.push(char::from(ALPHABET[((bits >> shift) & 63) as usize]));
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn encodes_url_safe_base64_without_padding() {
-        for (input, expected) in [
-            (b"".as_slice(), ""),
-            (b"f".as_slice(), "Zg"),
-            (b"fo".as_slice(), "Zm8"),
-            (b"foo".as_slice(), "Zm9v"),
-            (&[0xfb, 0xff], "-_8"),
-            (&[0xff, 0xff, 0xff], "____"),
-        ] {
-            let mut actual = String::from("/dns-query?dns=");
-            super::append_base64url(input, &mut actual);
-            assert_eq!(actual, format!("/dns-query?dns={expected}"));
-        }
+        wire::response(response)
     }
 }

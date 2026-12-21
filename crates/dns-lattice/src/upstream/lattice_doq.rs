@@ -193,25 +193,30 @@ async fn exchange(
     mut frame: Vec<u8>,
 ) -> std::result::Result<Message, (ApplicationErrorCode, Error)> {
     let local_io = |error| (REQUEST_CANCELLED, io_error(error));
+    // A one-shot connection can finish authentication on the deadline.
+    // The outer timer cannot prevent more I/O in that same poll.
+    if clock.now() >= deadline {
+        return Err((REQUEST_CANCELLED, Error::Timeout));
+    }
     let (send, receive) = connection.open_bi(deadline).await.map_err(local_io)?;
-    let id = send.id();
-    let valid = id == receive.id()
-        && id.initiator() == EndpointRole::Client
-        && id.direction() == Direction::Bidirectional;
     let mut active = Active {
         send: Some(send),
         receive: Some(receive),
         code: REQUEST_CANCELLED,
     };
+    if clock.now() >= deadline {
+        return Err((REQUEST_CANCELLED, Error::Timeout));
+    }
+    let id = active.send.as_ref().unwrap().id();
+    let valid = id == active.receive.as_ref().unwrap().id()
+        && id.initiator() == EndpointRole::Client
+        && id.direction() == Direction::Bidirectional;
     if !valid {
         active.code = INTERNAL_ERROR;
         return Err((
             INTERNAL_ERROR,
             Error::Transport("DoQ endpoint returned invalid stream halves".into()),
         ));
-    }
-    if clock.now() >= deadline {
-        return Err((REQUEST_CANCELLED, Error::Timeout));
     }
     send_frame(active.send.as_mut().unwrap(), &frame, clock, deadline)
         .await

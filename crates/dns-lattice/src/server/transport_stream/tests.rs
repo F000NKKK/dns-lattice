@@ -184,3 +184,51 @@ fn native_tcp_listener_releases_admission_when_a_served_peer_disconnects() {
         result.unwrap();
     });
 }
+
+#[test]
+fn native_tcp_shutdown_does_not_admit_a_queued_peer_after_the_last_session() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    crate::test_runtime::run_with(|handle| async move {
+        let provider = NativeProvider::new(handle.reactor().clone());
+        let listener = TcpBind::bind(&provider, "127.0.0.1:0".parse().unwrap())
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+
+        let accepted = AtomicUsize::new(0);
+        let (ready, entered) = oneshot::channel();
+        let (release, finish) = oneshot::channel();
+        let (stop, shutdown) = oneshot::channel();
+        let mut first_session = Some((ready, finish, stop));
+        let server = serve_connections_until(
+            &listener,
+            NonZeroUsize::MIN,
+            async { shutdown.await.unwrap() },
+            |connection| {
+                accepted.fetch_add(1, Ordering::Relaxed);
+                let session = first_session.take();
+                async move {
+                    let _connection = connection;
+                    if let Some((ready, finish, stop)) = session {
+                        ready.send(()).unwrap();
+                        finish.await.unwrap();
+                        stop.send(()).unwrap();
+                    }
+                }
+            },
+        );
+        let client = async {
+            let first = TcpConnector::connect(&provider, address).await.unwrap();
+            entered.await.unwrap();
+            // The handshake completes while the only admitted session holds
+            // capacity. The peer is waiting in the actual kernel backlog.
+            let second = TcpConnector::connect(&provider, address).await.unwrap();
+            release.send(()).unwrap();
+            (first, second)
+        };
+        let (result, _peers) = async_lattice::join!(server, client);
+        result.unwrap();
+        assert_eq!(accepted.load(Ordering::Relaxed), 1);
+    });
+}

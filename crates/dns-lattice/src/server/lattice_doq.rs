@@ -151,19 +151,21 @@ impl RequestHandler {
             }
 
             let deadline = clock.now().checked_add(timeout).ok_or(Error::Timeout)?;
-            let admission = timeout_at(clock, deadline, admit(connection, deadline));
-            let accepted = if active.is_empty() {
-                admission.await
-            } else {
-                match select(active.next(), pin!(admission)).await {
+            let mut admission = pin!(timeout_at(clock, deadline, admit(connection, deadline)));
+            let accepted = loop {
+                if active.is_empty() {
+                    break admission.await;
+                }
+                // Drive the same admission future while earlier streams finish.
+                // Recreating it could cancel provider work and renew its deadline.
+                match select(active.next(), admission.as_mut()).await {
                     Either::Left((completed, _)) => {
                         report_exchange(
                             completed.expect("active set was not empty"),
                             &mut on_stream_error,
                         )?;
-                        continue;
                     }
-                    Either::Right((accepted, _)) => accepted,
+                    Either::Right((accepted, _)) => break accepted,
                 }
             };
             let stream = match accepted {

@@ -4,7 +4,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker},
     time::Instant,
@@ -171,12 +171,19 @@ impl ReceiveStream for ReadHalf {
     }
 }
 
+#[derive(Default)]
+struct AdmissionGate {
+    opened: AtomicBool,
+    attempts: Mutex<Vec<Instant>>,
+}
+
 struct TestConnection {
     streams: Mutex<VecDeque<(Vec<u8>, bool)>>,
     ids: AtomicUsize,
     journal: Journal,
     expire_at_accept: Option<Arc<TestClock>>,
     expire_at_next_finish: Mutex<Option<Arc<TestClock>>>,
+    wait_for_second: Option<AdmissionGate>,
 }
 
 impl TestConnection {
@@ -187,6 +194,7 @@ impl TestConnection {
             journal: Journal::default(),
             expire_at_accept: None,
             expire_at_next_finish: Mutex::new(None),
+            wait_for_second: None,
         }
     }
 }
@@ -203,6 +211,19 @@ impl Connection for TestConnection {
         &self,
         deadline: Instant,
     ) -> io::Result<Option<Bidirectional<WriteHalf, ReadHalf>>> {
+        if self.ids.load(Ordering::SeqCst) == 1
+            && let Some(gate) = &self.wait_for_second
+        {
+            gate.attempts.lock().unwrap().push(deadline);
+            std::future::poll_fn(|_| {
+                if gate.opened.load(Ordering::SeqCst) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+        }
         if let Some(clock) = &self.expire_at_accept {
             *clock.0.lock().unwrap() = deadline;
         }
@@ -857,6 +878,78 @@ fn session_obeys_stream_limit_and_keeps_serving_after_a_local_timeout() {
             assert!(log.close.is_empty());
         }
     });
+}
+
+#[test]
+fn completing_an_exchange_preserves_the_pending_admission_and_its_deadline() {
+    use dns_lattice_model::{Edns, EdnsOption};
+
+    for expire in [true, false] {
+        let (handler, calls) = handler();
+        let mut first = query("fragmented.example");
+        let mut edns = Edns::new(1232);
+        edns.push_option(EdnsOption::new(12, vec![0; 320]).unwrap());
+        first.set_edns(Some(edns));
+        let next = query("next.example");
+        let mut conn = TestConnection::new(
+            [&first, &next].map(|message| (encode_frame_with_id(message, 0).unwrap(), true)),
+        );
+        conn.wait_for_second = Some(AdmissionGate::default());
+        let gate = conn.wait_for_second.as_ref().unwrap();
+        let clock = TestClock::new();
+        let started = clock.now();
+        let deadline = started + BUDGET;
+        let mut session = pin!(handler.serve_lattice_doq_session(
+            &conn,
+            &clock,
+            NonZeroUsize::new(2).unwrap(),
+            BUDGET,
+            |error| panic!("the admitted exchange failed: {error}"),
+        ));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(session.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(*gate.attempts.lock().unwrap(), [deadline]);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        *clock.0.lock().unwrap() = started + BUDGET / 2;
+        for _ in 0..32 {
+            assert!(session.as_mut().poll(&mut cx).is_pending());
+            if !conn.journal.lock().unwrap().sent.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(conn.journal.lock().unwrap().sent.len(), 1);
+        assert_eq!(*gate.attempts.lock().unwrap(), [deadline]);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        if expire {
+            *clock.0.lock().unwrap() = deadline;
+            assert_eq!(
+                session.as_mut().poll(&mut cx),
+                Poll::Ready(Err(Error::Timeout))
+            );
+            assert_eq!(conn.ids.load(Ordering::SeqCst), 1);
+        } else {
+            gate.opened.store(true, Ordering::SeqCst);
+            let mut ended = false;
+            for _ in 0..32 {
+                if let Poll::Ready(result) = session.as_mut().poll(&mut cx) {
+                    assert_eq!(result, Ok(()));
+                    ended = true;
+                    break;
+                }
+            }
+            assert!(ended);
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                decode(&conn.journal.lock().unwrap().sent[1].1).questions,
+                next.questions
+            );
+        }
+        assert_eq!(*gate.attempts.lock().unwrap(), [deadline]);
+        let log = conn.journal.lock().unwrap();
+        assert!(log.reset.is_empty() && log.close.is_empty());
+    }
 }
 
 #[test]

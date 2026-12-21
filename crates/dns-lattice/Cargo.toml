@@ -36,6 +36,7 @@ lattice-tls-aws-lc = ["lattice-tls", "tls-lattice/rustls-aws-lc"]
 lattice-http = ["lattice-tls", "dep:http-lattice", "http-lattice/tls"]
 lattice-doq = ["dep:quic-lattice"]
 lattice-http2 = ["lattice-http", "http-lattice/http2-server"]
+lattice-http3 = ["dep:http-lattice", "http-lattice/http3", "dep:quic-lattice"]
 tls-aws-lc = ["rustls?/aws-lc-rs", "hyper-rustls?/aws-lc-rs", "quinn?/rustls-aws-lc-rs"]
 # Enables rustls's ring provider for caller-supplied TLS configurations.
 tls-ring = ["rustls?/ring", "hyper-rustls?/ring", "quinn?/rustls-ring"]

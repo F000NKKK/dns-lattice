@@ -15,7 +15,7 @@ gate.
 | DoT upstream and listener | TLS Lattice client/server and bounded sessions | Verify certificate failures, deadlines, pool reuse, concurrent handshakes and separate Ring/AWS-LC profiles. |
 | DoH over HTTP/1.1 upstream and listener | Native GET/POST client and TLS listener via the shared HTTP Lattice HTTP/1.1 codec; one authenticated connection covers GET, POST and HTTP policy errors | Verify admission, deadlines and shutdown on all native platforms; compare malformed HTTP behavior against 1.2. |
 | DoH over HTTP/2 upstream and listener | Native GET/POST client and TLS listener via HTTP Lattice, with required h2 ALPN. One-shot client and default listener; opt-in sequential listener bounded by count and a single connection deadline. | Add client reuse and multiplexing. Verify deadlines, bounded bodies, and cancellation on each native platform. |
-| DoH over HTTP/3, upstream and listener | Authenticated native QUIC loopback exchanges DNS; this is a transport fixture, not a DNS backend. | Wire the public client and listener to a production QUIC endpoint and verify live interoperability. |
+| DoH over HTTP/3, upstream and listener | Opt-in `lattice-http3` exposes the public DoH client adapter over a caller-provided HTTP/3/QUIC endpoint. Scripted streams exercise the real framing and DNS backend. | Supply a production QUIC endpoint, wire the listener, and verify authenticated live interoperability. Neither the scripted test nor the standalone QUIC transport fixture closes this gate. |
 | DoQ, upstream and listener | `lattice-doq`: one client exchange per query over injected QUIC Lattice; the server can drive a bounded concurrent session with `RequestHandler::serve_lattice_doq_session`, and the resolver can reuse an authenticated connection through `LatticeDoqOnConnection`; scripted tests cover concurrent streams and deadlines during partial reads and writes | Wire an authenticated native socket endpoint, add client connection pooling and listener admission, and verify live interoperability. |
 | Integrated inbound server | Native UDP and TCP share a handler; stopping UDP drops its pending query without closing TCP. Native DoT and each of DoH/1.1 and DoH/2 can share a resolver: stopping DoT drops only its pending query, while DoH still serves both cached and fresh answers. | Verify mixed secure-listener admission, timeouts, failure isolation and simultaneous shutdown on all platforms. |
 
@@ -30,14 +30,19 @@ reply after out-of-order delivery of the request. Its DoQ fixture negotiates
 including receive-slot backpressure and separate FINs.
 
 These fixtures drive transport primitives explicitly. They do not provide the
-production QUIC endpoint, listener admission, connection pool, or public DNS
-resolver integration. To close the gate, connect the public DoH/3 client and
-listener to that endpoint, verify request and response identity, TLS rejection,
+production QUIC endpoint, listener admission or connection pool. To close the
+gate, exercise the public DoH/3 client and listener on such an endpoint and
+verify request and response identity, TLS rejection,
 deadlines, cancellation, and resource release over native sockets, and then
 verify interoperability. Do not treat the fixtures as comparable Hickory
 benchmarks.
 
 ## Native protocol checks
+
+The standalone `lattice-http3` CI step checks the normal/build dependency
+graph, requires its DNS identity and cancellation tests to be discovered, and
+runs the injected-provider cases. It does not launch a QUIC listener or
+establish native DoH/3 interoperability.
 
 Native DoH accepts exactly one DNS wire message per HTTP exchange
 ([RFC 8484 §6](https://www.rfc-editor.org/rfc/rfc8484.html#section-6)).
@@ -60,6 +65,18 @@ checks that the waiting caller is woken and uses a new stream on the same
 connection. Only the abandoned receive half is stopped; no timer is advanced
 and the waiting caller gets its own DNS ID. This is a scripted provider test,
 not a native QUIC interoperability test.
+
+The DoQ session keeps the same pending stream admission and deadline while
+an earlier exchange completes. A scripted connection checks that the
+provider observes only one attempt and that it can either succeed or time
+out at the original deadline, without closing the shared connection.
+
+The DoQ client checks its original deadline before opening a stream and
+again before inspecting the returned stream halves. When a provider returns
+on the deadline, a late one-shot connection opens no stream, and a late
+stream is cancelled without closing the caller's shared connection. Scripted
+providers make both boundaries deterministic without requiring a network
+endpoint.
 
 On the server side, `dropping_a_server_exchange_cancels_only_its_pending_resolution`
 drops an accepted exchange while its upstream lookup is pending. The lookup
@@ -91,6 +108,12 @@ peer reads the ClientHello but leaves its writer open and sends nothing.
 Both tests require client-initiated EOF and a fresh authenticated request
 through the same one-slot pool. The deadline fixture advances only the
 injected clock, and the cancellation fixture expires no timer.
+
+The shared native DoH listener checks its handshake budget before inspecting
+ALPN. A scripted TLS session completing exactly at the deadline is dropped
+without inspecting ALPN or attempting an orderly TLS close. If the handshake
+is timely, an unexpected ALPN still triggers the usual TLS close. The
+boundary test controls the clock; it is not a native handshake timing sample.
 
 Native DoH over HTTP/1.1 (direct and pooled) and HTTP/2 preserves the
 difference between an untrusted peer certificate and transport closure
@@ -311,6 +334,20 @@ An incomplete request or response that ends at the deadline uses the
 stream cancellation code rather than a connection-wide protocol error.
 The next request can use a separate stream of the same connection.
 An incomplete message received within budget remains a protocol error.
+
+To verify the DoH/3 client adapter in the same graph as native UDP/TCP,
+DoT, DoH/2, DoQ and the optional DNSSEC validator, run the two TLS
+providers separately:
+
+```sh
+bash scripts/verify_lattice_doq.sh --native ring --http3
+bash scripts/verify_lattice_doq.sh --native aws-lc --http3
+```
+
+This checks the production dependency graph and requires the DoQ and DoH/3
+adapter regressions to be listed before running the integrated suite. The
+QUIC exchanges still use injected providers; the checks do not establish
+native DoH/3 interoperability or full recursive DNSSEC validation.
 
 ## Hickory conformance
 
