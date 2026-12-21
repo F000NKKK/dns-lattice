@@ -18,9 +18,9 @@ keywords = ["cross-platform","rust","networking","dns","systems"]
 async-lattice = { version = "=0.5.0" }
 mem-materia = { version = "=0.5.0", default-features = false }
 transport-lattice = { git = "https://github.com/F000NKKK/transport-lattice", rev = "1b94ea18154d2d0fad761d2d29a9521cb26d91c9", version = "0.1.0", default-features = false }
-tls-lattice = { git = "https://github.com/F000NKKK/tls-lattice", rev = "87d8fcb0fb40a93cfb1221231a6d33518c28fd70", version = "0.1.0", default-features = false }
-quic-lattice = { git = "https://github.com/F000NKKK/quic-lattice", rev = "6004e19ce63dc04206c2b772912e48b07d7dbd79", version = "0.1.0", default-features = false }
-http-lattice = { git = "https://github.com/F000NKKK/http-lattice", rev = "75e0a1a7f8c54f1dedae7a4a69ccef3601f46e00", version = "0.1.0", default-features = false }
+tls-lattice = { git = "https://github.com/F000NKKK/tls-lattice", rev = "4698432a3803440983e09cd1e60b3ba1e5cbd7d2", version = "0.1.0", default-features = false }
+quic-lattice = { git = "https://github.com/F000NKKK/quic-lattice", rev = "c97f50acbbf6e85587ac015e5422c3defd8624f6", version = "0.1.0", default-features = false }
+http-lattice = { git = "https://github.com/F000NKKK/http-lattice", rev = "938ea1deb0f05dfab76bf5894c0d031084387009", version = "0.1.0", default-features = false }
 dns-lattice-async = { path = "crates/dns-lattice-async", version = "1.2.0" }
 dns-lattice-core = { path = "crates/dns-lattice-core", version = "1.2.0" }
 
